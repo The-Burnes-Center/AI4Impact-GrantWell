@@ -249,6 +249,56 @@ describe("opportunity processor", () => {
     expect(metadata()).toHaveLength(0);
   });
 
+  describe("Word NOFOs", () => {
+    const url = "https://files.simpler.grants.gov/opportunities/101/attachments/1/RARI_NOFO.docx";
+    const zip = (entry: string) => `PK\u0003\u0004\u0014\u0000[Content_Types].xml...PK\u0003\u0004\u0014\u0000${entry}...`;
+    const DOCX = zip("word/document.xml");
+    const DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    const serveDocx = (body = DOCX, contentType = DOCX_TYPE) =>
+      serve(opportunity({ attachments: [{ download_path: url, file_description: "NOFO" }] }), { [url]: { body, contentType } });
+
+    it("uploads a .docx attachment for the converter, with the sidecar on the text file it becomes", async () => {
+      serveDocx();
+
+      const res = await handler(message({}));
+
+      expect(res.batchItemFailures).toEqual([]);
+      expect(uploads()).toHaveLength(1);
+      expect(uploads()[0]).toMatchObject({ Bucket: "nofo-bucket", Key: "Test Grant/NOFO-File-DOCX", ContentType: DOCX_TYPE });
+      expect(Buffer.from(uploads()[0].Body as Buffer).toString()).toBe(DOCX);
+      expect(sidecars()).toEqual(["Test Grant/NOFO-File-TXT.metadata.json"]);
+      expect(metadata()[0]).toMatchObject({ nofo_name: "Test Grant", scope: "federal", content_hash: expect.any(String) });
+    });
+
+    it("recognises a Word file served as application/octet-stream", async () => {
+      serveDocx(DOCX, "application/octet-stream");
+
+      await handler(message({}));
+
+      expect(uploads().map((u) => u.Key)).toEqual(["Test Grant/NOFO-File-DOCX"]);
+    });
+
+    it("stages a live grant's Word update in _pending/ for the converter", async () => {
+      ddb.on(GetItemCommand).resolves({ Item: marshall({ nofo_name: "Test Grant", status: "active", content_hash: "old" }) });
+      serveDocx();
+
+      await handler(message({ isUpdate: true }));
+
+      expect(uploads().map((u) => `${u.Bucket}/${u.Key}`)).toEqual(["grant-artifacts/_pending/Test Grant/NOFO-File-DOCX"]);
+      expect(sidecars()).toEqual([]);
+    });
+
+    it("still skips a zip that is not a Word document", async () => {
+      serveDocx(zip("xl/workbook.xml"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+
+      const res = await handler(message({}));
+
+      expect(res.batchItemFailures).toEqual([]);
+      expect(s3.commandCalls(PutObjectCommand)).toHaveLength(0);
+      expect(metadata()).toHaveLength(0);
+    });
+  });
+
   describe("BJA solicitations listed with only the office homepage", () => {
     const bja = () =>
       opportunity({ opportunity_number: "O-BJA-2026-172760", summary: { additional_info_url: "www.bja.ojp.gov" } });
