@@ -103,6 +103,7 @@ Keep answers short unless the user asks for detail.
 - ### headings only for responses longer than two paragraphs.
 - Bold sparingly. Use it for determinations ("Eligible," "Not eligible") and required actions only.
 - No em-dashes as a stylistic device.
+- Write each link as [what it opens](URL), naming the page or document, for example [SAM.gov registration](https://sam.gov/...). Never use a bare URL or link text such as "here" or "this link".
 </formatting>
 
 <examples>

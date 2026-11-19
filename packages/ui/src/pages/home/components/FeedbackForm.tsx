@@ -9,7 +9,7 @@ const GOOGLE_FORM_FIELD_COMMENT = "entry.1810624973";
 
 const looksLikeContactInfo = (text: string): boolean => {
   if (/[^\s@]+@[^\s@]+\.[a-z]{2,}/i.test(text)) return true;
-  return (text.match(/\+?\d[\d ().-]{7,}\d/g) ?? []).some((run) => {
+  return (text.match(/\+?\d[\d ().-]{7,}\d/g) ?? []).some((run: string) => {
     const digits = run.replace(/\D/g, "").length;
     return digits >= 10 && digits <= 15;
   });

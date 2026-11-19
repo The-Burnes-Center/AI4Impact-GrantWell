@@ -79,7 +79,7 @@ Only items with concrete dates or timeframes; exclude non-requirements. Consolid
 - EligibilityCriteria and RequiredDocuments hold requirements only: leave out items the grant only encourages, recommends or welcomes, or says applicants should or may do. This drops whole items only: a kept item keeps every limit and instruction the grant gives for it, however worded
 - Combine items that restate the same requirement, except where a category above says to preserve the NOFO’s own structure; a combined item keeps every condition and scope of what it combines
 - Keep descriptions concise (2-3 sentences per item)
-- Include relevant links in markdown format: [Link Text](URL)
+- Include relevant links in markdown format: [Link Text](URL), where the link text names the page or document it opens; never a bare URL or text such as "here" or "this link"
 - Focus on high-level requirements, not granular procedural details
 - Preserve original terminology from the NOFO
 - Include actionable details (form numbers, page limits, specific dates)`;

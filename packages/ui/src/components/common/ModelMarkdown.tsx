@@ -1,5 +1,6 @@
 import ReactMarkdown, { type Components, type Options, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { linkLabel, textOf } from "./model-links";
 
 const modelUrlTransform: UrlTransform = (url) =>
   /^(?:https|mailto):/i.test(url) ? url : null;
@@ -10,9 +11,11 @@ const SAFE_COMPONENTS: Components = {
   },
   a({ href, title, children }) {
     if (!href) return <>{children}</>;
+    const label = linkLabel(textOf(children), href);
     return (
       <a href={href} title={title} target="_blank" rel="noopener noreferrer">
-        {children}
+        {label && "replace" in label ? label.replace : children}
+        {label && "append" in label && ` (${label.append})`}
         {/^https:/i.test(href) && <span className="visually-hidden"> (opens in new tab)</span>}
       </a>
     );
@@ -29,6 +32,7 @@ interface ModelMarkdownProps {
 /**
  * Markdown written by the model. Its text can echo grant documents and uploads, so it never
  * loads images (an image URL can carry data out) and links only to https: or mailto: addresses.
+ * Bare-URL and "click here" link text is rewritten to name the site and file (WCAG 2.4.4).
  */
 export default function ModelMarkdown({ children, className, components, remarkPlugins = [] }: ModelMarkdownProps) {
   return (
