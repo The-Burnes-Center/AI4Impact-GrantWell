@@ -45,6 +45,33 @@ function ancestorsOf(el: HTMLElement): HTMLElement[] {
   return chain;
 }
 
+const LIVE_REGION = '[aria-live]:not([aria-live="off"]), [role="status"], [role="alert"], [role="log"]';
+
+/**
+ * Makes everything outside `container` inert and returns the undo. Live regions stay out of it, or
+ * toasts raised while a dialog is open would go unannounced; so do aria-hidden scrims, which are
+ * already silent and must keep taking the click that closes the dialog.
+ */
+function inertOutside(container: HTMLElement): () => void {
+  const made: HTMLElement[] = [];
+  const hide = (node: Element) => {
+    if (!(node instanceof HTMLElement) || node.hasAttribute("inert") || node.getAttribute("aria-hidden") === "true") return;
+    if (node.matches(LIVE_REGION)) return;
+    if (node.querySelector(LIVE_REGION)) {
+      for (const child of Array.from(node.children)) hide(child);
+      return;
+    }
+    node.setAttribute("inert", "");
+    made.push(node);
+  };
+  for (let node: HTMLElement | null = container; node && node !== document.body; node = node.parentElement) {
+    const parent = node.parentElement;
+    if (!parent) break;
+    for (const sibling of Array.from(parent.children)) if (sibling !== node) hide(sibling);
+  }
+  return () => made.forEach((el) => el.removeAttribute("inert"));
+}
+
 interface UseFocusTrapOptions {
   /** Whether the focus trap is active */
   isOpen: boolean;
@@ -86,6 +113,13 @@ export function useFocusTrap<T extends HTMLElement = HTMLDivElement>({
       const i = trapStack.findIndex((t) => t.id === id);
       if (i !== -1) trapStack.splice(i, 1);
     };
+  }, [isOpen]);
+
+  // aria-modal alone leaves the page behind reachable in screen readers that ignore it.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!isOpen || !container) return;
+    return inertOutside(container);
   }, [isOpen]);
 
   // Save previous focus & auto-focus first focusable element
