@@ -43,7 +43,7 @@ const WelcomeModal = React.memo(function WelcomeModal({
         <li key={step.num} className="welcome-modal-step">
           <div className="welcome-modal-step__number" aria-hidden="true">{step.num}</div>
           <div>
-            <h2 className="welcome-modal-step__title">{step.title}</h2>
+            <h4 className="welcome-modal-step__title">{step.title}</h4>
             <p className="welcome-modal-step__text">{step.text}</p>
           </div>
         </li>
