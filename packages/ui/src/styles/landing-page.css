@@ -480,7 +480,7 @@
   font-size: 16px;
   font-weight: 500;
   color: var(--mk-black);
-  margin: 0 0 8px;
+  margin: 0 0 2px;
 }
 
 .feedback-required {
@@ -488,105 +488,10 @@
   font-weight: 700;
 }
 
-.feedback-notice {
+.feedback-hint {
   font-size: 14px;
   color: var(--gw-color-text-secondary);
-  margin: 0 0 4px;
-}
-
-.feedback-no-response {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0 0 16px;
-}
-
-.feedback-no-response__text {
-  font-size: 14px;
-  color: var(--gw-color-text-secondary);
-  text-decoration: underline;
-  text-decoration-style: dotted;
-  text-underline-offset: 3px;
-}
-
-.feedback-info-wrapper {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-
-.feedback-info-button {
-  margin: 0;
-  color: var(--gw-color-text-secondary);
-  min-width: 44px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.feedback-info-tooltip {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  margin-top: 4px;
-  background-color: var(--gw-color-surface);
-  border: 1px solid var(--gw-color-border-strong);
-  padding: 12px 36px 12px 16px;
-  z-index: 10;
-  min-width: 320px;
-  max-width: 460px;
-  box-shadow: var(--gw-shadow-low);
-  display: flex;
-  align-items: flex-start;
-}
-
-@media (max-width: 720px) {
-  .feedback-no-response {
-    position: relative;
-  }
-
-  .feedback-info-wrapper {
-    position: static;
-  }
-
-  .feedback-info-tooltip {
-    left: 0;
-    min-width: 0;
-  }
-}
-
-.feedback-info-tooltip__text {
-  font-size: 14px;
-  color: var(--gw-color-text);
-  margin: 0;
-  line-height: 1.5;
-}
-
-.feedback-info-tooltip__close {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  background: none;
-  border: none;
-  font-size: 18px;
-  color: var(--gw-color-text-secondary);
-  cursor: pointer;
-  padding: 2px 6px;
-  line-height: 1;
-  min-height: 44px;
-  min-width: 44px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.feedback-info-tooltip__close:hover {
-  color: var(--gw-color-text);
-}
-
-.feedback-info-tooltip__close:focus-visible {
-  outline: var(--gw-focus-width) solid var(--gw-color-focus);
-  outline-offset: var(--gw-focus-offset);
+  margin: 0 0 8px;
 }
 
 .feedback-textarea-wrapper {
