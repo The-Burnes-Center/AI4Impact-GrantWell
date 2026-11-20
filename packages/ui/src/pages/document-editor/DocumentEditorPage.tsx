@@ -28,7 +28,7 @@ import GrantHeader from "../../components/common/GrantHeader";
 import { getCurrentUser } from "aws-amplify/auth";
 import type { DocumentDraft } from "../../common/api-client/drafts-client";
 import type { DocumentData } from "../../common/types/document";
-import { usePageTitle } from "../../common/page-title";
+import { usePageTitle, useTitleDetail } from "../../common/page-title";
 import "../../styles/document-editor.css";
 
 const ERROR_MESSAGES = {
@@ -386,6 +386,7 @@ const DocumentEditor: React.FC = () => {
   }, [welcomeModalOpen, grantPickerOpen, error]);
 
   usePageTitle(notFound ? "Application not found" : null);
+  useTitleDetail(nofoName ? nofoName.replace(/\/+$/, "") : null);
 
   if (notFound) {
     return (

@@ -3,6 +3,7 @@ import { Route, Routes } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { json, stubFetch, type RouteRequest } from "../../test/fetch-routes";
 import { renderApp } from "../../test/render";
+import App from "../../App";
 import DocumentEditor from "./DocumentEditorPage";
 
 vi.mock("../../components/navigation/UnifiedNavigation", () => ({ default: (): null => null }));
@@ -68,6 +69,13 @@ describe("DocumentEditorPage", () => {
     renderEditor("?step=projectBasics&grant=Grant%20A");
     expect(await screen.findByRole("heading", { level: 1, name: "Write application: Grant A" })).toBeInTheDocument();
     expect(screen.queryByText("Application not found")).not.toBeInTheDocument();
+  });
+
+  it("names the step and the grant in the page title", async () => {
+    vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    stubServer(null);
+    renderApp(<App />, { route: "/document-editor/s1?step=projectBasics&grant=Grant%20A" });
+    await waitFor(() => expect(document.title).toBe("Project basics – Grant A – Write application – GrantWell"));
   });
 
   it("saves the Review status when the application is opened on Review", async () => {
