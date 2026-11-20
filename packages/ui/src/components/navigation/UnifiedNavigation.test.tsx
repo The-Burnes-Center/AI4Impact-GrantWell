@@ -29,6 +29,19 @@ describe("app sidebar", () => {
     }
   });
 
+  it("closes the drawer when the backdrop beside it is clicked", async () => {
+    const style = document.head.appendChild(document.createElement("style"));
+    style.textContent = '[aria-hidden="true"] { pointer-events: none; }';
+    try {
+      const { user } = await sidebarAt("/home", { drawer: true });
+      const drawer = screen.getByRole("dialog", { name: "Main menu" });
+      await user.click(drawer.previousElementSibling as HTMLElement);
+      expect(screen.queryByRole("dialog", { name: "Main menu" })).toBeNull();
+    } finally {
+      style.remove();
+    }
+  });
+
   it("links My documents and marks it current on its page", async () => {
     const { nav } = await sidebarAt("/documents");
     expect(nav.getByRole("link", { name: "My documents" })).toHaveAttribute("aria-current", "page");

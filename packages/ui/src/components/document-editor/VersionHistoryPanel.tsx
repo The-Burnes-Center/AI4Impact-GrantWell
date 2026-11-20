@@ -231,7 +231,8 @@ const VersionHistoryPanel: React.FC<VersionHistoryPanelProps> = ({
 
   return (
     <>
-      <div className="vh-scrim" onClick={onClose} aria-hidden="true" />
+      {/* app.scss turns pointer events off for everything aria-hidden. */}
+      <div className="vh-scrim" onClick={onClose} aria-hidden="true" style={{ pointerEvents: "auto" }} />
       <div
         ref={containerRef}
         className="vh-panel"

@@ -1,5 +1,5 @@
 import { screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { json, stubFetch } from "../../test/fetch-routes";
 import { renderApp } from "../../test/render";
 import VersionHistoryPanel from "./VersionHistoryPanel";
@@ -58,5 +58,28 @@ describe("VersionHistoryPanel", () => {
     );
     expect(await screen.findByText("1 word more than now")).toBeInTheDocument();
     expect(screen.getByText("1 word fewer than now")).toBeInTheDocument();
+  });
+
+  it("closes when the backdrop beside it is clicked", async () => {
+    stubFetch({ "POST /user-draft": json({ versions }) });
+    const style = document.head.appendChild(document.createElement("style"));
+    style.textContent = '[aria-hidden="true"] { pointer-events: none; }';
+    const onClose = vi.fn();
+    try {
+      const { user } = renderApp(
+        <VersionHistoryPanel
+          isOpen
+          onClose={onClose}
+          sessionId="s1"
+          sections={[]}
+          currentSections={{}}
+          onRestored={() => {}}
+        />
+      );
+      await user.click(screen.getByRole("dialog").previousElementSibling as HTMLElement);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      style.remove();
+    }
   });
 });
