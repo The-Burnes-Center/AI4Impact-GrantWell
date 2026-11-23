@@ -12,7 +12,6 @@ import {
   TransactWriteItemsCommand,
   UpdateItemCommand,
 } from "@aws-sdk/client-dynamodb";
-import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { DeleteObjectsCommand, ListObjectVersionsCommand, S3Client } from "@aws-sdk/client-s3";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,7 +19,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const cognito = mockClient(CognitoIdentityProviderClient);
 const ddb = mockClient(DynamoDBClient);
 const s3 = mockClient(S3Client);
-const lambda = mockClient(LambdaClient);
 
 const ENV = {
   USER_POOL_ID: "pool",
@@ -31,7 +29,6 @@ const ENV = {
   ANALYTICS_TABLE_NAME: "analytics",
   USER_NOTIFICATION_PREFS_TABLE_NAME: "prefs",
   USER_DOCUMENTS_BUCKET: "user-docs",
-  SYNC_KB_FUNCTION_NAME: "sync-kb",
   OUTCOME_TABLE_NAME: "outcomes",
 };
 
@@ -169,10 +166,8 @@ beforeEach(() => {
   cognito.reset();
   ddb.reset();
   s3.reset();
-  lambda.reset();
   cognito.on(AdminGetUserCommand).resolves(target());
   cognito.on(AdminDeleteUserCommand).resolves({});
-  lambda.on(InvokeCommand).resolves({});
   store = {
     chats: [
       { user_id: "sub-1", session_id: "c1" },
@@ -313,12 +308,6 @@ describe("DELETE /user-management/users/{username}", () => {
     ]);
     expect(bucket).toEqual([{ Key: "user-uuid-2/grant/theirs.pdf", VersionId: "x1" }]);
 
-    expect(lambda.commandCalls(InvokeCommand)[0].args[0].input).toMatchObject({
-      FunctionName: "sync-kb",
-      InvocationType: "Event",
-      Payload: JSON.stringify({ syncSource: "user-documents" }),
-    });
-
     const deletes = cognito.commandCalls(AdminDeleteUserCommand);
     expect(deletes).toHaveLength(1);
     expect(deletes[0].args[0].input).toEqual({ UserPoolId: "pool", Username: "user-uuid" });
@@ -442,16 +431,6 @@ describe("DELETE /user-management/users/{username}", () => {
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body).removed.searchTextsErased).toBe(0);
     expect(cognito.commandCalls(AdminDeleteUserCommand)).toHaveLength(1);
-  });
-
-  it("does not start a knowledge-base sync when the user had no documents", async () => {
-    serveTables(store);
-    serveBucket([]);
-    const handler = await load();
-
-    const res = await handler(deleteEvent());
-    expect(res.statusCode).toBe(200);
-    expect(lambda.commandCalls(InvokeCommand)).toHaveLength(0);
   });
 
   it("deletes nothing when the account has no sub", async () => {

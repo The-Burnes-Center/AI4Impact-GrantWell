@@ -286,7 +286,7 @@ export function editDistance(a, b, max = 2) {
   return prev[b.length];
 }
 
-// Same edit allowance as the OpenSearch query it replaces: fuzziness AUTO:7,10.
+// Same edit allowance as OpenSearch fuzziness AUTO:7,10.
 export function allowedEdits(term) {
   if (term.length >= 10) return 2;
   if (term.length >= 7) return 1;

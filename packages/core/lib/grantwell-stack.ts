@@ -79,8 +79,6 @@ export class GrantWellStack extends cdk.Stack {
       draftGeneratorApiLogGroup: chatbotAPI.draftGeneratorAPILogGroup,
       websocketAuthorizerFunction: authentication.lambdaAuthorizer,
       signupTriggerFunction: authentication.signupTriggerFunction,
-      createMetadataFunction: fns.createMetadataFunction,
-      syncKBFunction: fns.syncKBFunction,
       draftVersionWriterFunction: fns.draftVersionWriterFunction,
       draftVersionWriterFailures: fns.draftVersionWriterFailures,
       aiGrantSearchFunction: fns.aiGrantSearchFunction,

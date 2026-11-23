@@ -49,8 +49,6 @@ const READS: Probe[] = [
   get("/user-profile/recently-viewed", 200),
   get("/feature-rollouts/me", 200),
   get("/notification-prefs", 200),
-  get("/kb-sync/still-syncing", 200),
-  get("/kb-sync/get-last-sync", 200),
   get("/admin/analytics", 200),
   get("/admin/processing-metrics", 200),
   get("/admin/processing-reviews", 200),

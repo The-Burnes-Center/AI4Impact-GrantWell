@@ -11,13 +11,9 @@ KEY = "user-1/documents/budget.pdf"
 @pytest.fixture
 def delete(aws, monkeypatch):
     monkeypatch.setenv("USER_DOCUMENTS_BUCKET", "user-docs")
-    monkeypatch.setenv("SYNC_KB_FUNCTION_NAME", "stack-syncKBFunction")
     s3 = boto3.client("s3", region_name="us-east-1")
     s3.create_bucket(Bucket="user-docs")
     module = load_handler(FUNCTIONS / "knowledge-management" / "delete-document" / "lambda_function.py", "delete_document")
-    invoked = []
-    monkeypatch.setattr(module.lambda_client, "invoke", lambda **kwargs: invoked.append(kwargs))
-    module.invoked = invoked
     module.s3_client = s3
     return module
 
@@ -41,7 +37,6 @@ def test_refuses_keys_outside_the_callers_folder(delete, key):
     res = delete.lambda_handler(caller({"KEY": key}), None)
 
     assert res["statusCode"] == 403
-    assert delete.invoked == []
 
 
 def _hash(value):

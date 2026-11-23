@@ -47,12 +47,10 @@ export const LOG_MARKERS = {
   turnstileUnavailable: ["Turnstile siteverify returned a non-OK status", "Turnstile siteverify call failed"],
   turnstileNotConfigured: ["TURNSTILE_SECRET_KEY is not set"],
   accountSetupFailed: ["Failed to set custom:state at confirmation", "Failed to revoke sessions after password reset"],
-  kbRetrieveFailed: ["could not retrieve Knowledge Base documents"],
   chatAnswerFailed: ["Stream processing error:"],
   chatVerified: ["CHAT_CHECK"],
   grantSearchFailed: ["Hybrid search error:"],
   searchIndexBuildFailed: ["Search index build failed:"],
-  createMetadataFailed: ["Error processing record:"],
   draftVersionWriteFailed: ["draft-version-writer failed on"],
   pipelineDispatchFailed: ["Error dispatching SQS record:"],
   scraperFatal: ["Fatal coordinator error:"],
@@ -76,8 +74,6 @@ export interface MonitoringStackProps extends cdk.NestedStackProps {
   readonly draftGeneratorApiLogGroup: logs.ILogGroup;
   readonly websocketAuthorizerFunction: lambda.IFunction;
   readonly signupTriggerFunction: lambda.IFunction;
-  readonly createMetadataFunction: lambda.IFunction;
-  readonly syncKBFunction: lambda.IFunction;
   readonly draftVersionWriterFunction: lambda.IFunction;
   readonly draftVersionWriterFailures: sqs.IQueue;
   readonly aiGrantSearchFunction: lambda.IFunction;
@@ -189,8 +185,6 @@ export class MonitoringStack extends cdk.NestedStack {
         { label: "chat", fn: props.chatFunction, purpose: "answers every chat message; idle means nobody chatted" },
         { label: "chat sign-in check", fn: props.websocketAuthorizerFunction, purpose: "runs when a chat connection opens" },
         { label: "sign-up / sign-in trigger", fn: props.signupTriggerFunction, purpose: "runs on every sign-up and sign-in; errors include bot rejections" },
-        { label: "upload indexing", fn: props.createMetadataFunction, purpose: "runs when a user uploads a document" },
-        { label: "knowledge base sync", fn: props.syncKBFunction, purpose: "starts indexing after uploads and NOFO changes" },
         { label: "draft history", fn: props.draftVersionWriterFunction, purpose: "saves a version each time a draft changes" },
         { label: "AI grant search", fn: props.aiGrantSearchFunction, purpose: "runs on every grant search" },
         { label: "AI search index", fn: props.searchIndexBuilderFunction, purpose: "rebuilds the search index after grant changes, and nightly at 06:30 UTC" },
@@ -426,14 +420,8 @@ export class MonitoringStack extends cdk.NestedStack {
   }
 
   private addChatAndSearchAlarms(props: MonitoringStackProps): void {
-    // Retrieval failures become a "search tool failed" tool result, so chat carries on and Errors stays flat.
-    this.alarm("ChatRetrievalFailingAlarm", {
-      severity: "medium",
-      name: "chat cannot search NOFOs",
-      description: "Chat can't read the knowledge base, so it answers users without the NOFO text.",
-      metric: this.markerMetric("KbRetrieveFailed", props.chatFunction, LOG_MARKERS.kbRetrieveFailed, cdk.Duration.minutes(15)),
-      threshold: 3,
-    });
+    // The removed KB retrieval alarm named the chat log group's custom resource; keep its logical ID.
+    this.ensureLogGroup("KbRetrieveFailed", props.chatFunction);
 
     // A failed model call or stream is caught and shown to the user as an error, so Errors stays flat.
     this.alarm("ChatAnswersFailingAlarm", {
@@ -479,24 +467,6 @@ export class MonitoringStack extends cdk.NestedStack {
   }
 
   private addDocumentAlarms(props: MonitoringStackProps): void {
-    // Always returns 200, whatever happened to the record.
-    this.alarm("UploadIndexingFailingAlarm", {
-      severity: "medium",
-      name: "uploaded documents not indexed",
-      description: "A user's uploaded document wasn't prepared for indexing, so chat won't be able to use it.",
-      metric: this.markerMetric("CreateMetadataFailed", props.createMetadataFunction, LOG_MARKERS.createMetadataFailed, cdk.Duration.minutes(15)),
-      threshold: 1,
-    });
-
-    // Async invokes retry twice, so one failed sync is three Errors.
-    this.alarm("KbSyncFailingAlarm", {
-      severity: "medium",
-      name: "document index sync failing",
-      description: "New uploads and NOFO changes aren't reaching the knowledge base, so chat and drafts work from stale content.",
-      metric: props.syncKBFunction.metricErrors({ period: cdk.Duration.minutes(15), statistic: "Sum" }),
-      threshold: 3,
-    });
-
     // Failures are reported per record, so Errors stays flat; after 3 retries the batch goes to the failure queue.
     this.alarm("DraftHistoryFailingAlarm", {
       severity: "medium",

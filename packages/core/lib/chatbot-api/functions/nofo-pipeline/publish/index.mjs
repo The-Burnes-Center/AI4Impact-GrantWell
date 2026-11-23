@@ -223,22 +223,6 @@ export const handler = async (event) => {
   }
   if (staged) await finishSwap(nofoName);
 
-  // Trigger KB sync
-  const syncFunctionName = process.env.SYNC_KB_FUNCTION_NAME;
-  if (syncFunctionName) {
-    try {
-      await lambdaClient.send(
-        new InvokeCommand({
-          FunctionName: syncFunctionName,
-          InvocationType: "Event",
-          Payload: JSON.stringify({ syncSource: "nofo" }),
-        })
-      );
-    } catch (error) {
-      console.error("Failed to invoke KB sync:", error);
-    }
-  }
-
   const citeFunctionName = process.env.CITE_REQUIREMENTS_FUNCTION_NAME;
   if (citeFunctionName) {
     try {

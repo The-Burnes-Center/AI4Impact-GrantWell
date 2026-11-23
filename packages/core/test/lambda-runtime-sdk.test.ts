@@ -16,12 +16,7 @@ const manifest: Manifest = JSON.parse(
   fs.readFileSync(path.join(__dirname, "fixtures/lambda-runtime-sdk-nodejs24.json"), "utf8")
 );
 
-const ALLOWED = new Map([
-  [
-    "chatbot-api/functions/knowledge-management/create-metadata/index.mjs|@aws-sdk/client-bedrock-agent|listIngestionJobs",
-    "dead destructure of a dynamic import: yields undefined, doesn't fail init",
-  ],
-]);
+const ALLOWED = new Map<string, string>();
 
 const FIX_HINT =
   "ship it in the function (see users/vendor) or re-run scripts/lambda-runtime-sdk.mjs after a runtime update";

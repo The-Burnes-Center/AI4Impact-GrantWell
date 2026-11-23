@@ -340,7 +340,6 @@ await apiClient.drafts.updateDraft(draft);
 | `drafts` | Drafts, versions, generation, DOCX/PDF export |
 | `sessions` | Chat sessions |
 | `userDocuments` | User-uploaded supporting documents |
-| `kbSync` | Knowledge base sync |
 | `userManagement` | Admin user operations |
 | `userProfile` | Current user's profile |
 | `notifications` | In-app notifications |

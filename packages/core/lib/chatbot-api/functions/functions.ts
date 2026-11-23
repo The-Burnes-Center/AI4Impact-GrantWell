@@ -1,6 +1,6 @@
 /**
  * This file defines the LambdaFunctionStack class, which sets up various Lambda functions for the GrantWell application using AWS CDK.
- * These Lambda functions handle session management, S3 operations, and knowledge base synchronization.
+ * These Lambda functions handle session management and S3 operations.
  */
 
 import { NagSuppressions } from "cdk-nag";
@@ -43,7 +43,6 @@ import { ScraperStack } from "./scraper-stack";
 import { NofoPipelineStack } from "./nofo-pipeline-stack";
 import { DraftGenerationStack } from "./draft-generation-stack";
 import {
-  lambdaInvokePolicy,
   metadataTableReadWritePolicy,
   reviewTableReadWritePolicy,
   s3ListBucketPolicy,
@@ -89,9 +88,6 @@ interface LambdaFunctionStackProps {
   readonly ffioNofosBucket: s3.Bucket;
   readonly grantArtifactsBucket: s3.Bucket;
   readonly userDocumentsBucket: s3.Bucket;
-  readonly knowledgeBase: bedrock.CfnKnowledgeBase;
-  readonly knowledgeBaseSource: bedrock.CfnDataSource;
-  readonly userDocumentsDataSource?: bedrock.CfnDataSource;
   readonly grantsGovApiKey: string;
   readonly digestLogoWidth: number;
   readonly userPool: cdk.aws_cognito.UserPool;
@@ -105,8 +101,6 @@ export class LambdaFunctionStack extends cdk.Stack {
   public readonly uploadS3Function: lambda.Function;
   public readonly downloadS3Function: lambda.Function;
   public readonly uploadNOFOS3Function: lambda.Function;
-  public readonly syncKBFunction: lambda.Function;
-  public readonly createMetadataFunction: lambda.Function;
   public readonly getNOFOsList: lambda.Function;
   public readonly getNOFOSummary: lambda.Function;
   public readonly getNOFOQuestions: lambda.Function;
@@ -494,113 +488,6 @@ export class LambdaFunctionStack extends cdk.Stack {
 
     this.chatFunction = websocketAPIFunction;
 
-    const kbSyncAPIHandlerFunction = new lambda.Function(
-      scope,
-      "SyncKBHandlerFunction",
-      {
-        functionName: `${stackName}-syncKBFunction`,
-        runtime: lambda.Runtime.PYTHON_3_13,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "knowledge-management/kb-sync")
-        ),
-        handler: "lambda_function.lambda_handler",
-        layers: [pythonSharedLayer],
-        environment: {
-          KB_ID: props.knowledgeBase.attrKnowledgeBaseId,
-          SOURCE: props.knowledgeBaseSource.attrDataSourceId,
-          USER_DOCUMENTS_SOURCE: props.userDocumentsDataSource?.attrDataSourceId || "",
-        },
-        timeout: cdk.Duration.seconds(30),
-      }
-    );
-
-    kbSyncAPIHandlerFunction.addToRolePolicy(
-      new iam.PolicyStatement({
-        effect: iam.Effect.ALLOW,
-        actions: ["bedrock:StartIngestionJob", "bedrock:ListIngestionJobs", "bedrock:GetIngestionJob"],
-        resources: [props.knowledgeBase.attrKnowledgeBaseArn],
-      })
-    );
-    this.syncKBFunction = kbSyncAPIHandlerFunction;
-
-    // Lambda function to create metadata files for uploaded documents
-    const createMetadataFunction = new lambda.Function(
-      scope,
-      "CreateMetadataFunction",
-      {
-        functionName: `${stackName}-createMetadataFunction`,
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "knowledge-management/create-metadata")
-        ),
-        handler: "index.handler",
-        environment: {
-          USER_DOCUMENTS_BUCKET: props.userDocumentsBucket.bucketName,
-          NOFO_BUCKET: props.ffioNofosBucket.bucketName,
-          SYNC_KB_FUNCTION_NAME: `${stackName}-syncKBFunction`,
-          KB_ID: props.knowledgeBase.attrKnowledgeBaseId,
-          SOURCE: props.knowledgeBaseSource.attrDataSourceId,
-          USER_DOCUMENTS_SOURCE: props.userDocumentsDataSource?.attrDataSourceId || "",
-        },
-        timeout: cdk.Duration.seconds(30),
-      }
-    );
-
-    createMetadataFunction.addToRolePolicy(
-      new iam.PolicyStatement({
-        effect: iam.Effect.ALLOW,
-        actions: ["s3:GetObject", "s3:PutObject"],
-        resources: [
-          props.userDocumentsBucket.bucketArn + "/*",
-          props.ffioNofosBucket.bucketArn + "/*",
-        ],
-      })
-    );
-
-    // Grant s3:ListBucket so GetObject returns NoSuchKey (not AccessDenied) for missing keys
-    createMetadataFunction.addToRolePolicy(
-      new iam.PolicyStatement({
-        effect: iam.Effect.ALLOW,
-        actions: ["s3:ListBucket"],
-        resources: [
-          props.userDocumentsBucket.bucketArn,
-          props.ffioNofosBucket.bucketArn,
-        ],
-      })
-    );
-
-    // Grant permission to invoke KB sync function
-    createMetadataFunction.addToRolePolicy(
-      lambdaInvokePolicy(kbSyncAPIHandlerFunction.functionArn)
-    );
-
-    // Grant Bedrock permissions for checking sync status before triggering
-    createMetadataFunction.addToRolePolicy(
-      new iam.PolicyStatement({
-        effect: iam.Effect.ALLOW,
-        actions: ["bedrock:ListIngestionJobs"],
-        resources: [props.knowledgeBase.attrKnowledgeBaseArn],
-      })
-    );
-
-    // Add S3 event trigger for user documents bucket
-    // Lambda will filter out metadata files and system files
-    // Note: The bucket policy in buckets.ts grants s3:PutBucketNotification permission
-    // to Lambda functions in the same account to allow CDK custom resource handler
-    // to configure bucket notifications
-    props.userDocumentsBucket.addEventNotification(
-      s3.EventType.OBJECT_CREATED,
-      new s3n.LambdaDestination(createMetadataFunction)
-    );
-
-    // Removed to avoid overlapping notification rules with SQS and other Lambda notifications
-    // props.ffioNofosBucket.addEventNotification(
-    //   s3.EventType.OBJECT_CREATED,
-    //   new s3n.LambdaDestination(createMetadataFunction)
-    // );
-
-    this.createMetadataFunction = createMetadataFunction;
-
     const deleteS3APIHandlerFunction = new lambda.Function(
       scope,
       "DeleteS3FilesHandlerFunction",
@@ -613,7 +500,6 @@ export class LambdaFunctionStack extends cdk.Stack {
         layers: [pythonSharedLayer],
         environment: {
           USER_DOCUMENTS_BUCKET: props.userDocumentsBucket.bucketName,
-          SYNC_KB_FUNCTION_NAME: `${stackName}-syncKBFunction`,
           USER_DOCUMENT_TABLE_NAME: props.userDocumentTable.tableName,
         },
         timeout: cdk.Duration.seconds(30),
@@ -629,11 +515,6 @@ export class LambdaFunctionStack extends cdk.Stack {
           props.userDocumentsBucket.bucketArn + "/*",
         ],
       })
-    );
-
-    // Grant permission to invoke KB sync function
-    deleteS3APIHandlerFunction.addToRolePolicy(
-      lambdaInvokePolicy(kbSyncAPIHandlerFunction.functionArn)
     );
 
     this.deleteS3Function = deleteS3APIHandlerFunction;
@@ -746,7 +627,7 @@ export class LambdaFunctionStack extends cdk.Stack {
     // The NOFO processing pipeline — task Lambdas, state machine, SQS dispatcher, DLQ drain
     // and the admin review API — lives in its own NestedStack to keep the main app stack under
     // the 500-resource CloudFormation limit. The queues, the NOFO bucket, the metadata/review
-    // tables, the inference profiles and the KB sync Lambda stay here and are passed in.
+    // tables and the inference profiles stay here and are passed in.
     const nofoPipeline = new NofoPipelineStack(scope, "NofoPipelineStack", {
       stackName,
       ffioNofosBucket: props.ffioNofosBucket,
@@ -756,7 +637,6 @@ export class LambdaFunctionStack extends cdk.Stack {
       jsSharedLayer: jsSharedLayer,
       sonnetNofoProfileArn: sonnetNofoProfile.attrInferenceProfileArn,
       haikuNofoProfileArn: haikuNofoProfile.attrInferenceProfileArn,
-      syncKBFunctionArn: this.syncKBFunction.functionArn,
       nofoProcessingQueueArn: nofoProcessingQueue.queueArn,
       nofoProcessingQueueUrl: nofoProcessingQueue.queueUrl,
       nofoProcessingDlqArn: nofoProcessingDLQ.queueArn,
@@ -1099,7 +979,6 @@ export class LambdaFunctionStack extends cdk.Stack {
           NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
           NOFO_STATE_OVERLAY_TABLE_NAME: props.nofoStateOverlayTable.tableName,
           ENABLE_DYNAMODB_CACHE: "true",
-          SYNC_KB_FUNCTION_NAME: `${stackName}-syncKBFunction`,
           SUPPORTED_STATES: SUPPORTED_STATES_ENV,
         LEGACY_STATELESS_ADMIN_IS_PLATFORM,
         ...SINGLE_STATE_ENV,
@@ -1140,11 +1019,6 @@ export class LambdaFunctionStack extends cdk.Stack {
 
     props.nofoStateOverlayTable.grantReadWriteData(nofoRenameHandlerFunction);
 
-    // Re-index the KB so it drops the old prefix and picks up the new one.
-    nofoRenameHandlerFunction.addToRolePolicy(
-      lambdaInvokePolicy(kbSyncAPIHandlerFunction.functionArn)
-    );
-
     this.nofoRenameFunction = nofoRenameHandlerFunction;
 
     // Add the NOFO delete function
@@ -1161,7 +1035,6 @@ export class LambdaFunctionStack extends cdk.Stack {
         environment: {
           BUCKET: props.ffioNofosBucket.bucketName,
           ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-          SYNC_KB_FUNCTION_NAME: `${stackName}-syncKBFunction`,
           NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
           ENABLE_DYNAMODB_CACHE: "true",
           SUPPORTED_STATES: SUPPORTED_STATES_ENV,
@@ -1197,11 +1070,6 @@ export class LambdaFunctionStack extends cdk.Stack {
           props.nofoMetadataTable.tableArn,
         ],
       })
-    );
-
-    // Grant permission to invoke KB sync function
-    nofoDeleteHandlerFunction.addToRolePolicy(
-      lambdaInvokePolicy(kbSyncAPIHandlerFunction.functionArn)
     );
 
     this.nofoDeleteFunction = nofoDeleteHandlerFunction;
@@ -1307,8 +1175,8 @@ export class LambdaFunctionStack extends cdk.Stack {
 
     // Draft generation pipeline Lambdas and their Step Functions state machine live in
     // their own NestedStack to keep the main app stack under the 500-resource
-    // CloudFormation limit. The NOFO bucket, the draft and job tables, the knowledge base
-    // and the Bedrock inference profile stay here and are passed in.
+    // CloudFormation limit. The NOFO bucket, the draft and job tables and the Bedrock
+    // inference profile stay here and are passed in.
     const draftGeneration = new DraftGenerationStack(scope, "DraftGenerationStack", {
       ffioNofosBucket: props.ffioNofosBucket,
       grantArtifactsBucket: props.grantArtifactsBucket,

@@ -92,7 +92,7 @@ Rules:
 
 ## Grant search recall
 
-`search-recall.mjs` compares today's OpenSearch grant search with the per-grant index on one deployment's real grants. It is read-only: it scans the metadata table, reads summaries and raw text, queries the OpenSearch index and calls Titan, Haiku and Cohere Rerank. It builds each index variant in memory with the real builder and runs the real search handlers against it. Any other AWS call, any write, and any fetch other than an OpenSearch `_search` or a rerank throws.
+`search-recall.mjs` measures the per-grant index on one deployment's real grants. It is read-only: it scans the metadata table, reads summaries and raw text and calls Titan, Haiku and Cohere Rerank. It builds each index variant in memory with the real builder and runs the real search handler against it. Any other AWS call, any write, and any fetch throws.
 
 ```
 cd packages/core
@@ -100,7 +100,7 @@ node eval/search-recall.mjs --profile 530075910224_AdministratorAccess --region 
 node eval/search-recall.mjs --profile 530075910224_AdministratorAccess --region us-east-1 --stack grantwell-staging --sample 500 --rerank --sweep
 ```
 
-`--stack` finds the metadata table, artifacts and grant buckets, Titan profile and OpenSearch endpoint from the stack's Lambda settings. Before the switch is deployed, ai-grant-search still carries `OPENSEARCH_ENDPOINT` and `OPENSEARCH_INDEX`. After it, pass them yourself: `--aoss-endpoint <collection id>.us-east-1.aoss.amazonaws.com --aoss-index <aws.knowledgeBaseIndexName>`. The collection id comes from `aws opensearchserverless list-collections`. Pass `--no-legacy` to skip today's search. `--artifacts-bucket`, `--nofo-bucket`, `--table`, `--titan-model` and `--haiku-model` override what the stack lookup finds.
+`--stack` finds the metadata table, artifacts and grant buckets and Titan profile from the stack's Lambda settings. `--artifacts-bucket`, `--nofo-bucket`, `--table`, `--titan-model` and `--haiku-model` override what the stack lookup finds.
 
 | Option | Default | |
 |---|---|---|

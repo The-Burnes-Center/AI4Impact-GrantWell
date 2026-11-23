@@ -17,7 +17,6 @@
  */
 
 import { S3Client, ListObjectsV2Command, CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
-import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
 import { DynamoDBClient, GetItemCommand, PutItemCommand, DeleteItemCommand, QueryCommand, BatchWriteItemCommand } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 import { requireAdmin, assertCanEditNofoOr403, copyArtifacts, deleteArtifacts, deletePending } from 'grantwell-shared';
@@ -131,9 +130,6 @@ export const handler = async (event) => {
     }
 
     await migrateStateOverlays(oldName, newName);
-
-    // The KB still indexes the old prefix and has no entry for the new one.
-    await triggerKbSync(newName);
 
     return response(200, {
       message: `Successfully renamed folder from '${oldName}' to '${newName}'`,
@@ -253,22 +249,5 @@ async function migrateStateOverlays(oldName, newName) {
     console.log(`Migrated ${rows.length} state overlay row(s) from '${oldName}' to '${newName}'`);
   } catch (error) {
     console.error(`Failed to migrate state overlays for '${oldName}' (non-critical):`, error);
-  }
-}
-
-async function triggerKbSync(newName) {
-  const syncFunctionName = process.env.SYNC_KB_FUNCTION_NAME;
-  if (!syncFunctionName) return;
-
-  try {
-    const lambdaClient = new LambdaClient({ region: process.env.AWS_REGION || 'us-east-1' });
-    await lambdaClient.send(new InvokeCommand({
-      FunctionName: syncFunctionName,
-      InvocationType: 'Event',
-      Payload: JSON.stringify({ syncSource: 'nofo' }),
-    }));
-    console.log(`Triggered KB sync after renaming NOFO to '${newName}'`);
-  } catch (syncError) {
-    console.error(`Failed to trigger KB sync (non-critical): ${syncError}`);
   }
 }

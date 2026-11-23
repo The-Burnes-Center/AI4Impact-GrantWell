@@ -6,7 +6,6 @@ import { AwsSolutionsChecks } from 'cdk-nag';
 import { GrantWellStack } from './grantwell-stack';
 import { InstanceConfig, coreTags, validateInstanceConfig } from './config/instance-config';
 import { featureFlags } from './feature-flags';
-import { COLLECTION_RESOURCE_TYPE } from './chatbot-api/opensearch/opensearch';
 import { describeStacks } from './stack-descriptions';
 
 export interface RunGrantWellAppOptions {
@@ -31,9 +30,8 @@ export function runGrantWellApp(instances: InstanceConfig[], options: RunGrantWe
 
   const app = new cdk.App({ context: featureFlags });
 
-  // The collection's tags are create-only; OpenSearchStack sets them itself.
   for (const [key, value] of Object.entries({ ...config.tags, ...coreTags(config) })) {
-    cdk.Tags.of(app).add(key, value, { excludeResourceTypes: [COLLECTION_RESOURCE_TYPE] });
+    cdk.Tags.of(app).add(key, value);
   }
 
   const stack = new GrantWellStack(app, config.aws.stackName, {

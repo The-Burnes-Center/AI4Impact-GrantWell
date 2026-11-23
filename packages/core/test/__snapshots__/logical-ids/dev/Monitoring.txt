@@ -23,12 +23,8 @@ ChatAnswersFailingAlarm1B6CCBD1	AWS::CloudWatch::Alarm
 ChatAuthorizerErrorsAlarmEA9AB159	AWS::CloudWatch::Alarm
 ChatCapReachedFilterCDFC7D3C	AWS::Logs::MetricFilter
 ChatErrorsAlarm173D708E	AWS::CloudWatch::Alarm
-ChatRetrievalFailingAlarm48AB668A	AWS::CloudWatch::Alarm
 ChatThrottlesAlarmE66FA00D	AWS::CloudWatch::Alarm
 ChatVerifiedFilter38593008	AWS::Logs::MetricFilter
-CreateMetadataFailedFilter2C34B016	AWS::Logs::MetricFilter
-CreateMetadataFailedLogGroupExists9855E594	Custom::AWS
-CreateMetadataFailedLogGroupExistsCustomResourcePolicyB180CB19	AWS::IAM::Policy
 DailyBriefComponentsC15167C9	AWS::SSM::Parameter
 DailyBriefFailingAlarm33CE92EA	AWS::CloudWatch::Alarm
 DailyBriefFunction78463219	AWS::Lambda::Function
@@ -66,10 +62,8 @@ InitErrorScanLogGroup696AA1EC	AWS::Logs::LogGroup
 InitErrorScanSchedule2A2F899F	AWS::Events::Rule
 InitErrorScanScheduleAllowEventRulegrantwellburnesstagingChatbotAPIMonitoringStackInitErrorScanFunctionE6156A3C3E2D3609	AWS::Lambda::Permission
 InitErrorScanStoppedAlarmE6573E18	AWS::CloudWatch::Alarm
-KbRetrieveFailedFilter37481341	AWS::Logs::MetricFilter
 KbRetrieveFailedLogGroupExistsCustomResourcePolicyBA55C7EF	AWS::IAM::Policy
 KbRetrieveFailedLogGroupExistsE8500E44	Custom::AWS
-KbSyncFailingAlarm03BC15DE	AWS::CloudWatch::Alarm
 LambdaInitErrorsAlarm2532D6EF	AWS::CloudWatch::Alarm
 ModelCanaryFailedFilterA066AA55	AWS::Logs::MetricFilter
 ModelCanaryFailedLogGroupExists748EF441	Custom::AWS
@@ -111,4 +105,3 @@ TurnstileUnavailableAlarmC4639C63	AWS::CloudWatch::Alarm
 TurnstileUnavailableFilter448B3723	AWS::Logs::MetricFilter
 TurnstileUnavailableLogGroupExists483FD165	Custom::AWS
 TurnstileUnavailableLogGroupExistsCustomResourcePolicyDFA8C3F8	AWS::IAM::Policy
-UploadIndexingFailingAlarmDC53A9B7	AWS::CloudWatch::Alarm

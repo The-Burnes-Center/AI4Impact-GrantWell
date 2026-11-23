@@ -1,13 +1,13 @@
 /**
  * Removes what a user stored, ahead of deleting their account: chats, applications and their
  * version history, supporting documents (every version and delete marker under the user's folder,
- * knowledge-base sidecars included, and their type and relevance rows), the profile row, notification preferences, and the typed query
+ * metadata sidecars included, and their type and relevance rows), the profile row, notification preferences, and the typed query
  * on each search event. Usage events themselves stay so the dashboard's counts don't change, and
  * application outcomes stay de-identified so the outcome totals don't either.
  * Each step re-reads what is left, so a retry after a partial failure finishes the job.
  *
  * Env: CHAT_HISTORY_TABLE_NAME, DRAFT_TABLE_NAME, DRAFT_VERSION_TABLE_NAME, ANALYTICS_TABLE_NAME,
- * USER_NOTIFICATION_PREFS_TABLE_NAME, USER_DOCUMENTS_BUCKET, SYNC_KB_FUNCTION_NAME, OUTCOME_TABLE_NAME,
+ * USER_NOTIFICATION_PREFS_TABLE_NAME, USER_DOCUMENTS_BUCKET, OUTCOME_TABLE_NAME,
  * USER_DOCUMENT_TABLE_NAME (optional)
  */
 
@@ -20,14 +20,12 @@ import {
   UpdateItemCommand,
 } from "@aws-sdk/client-dynamodb";
 import { randomUUID } from "node:crypto";
-import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { DeleteObjectsCommand, ListObjectVersionsCommand, S3Client } from "@aws-sdk/client-s3";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 
 const region = process.env.AWS_REGION || "us-east-1";
 const dynamo = new DynamoDBClient({ region });
 const s3 = new S3Client({ region });
-const lambda = new LambdaClient({ region });
 
 const BATCH_SIZE = 25;
 // A chat's turns are rows of their own next to it, keyed "<session_id>#turn#<n>".
@@ -42,7 +40,6 @@ function config() {
     analytics: process.env.ANALYTICS_TABLE_NAME,
     notificationPrefs: process.env.USER_NOTIFICATION_PREFS_TABLE_NAME,
     bucket: process.env.USER_DOCUMENTS_BUCKET,
-    syncFunction: process.env.SYNC_KB_FUNCTION_NAME,
     outcomes: process.env.OUTCOME_TABLE_NAME,
   };
   const missing = Object.entries(env).filter(([, value]) => !value);
@@ -224,20 +221,6 @@ async function deleteDocuments(env, username) {
       ProjectionExpression: "user_id, sk",
     })) {
       await batchDelete(env.documentRecords, items.map(({ user_id, sk }) => ({ user_id, sk })));
-    }
-  }
-
-  if (documents.size) {
-    try {
-      await lambda.send(
-        new InvokeCommand({
-          FunctionName: env.syncFunction,
-          InvocationType: "Event",
-          Payload: JSON.stringify({ syncSource: "user-documents" }),
-        })
-      );
-    } catch (error) {
-      console.warn("KB sync trigger failed (non-critical):", error?.message);
     }
   }
   return documents.size;

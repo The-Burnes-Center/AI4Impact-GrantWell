@@ -4,8 +4,8 @@
  * Lambda. Split out of the main app stack to stay under the 500-resource CloudFormation
  * limit.
  *
- * The processing queue and both DLQs, the NOFO bucket, the metadata/review tables, the
- * Bedrock inference profiles and the KB sync Lambda stay in the parent: they are shared
+ * The processing queue and both DLQs, the NOFO bucket, the metadata/review tables and the
+ * Bedrock inference profiles stay in the parent: they are shared
  * with functions outside this stack or their physical identity must survive this refactor.
  *
  * The admin Lambda comes along even though it is an API handler, because it invokes the
@@ -49,8 +49,6 @@ export interface NofoPipelineStackProps extends cdk.NestedStackProps {
   /** Bedrock application inference profiles owned by the parent. */
   readonly sonnetNofoProfileArn: string;
   readonly haikuNofoProfileArn: string;
-  /** Parent-owned KB sync Lambda, invoked by the publish step. */
-  readonly syncKBFunctionArn: string;
   /**
    * ARN/URL of the processing queue, which stays in the parent (the bucket notifications that
    * feed it and its DLQ are parent-owned). Imported rather than passed as the Queue object:
@@ -256,7 +254,6 @@ export class NofoPipelineStack extends cdk.NestedStack {
         BUCKET: props.ffioNofosBucket.bucketName,
         ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-        SYNC_KB_FUNCTION_NAME: `${props.stackName}-syncKBFunction`,
         CITE_REQUIREMENTS_FUNCTION_NAME: citeRequirementsName,
       },
       timeout: cdk.Duration.minutes(2),
@@ -270,13 +267,6 @@ export class NofoPipelineStack extends cdk.NestedStack {
     // Swapping a staged version in, or putting the published one back (shared/swap.mjs).
     publishFunction.addToRolePolicy(swapPolicy(props.ffioNofosBucket.bucketArn, artifactsBucketArn));
     publishFunction.addToRolePolicy(metadataTableReadWritePolicy(props.nofoMetadataTable.tableArn));
-    publishFunction.addToRolePolicy(
-      new iam.PolicyStatement({
-        effect: iam.Effect.ALLOW,
-        actions: ["lambda:InvokeFunction"],
-        resources: [props.syncKBFunctionArn],
-      })
-    );
 
     const quarantineFunction = new lambda.Function(this, "QuarantineFunction", {
       runtime: lambda.Runtime.NODEJS_24_X,
