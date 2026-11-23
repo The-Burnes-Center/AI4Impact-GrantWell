@@ -4,6 +4,8 @@ It supports creating, retrieving, updating, and deleting drafts stored in a Dyna
 The function also lists drafts by user ID and deletes all drafts for a user.
 """
 
+import gzip
+import hashlib
 import os
 import uuid
 import boto3
@@ -43,10 +45,40 @@ AI_WRITE_SOURCES = ("ai_generated", "ai_regenerated")
 
 ITEM_LIMIT_BYTES = 400 * 1024
 
+# Undo slots are a convenience; past this the write drops them rather than risk the 400 KB limit.
+AI_SWAP_LIMIT_BYTES = 350 * 1024
+
+
+def _swap_bytes(slots):
+    total = 0
+    for section_id, slot in (slots or {}).items():
+        blob = slot.get('other_gz')
+        raw = blob.value if hasattr(blob, 'value') else (blob or b'')
+        total += len(section_id) + len(raw) + len(str(slot.get('current_hash', ''))) + 40
+    return total
+
 
 def _item_bytes(item):
     """Close to DynamoDB's own count: attribute names plus UTF-8 values."""
-    return len(json.dumps(item, default=dv.json_default, separators=(",", ":")).encode("utf-8"))
+    plain = {key: value for key, value in item.items() if key != 'ai_swap'}
+    return len(json.dumps(plain, default=dv.json_default, separators=(",", ":")).encode("utf-8")) + _swap_bytes(item.get('ai_swap'))
+
+
+def _text_hash(text):
+    return hashlib.sha256((text if isinstance(text, str) else "").encode("utf-8")).hexdigest()
+
+
+def _ai_swap_view(item):
+    return {section_id: slot.get('showing') for section_id, slot in (item.get('ai_swap') or {}).items()}
+
+
+def _client_draft(item):
+    """A draft as the browser sees it: undo slots reduced to which text each section shows."""
+    if not item:
+        return {}
+    draft = {key: value for key, value in item.items() if key != 'ai_swap'}
+    draft['aiSwap'] = _ai_swap_view(item)
+    return draft
 
 
 def _is_too_large(error):
@@ -59,6 +91,14 @@ def _too_large_response():
         'error': 'too_large',
         'message': 'This application is too large to save. Shorten a long section and try again.',
         'itemLimitBytes': ITEM_LIMIT_BYTES,
+    })
+
+
+def _conflict_response(current):
+    return _json_response(409, {
+        'error': 'conflict',
+        'message': 'Draft was modified elsewhere',
+        'current': _client_draft(current),
     })
 
 
@@ -234,18 +274,17 @@ def get_draft(session_id, user_id):
 
     # Prepare the response to the client with a 200 OK status if the item is successfully retrieved
     # Return the prepared response to the client
-    return _json_response(200, response.get("Item", {}))
+    return _json_response(200, _client_draft(response.get("Item")))
 
 # Define a function to update a draft in the DynamoDB table
-def update_draft(session_id, user_id, sections=None, title=None, document_identifier=None, project_basics=None, questionnaire=None, last_modified=None, status=None, additional_info=None, uploaded_files=None, expected_rev=None, last_write_source=None, section_order=None, document_keys=None):
+def update_draft(session_id, user_id, sections=None, title=None, document_identifier=None, project_basics=None, questionnaire=None, last_modified=None, status=None, additional_info=None, uploaded_files=None, expected_rev=None, last_write_source=None, section_order=None, document_keys=None, current_item=None, restored_from=None):
     try:
         # Prepare update expression and attribute values
         update_parts = []
         expression_values = {}
         expression_names = {}
 
-        current_item = None
-        if sections is not None or status is None:
+        if current_item is None and (sections is not None or status is None):
             try:
                 current_item = table.get_item(Key={"user_id": user_id, "session_id": session_id}).get("Item", {})
             except ClientError as read_error:
@@ -309,6 +348,34 @@ def update_draft(session_id, user_id, sections=None, title=None, document_identi
             expression_values[":last_write_source"] = last_write_source
             expression_names["#lws"] = "last_write_source"
 
+        # The version writer copies this onto the restore's row; any other write clears it.
+        expression_names["#lrf"] = "last_restored_from"
+        remove_parts = []
+        if restored_from is not None:
+            update_parts.append("#lrf = :restored_from")
+            expression_values[":restored_from"] = int(restored_from)
+        else:
+            remove_parts.append("#lrf")
+
+        slots = (current_item or {}).get("ai_swap") or {}
+        if slots:
+            # A slot stays only while its section still holds the text it was made for.
+            kept = {section_id: slot for section_id, slot in slots.items()
+                    if sections is None or _text_hash(sections.get(section_id)) == slot.get("current_hash")}
+            written = {"sections": sections, "project_basics": project_basics, "questionnaire": questionnaire,
+                       "additional_info": additional_info, "uploaded_files": uploaded_files}
+            prospective = {**current_item, **{k: v for k, v in written.items() if v is not None}, "ai_swap": kept}
+            dropped = sorted(set(slots) - set(kept))
+            if _item_bytes(prospective) > AI_SWAP_LIMIT_BYTES:
+                expression_names["#swap"] = "ai_swap"
+                update_parts.append("#swap = :no_swap")
+                expression_values[":no_swap"] = {}
+            elif dropped:
+                expression_names["#swap"] = "ai_swap"
+                for index, section_id in enumerate(dropped):
+                    expression_names[f"#sw{index}"] = section_id
+                    remove_parts.append(f"#swap.#sw{index}")
+
         if status is not None:
             update_parts.append("#st = :status")
             expression_values[":status"] = status
@@ -360,7 +427,7 @@ def update_draft(session_id, user_id, sections=None, title=None, document_identi
         # Update the item in DynamoDB
         response = table.update_item(
             Key={"user_id": user_id, "session_id": session_id},
-            UpdateExpression="set " + ", ".join(update_parts),
+            UpdateExpression="set " + ", ".join(update_parts) + (" remove " + ", ".join(remove_parts) if remove_parts else ""),
             ExpressionAttributeValues=expression_values,
             ExpressionAttributeNames=expression_names,
             ReturnValues="ALL_NEW",
@@ -385,28 +452,25 @@ def update_draft(session_id, user_id, sections=None, title=None, document_identi
             "status": updated_item.get("status", "project_basics"),
             "reachedSteps": sorted(updated_item.get("reached_steps") or []),
             "rev": updated_item.get("rev"),
+            "aiSwap": _ai_swap_view(updated_item),
             "itemBytes": _item_bytes(updated_item),
             "itemLimitBytes": ITEM_LIMIT_BYTES,
         }
 
         return _json_response(200, response_item)
     except ClientError as error:
-        print("Caught error: DynamoDB error - could not update draft")
-        if _is_too_large(error):
-            return _too_large_response()
-        # Return a structured error message and status code
         error_code = error.response['Error']['Code']
+        too_large = _is_too_large(error)
+        print(f"update_draft failed: {error_code} conflict={error_code == 'ConditionalCheckFailedException'} too_large={too_large}")
+        if too_large:
+            return _too_large_response()
         if error_code == "ConditionalCheckFailedException":
             current = {}
             try:
                 current = table.get_item(Key={"user_id": user_id, "session_id": session_id}).get("Item", {})
             except ClientError as read_error:
                 print(f"Conflict read-back failed: {read_error}")
-            return _json_response(409, {
-                'error': 'conflict',
-                'message': 'Draft was modified elsewhere',
-                'current': current
-            })
+            return _conflict_response(current)
         if error_code == "ResourceNotFoundException":
             return {
                 'statusCode': 404,
@@ -422,7 +486,7 @@ def update_draft(session_id, user_id, sections=None, title=None, document_identi
                 'body': 'Failed to update the draft due to a database error.'
             }
     except Exception as general_error:
-        print("Caught error: DynamoDB error - could not update draft")
+        print(f"update_draft failed: {type(general_error).__name__}: {general_error}")
         # Return a generic error response for unexpected errors
         return {
             'statusCode': 500,
@@ -477,8 +541,8 @@ def delete_draft_versions(session_id, user_id):
             start_key = response.get('LastEvaluatedKey')
             if not start_key:
                 break
-    except ClientError as error:
-        print(f"Failed to delete version rows for {key}: {error}")
+    except Exception as error:  # noqa: BLE001 - the draft is gone; the version writer's REMOVE handling retries this
+        print(f"delete_draft_versions failed after {deleted} rows: {type(error).__name__}: {error}")
     return deleted
 
 
@@ -659,7 +723,8 @@ def list_drafts_by_user_id(user_id, document_identifier=None, limit=15):
 # Version rows are produced by the draft-table stream consumer; see
 # shared/draft_versions.py for the rev invariant.
 
-VERSION_META_PROJECTION = '#r, created_at, #src, #lbl, changed_sections, section_word_counts, total_word_count, oversize'
+VERSION_META_PROJECTION = ('#r, created_at, #src, #lbl, changed_sections, section_word_counts, total_word_count, '
+                           'oversize, section_hashes, restored_from')
 VERSION_META_NAMES = {'#r': 'rev', '#src': 'source', '#lbl': 'label'}
 
 
@@ -668,20 +733,21 @@ def _version_unavailable():
 
 
 def list_draft_versions(session_id, user_id, limit=None):
+    """Newest first. Without a limit: every labelled row plus the newest unlabelled ones the writer keeps."""
     if not _version_table:
         return _version_unavailable()
-    wanted = limit or dv.MAX_UNLABELED_VERSIONS
     versions, start_key = [], None
     try:
         # A page stops at 1 MB read, which a few large rows reach before `Limit` does.
-        while len(versions) < wanted:
+        while limit is None or len(versions) < limit:
             query = {
                 'KeyConditionExpression': Key('draft_key').eq(dv.draft_key(user_id, session_id)),
                 'ProjectionExpression': VERSION_META_PROJECTION,
                 'ExpressionAttributeNames': VERSION_META_NAMES,
                 'ScanIndexForward': False,
-                'Limit': wanted - len(versions),
             }
+            if limit is not None:
+                query['Limit'] = limit - len(versions)
             if start_key:
                 query['ExclusiveStartKey'] = start_key
             response = _version_table.query(**query)
@@ -689,6 +755,16 @@ def list_draft_versions(session_id, user_id, limit=None):
             start_key = response.get('LastEvaluatedKey')
             if not start_key:
                 break
+        if limit is None:
+            unlabeled = 0
+            kept = []
+            for version in versions:
+                if version.get('label'):
+                    kept.append(version)
+                elif unlabeled < dv.MAX_UNLABELED_VERSIONS:
+                    kept.append(version)
+                    unlabeled += 1
+            versions = kept
         return _json_response(200, {'versions': versions})
     except ClientError as error:
         print(f"Caught error: could not list draft versions - {error}")
@@ -728,16 +804,91 @@ def get_draft_version(session_id, user_id, rev):
     return _json_response(200, payload)
 
 
-def restore_draft_version(session_id, user_id, rev, sections_only=None):
+def _restore_write(current, snapshot, sections_only):
+    """The update_draft arguments that put `snapshot` back over `current`, or a refusal response."""
+    # Either side may predate section ids; both are read keyed by id against each other's order.
+    current_sections, current_order = ds.normalize_item(current, snapshot.get('section_order'))
+    snapshot_sections, snapshot_order = ds.normalize_item(snapshot, current_order)
+    names = {ref['id']: ref['name'] for ref in [*snapshot_order, *current_order]}
+
+    if sections_only:
+        # A section stored as empty is not a restore candidate: writing it back
+        # erases the user's text under the guise of recovering it.
+        wanted = ds.resolve_ids(sections_only, [*current_order, *snapshot_order])
+        restored = [section_id for section_id in wanted if snapshot_sections.get(section_id)]
+        if not restored:
+            named = ', '.join(f'"{names.get(section_id, section_id)}"' for section_id in wanted)
+            return _json_response(422, {
+                'error': 'section_not_in_version',
+                'message': (
+                    f'This version has no saved text for {named}, so there is nothing to '
+                    'restore. Choose a version created after that section was written.'
+                ),
+            }), None
+
+        merged = dict(current_sections)
+        for section_id in restored:
+            merged[section_id] = snapshot_sections[section_id]
+        return {
+            'sections': merged,
+            'section_order': ds.merge_orders(current_order, snapshot_order),
+        }, restored
+
+    # Restoring a snapshot taken before any narrative existed would erase the
+    # whole draft, which is never what "restore" is asked to mean.
+    if any(current_sections.values()) and not any(snapshot_sections.values()):
+        return _json_response(422, {
+            'error': 'empty_version',
+            'message': (
+                'This version was saved before any section text existed, so restoring '
+                'it would erase every section of your application. Choose a version that has '
+                'content.'
+            ),
+        }), None
+
+    restored = sorted(section_id for section_id, text in snapshot_sections.items() if text)
+    return {
+        'sections': snapshot_sections,
+        'section_order': snapshot_order,
+        'title': snapshot.get('title'),
+        'project_basics': snapshot.get('project_basics'),
+        'questionnaire': snapshot.get('questionnaire'),
+        'additional_info': snapshot.get('additional_info'),
+        'uploaded_files': snapshot.get('uploaded_files'),
+    }, restored
+
+
+def _ensure_version_row(user_id, session_id, current, current_rev):
+    """The text a restore overwrites must be restorable, whether or not the stream has (or still has) its row."""
+    row = dv.build_version_item(
+        user_id=user_id,
+        session_id=session_id,
+        rev=current_rev,
+        content=dv.snapshot_content(current),
+        created_at=_now_iso(),
+        source='pre_restore',
+        changed=[],
+        ttl=int(datetime.now(timezone.utc).timestamp()) + dv.UNLABELED_TTL_SECONDS,
+    )
+    try:
+        _version_table.put_item(Item=row, ConditionExpression='attribute_not_exists(#r)',
+                                ExpressionAttributeNames={'#r': 'rev'})
+    except ClientError as error:
+        if error.response['Error']['Code'] != 'ConditionalCheckFailedException':
+            raise
+
+
+def restore_draft_version(session_id, user_id, rev, sections_only=None, expected_rev=None):
     """Write a past snapshot back onto the draft. This is an ordinary draft
-    write, so it gets its own version row and the state it replaced is already
-    one — a restore is itself undoable in both directions."""
+    write, so it gets its own version row, and the state it replaced is made a
+    row first — a restore is itself undoable in both directions."""
     if not _version_table:
         return _version_unavailable()
 
     try:
         version = _version_table.get_item(
-            Key={'draft_key': dv.draft_key(user_id, session_id), 'rev': int(rev)}
+            Key={'draft_key': dv.draft_key(user_id, session_id), 'rev': int(rev)},
+            ConsistentRead=True,
         ).get('Item')
     except ClientError as error:
         print(f"Caught error: could not read version for restore - {error}")
@@ -757,70 +908,43 @@ def restore_draft_version(session_id, user_id, rev, sections_only=None):
         print(f"Corrupt version body for rev {rev}: {error}")
         return _json_response(422, {'error': 'Stored version could not be read'})
 
-    try:
-        current = table.get_item(Key={"user_id": user_id, "session_id": session_id}).get("Item") or {}
-    except ClientError as error:
-        print(f"Caught error: could not read draft for restore - {error}")
-        return _json_response(500, {'error': 'Failed to read application'})
+    # Without a client rev, a write that lands between the read and the restore is retried over once.
+    for _ in range(1 if expected_rev is not None else 2):
+        try:
+            current = table.get_item(Key={"user_id": user_id, "session_id": session_id},
+                                     ConsistentRead=True).get("Item")
+        except ClientError as error:
+            print(f"Caught error: could not read draft for restore - {error}")
+            return _json_response(500, {'error': 'Failed to read application'})
+        if not current:
+            return _json_response(404, {'error': f'No record found with session id: {session_id}'})
 
-    # Either side may predate section ids; both are read keyed by id against each other's order.
-    current_sections, current_order = ds.normalize_item(current, snapshot.get('section_order'))
-    snapshot_sections, snapshot_order = ds.normalize_item(snapshot, current_order)
-    names = {ref['id']: ref['name'] for ref in [*snapshot_order, *current_order]}
+        current_rev = int(current.get('rev') or 0)
+        if expected_rev is not None and int(expected_rev) != current_rev:
+            return _conflict_response(current)
 
-    if sections_only:
-        # A section stored as empty is not a restore candidate: writing it back
-        # erases the user's text under the guise of recovering it.
-        wanted = ds.resolve_ids(sections_only, [*current_order, *snapshot_order])
-        restored = [section_id for section_id in wanted if snapshot_sections.get(section_id)]
-        if not restored:
-            named = ', '.join(f'"{names.get(section_id, section_id)}"' for section_id in wanted)
-            return _json_response(422, {
-                'error': 'section_not_in_version',
-                'message': (
-                    f'This version has no saved text for {named}, so there is nothing to '
-                    'restore. Choose a version created after that section was written.'
-                ),
-            })
+        write, restored = _restore_write(current, snapshot, sections_only)
+        if restored is None:
+            return write
 
-        merged = dict(current_sections)
-        for section_id in restored:
-            merged[section_id] = snapshot_sections[section_id]
+        try:
+            _ensure_version_row(user_id, session_id, current, current_rev)
+        except ClientError as error:
+            print(f"Caught error: could not keep the current text before restoring - {error}")
+            return _json_response(500, {'error': 'Failed to save the current version before restoring'})
+
         result = update_draft(
             session_id=session_id,
             user_id=user_id,
-            sections=merged,
-            section_order=ds.merge_orders(current_order, snapshot_order),
             status=current.get('status'),
+            expected_rev=current_rev,
             last_write_source='restore',
+            current_item=current,
+            restored_from=int(rev),
+            **write,
         )
-    else:
-        # Restoring a snapshot taken before any narrative existed would erase the
-        # whole draft, which is never what "restore" is asked to mean.
-        if any(current_sections.values()) and not any(snapshot_sections.values()):
-            return _json_response(422, {
-                'error': 'empty_version',
-                'message': (
-                    'This version was saved before any section text existed, so restoring '
-                    'it would erase every section of your application. Choose a version that has '
-                    'content.'
-                ),
-            })
-
-        restored = sorted(section_id for section_id, text in snapshot_sections.items() if text)
-        result = update_draft(
-            session_id=session_id,
-            user_id=user_id,
-            sections=snapshot_sections,
-            section_order=snapshot_order,
-            title=snapshot.get('title'),
-            project_basics=snapshot.get('project_basics'),
-            questionnaire=snapshot.get('questionnaire'),
-            additional_info=snapshot.get('additional_info'),
-            uploaded_files=snapshot.get('uploaded_files'),
-            status=snapshot.get('status'),
-            last_write_source='restore',
-        )
+        if result.get('statusCode') != 409:
+            break
 
     if result.get('statusCode') != 200:
         return result
@@ -829,6 +953,83 @@ def restore_draft_version(session_id, user_id, rev, sections_only=None):
     body['restoredFrom'] = int(rev)
     body['restoredSections'] = restored
     return _json_response(200, body)
+
+
+def swap_ai_text(session_id, user_id, section_id, expected_rev):
+    """Flip one section between the AI's text and the text it replaced."""
+    key = {"user_id": user_id, "session_id": session_id}
+    try:
+        current = table.get_item(Key=key, ConsistentRead=True).get("Item")
+    except ClientError as error:
+        print(f"Caught error: could not read draft for AI swap - {error}")
+        return _json_response(500, {'error': 'Failed to read application'})
+    if not current:
+        return _json_response(404, {'error': f'No record found with session id: {session_id}'})
+
+    current_rev = int(current.get('rev') or 0)
+    if int(expected_rev) != current_rev:
+        return _conflict_response(current)
+
+    slot = (current.get('ai_swap') or {}).get(section_id)
+    text = (current.get('sections') or {}).get(section_id)
+    if not slot or slot.get('other_gz') is None or _text_hash(text) != slot.get('current_hash'):
+        return _json_response(409, {
+            'error': 'ai_text_changed',
+            'message': 'This section has changed since the AI wrote it, so it cannot be switched back.',
+        })
+
+    blob = slot['other_gz']
+    other = gzip.decompress(bytes(blob.value if hasattr(blob, 'value') else blob)).decode('utf-8')
+    showing = 'before' if slot.get('showing') == 'ai' else 'ai'
+    saved_at = dict(current.get('section_saved_at') or {})
+    saved_at[section_id] = _now_iso()
+    try:
+        response = table.update_item(
+            Key=key,
+            UpdateExpression=(
+                'SET #sec.#id = :text, #swap.#id = :slot, #ssa = :saved_at, #lws = :lws, #lm = :lm, '
+                '#rev = if_not_exists(#rev, :zero) + :one REMOVE #lrf'
+            ),
+            ConditionExpression='attribute_not_exists(#rev) OR #rev = :rev',
+            ExpressionAttributeNames={
+                '#sec': 'sections', '#id': section_id, '#swap': 'ai_swap', '#ssa': 'section_saved_at',
+                '#lws': 'last_write_source', '#lm': 'last_modified', '#rev': 'rev', '#lrf': 'last_restored_from',
+            },
+            ExpressionAttributeValues={
+                ':text': other,
+                ':slot': {
+                    'other_gz': gzip.compress(text.encode('utf-8')),
+                    'current_hash': _text_hash(other),
+                    'showing': showing,
+                },
+                ':saved_at': saved_at,
+                ':lws': 'ai_undo' if showing == 'before' else 'ai_redo',
+                ':lm': _now_iso(),
+                ':zero': 0,
+                ':one': 1,
+                ':rev': current_rev,
+            },
+            ReturnValues='ALL_NEW',
+        )
+    except ClientError as error:
+        code = error.response['Error']['Code']
+        print(f"swap_ai_text failed: {code}")
+        if code == 'ConditionalCheckFailedException':
+            try:
+                latest = table.get_item(Key=key, ConsistentRead=True).get('Item') or {}
+            except ClientError:
+                latest = {}
+            return _conflict_response(latest)
+        if _is_too_large(error):
+            return _too_large_response()
+        return _json_response(500, {'error': 'Failed to switch the text'})
+
+    updated = response.get('Attributes', {})
+    return _json_response(200, {
+        'draft': _client_draft(updated),
+        'rev': updated.get('rev'),
+        'aiSwap': _ai_swap_view(updated),
+    })
 
 
 def label_draft_version(session_id, user_id, rev, label):
@@ -873,7 +1074,7 @@ def create_draft_version(session_id, user_id, label=None):
         return _version_unavailable()
 
     try:
-        item = table.get_item(Key={"user_id": user_id, "session_id": session_id}).get("Item")
+        item = table.get_item(Key={"user_id": user_id, "session_id": session_id}, ConsistentRead=True).get("Item")
     except ClientError as error:
         print(f"Caught error: could not read draft for snapshot - {error}")
         return _json_response(500, {'error': 'Failed to read application'})
@@ -902,7 +1103,20 @@ def create_draft_version(session_id, user_id, label=None):
         if error.response['Error']['Code'] != 'ConditionalCheckFailedException':
             print(f"Caught error: could not snapshot draft - {error}")
             return _json_response(500, {'error': 'Failed to save version'})
-        return label_draft_version(session_id, user_id, rev, label)
+        if label:
+            return label_draft_version(session_id, user_id, rev, label)
+        # Saving without a name must not strip a name the row already has.
+        try:
+            existing = _version_table.get_item(
+                Key={'draft_key': dv.draft_key(user_id, session_id), 'rev': rev},
+                ProjectionExpression='#lbl, oversize',
+                ExpressionAttributeNames={'#lbl': 'label'},
+                ConsistentRead=True,
+            ).get('Item') or {}
+        except ClientError as read_error:
+            print(f"Caught error: could not read the existing version - {read_error}")
+            existing = {}
+        return _json_response(200, {'rev': rev, 'label': existing.get('label'), 'oversize': bool(existing.get('oversize'))})
 
     return _json_response(200, {'rev': rev, 'label': label or None, 'oversize': bool(row.get('oversize'))})
 
@@ -1000,10 +1214,12 @@ def lambda_handler(event, context):
         elif operation == 'get_draft_version':
             return get_draft_version(session_id, user_id, request.rev)
         elif operation == 'restore_draft_version':
-            result = restore_draft_version(session_id, user_id, request.rev, request.sections_only)
+            result = restore_draft_version(session_id, user_id, request.rev, request.sections_only, expected_rev)
             if result.get('statusCode') == 200:
                 record_event('draft_version_restored', user_id, caller_state, document_identifier)
             return result
+        elif operation == 'swap_ai_text':
+            return swap_ai_text(session_id, user_id, request.section_id, expected_rev)
         elif operation == 'label_draft_version':
             return label_draft_version(session_id, user_id, request.rev, request.label)
         elif operation == 'create_draft_version':

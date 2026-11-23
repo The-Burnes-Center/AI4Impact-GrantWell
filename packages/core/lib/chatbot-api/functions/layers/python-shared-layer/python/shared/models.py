@@ -24,7 +24,8 @@ class DraftOperationRequest(BaseModel):
         'restore_draft_version',
         'label_draft_version',
         'create_draft_version',
-        'mark_step_reached'
+        'mark_step_reached',
+        'swap_ai_text'
     ] = Field(..., description="The operation to perform")
     user_id: str = Field(..., min_length=1, description="User identifier")
     session_id: Optional[str] = Field(None, description="Session identifier")
@@ -56,10 +57,13 @@ class DraftOperationRequest(BaseModel):
         'ai_regenerated',
         'manual',
         'restore',
-        'status_change'
+        'status_change',
+        'ai_undo',
+        'ai_redo'
     ]] = Field(None, description="Attribution for the write, read by the version-writer stream consumer")
     rev: Optional[int] = Field(None, ge=0, description="Version revision to read, restore or label")
     label: Optional[str] = Field(None, max_length=120, description="Human label for a saved version")
+    section_id: Optional[str] = Field(None, min_length=1, description="Section whose AI text to swap")
     sections_only: Optional[List[str]] = Field(None, description="Restore just these sections (ids, or names for older clients)")
     reached_step: Optional[Literal[
         'projectBasics',
@@ -73,7 +77,7 @@ class DraftOperationRequest(BaseModel):
     SESSION_ID_OPERATIONS: ClassVar[frozenset] = frozenset({
         'add_draft', 'get_draft', 'update_draft', 'delete_draft',
         'list_draft_versions', 'get_draft_version', 'restore_draft_version',
-        'label_draft_version', 'create_draft_version', 'mark_step_reached',
+        'label_draft_version', 'create_draft_version', 'mark_step_reached', 'swap_ai_text',
     })
 
     REV_OPERATIONS: ClassVar[frozenset] = frozenset({
@@ -87,6 +91,8 @@ class DraftOperationRequest(BaseModel):
             raise ValueError(f'session_id is required for {self.operation} operation')
         if self.operation in self.REV_OPERATIONS and self.rev is None:
             raise ValueError(f'rev is required for {self.operation} operation')
+        if self.operation == 'swap_ai_text' and (not self.section_id or self.expected_rev is None):
+            raise ValueError('section_id and expected_rev are required for swap_ai_text operation')
         if self.operation == 'mark_step_reached' and not self.reached_step:
             raise ValueError('reached_step is required for mark_step_reached operation')
         return self
@@ -143,6 +149,8 @@ class DraftVersionMeta(BaseModel):
     label: Optional[str] = None
     changed_sections: List[str] = Field(default_factory=list)
     section_word_counts: Dict[str, int] = Field(default_factory=dict)
+    section_hashes: Dict[str, str] = Field(default_factory=dict)
+    restored_from: Optional[int] = None
     total_word_count: int = 0
     oversize: bool = False
 

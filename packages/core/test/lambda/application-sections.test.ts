@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { gunzipSync, gzipSync } from "node:zlib";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { mockClient } from "aws-sdk-client-mock";
@@ -286,6 +288,50 @@ describe("assembling a run", () => {
     expect(writes).toHaveLength(2);
     expect(writes[1].values[":sections"]).toEqual({ need: "Typed in another tab" });
     expect(writes[1].values[":readRev"]).toBe(2);
+  });
+
+  const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+  const slot = (other: string, current: string, showing = "ai") => ({
+    other_gz: gzipSync(Buffer.from(other, "utf8")),
+    current_hash: sha(current),
+    showing,
+  });
+
+  it("keeps the replaced text of each section the AI rewrites so undo can swap it back", async () => {
+    given({ rev: 3, sections: { need: "My need", budget: "" }, section_order: outline, ai_swap: { budget: slot("x", "") } });
+    await run();
+    const [write] = draftWrites();
+    const swap = write.values[":swap"];
+    expect(Object.keys(swap)).toEqual(["need"]);
+    expect(gunzipSync(Buffer.from(swap.need.other_gz)).toString("utf8")).toBe("My need");
+    expect(swap.need.current_hash).toBe(sha("AI need"));
+    expect(swap.need.showing).toBe("ai");
+    expect(write.input.UpdateExpression).toContain("#swap = :swap");
+  });
+
+  it("gives a section the user saved after the run started no new slot, keeping an old one only while its text is unchanged", async () => {
+    given({
+      rev: 4,
+      sections: { need: "My own need", budget: "Edited budget" },
+      section_order: outline,
+      section_saved_at: { need: "2026-10-15T12:00:05Z", budget: "2026-10-15T12:00:06Z" },
+      ai_swap: { need: slot("Older need", "My own need", "before"), budget: slot("Older budget", "AI budget before edit") },
+    });
+    await run();
+    const [write] = draftWrites();
+    expect(write.values[":sections"]).toEqual({ need: "My own need", budget: "Edited budget" });
+    expect(Object.keys(write.values[":swap"])).toEqual(["need"]);
+    expect(write.values[":swap"].need.showing).toBe("before");
+  });
+
+  it("drops every slot rather than fail a write that would grow too large", async () => {
+    const big = "word ".repeat(40_000);
+    given({ rev: 2, sections: { need: big, budget: big }, section_order: outline }, { need: `${big} AI`, budget: `${big} AI` });
+    const out = await run();
+    expect(out.status).toBe("completed");
+    const [write] = draftWrites();
+    expect(write.values[":swap"]).toEqual({});
+    expect(write.values[":sections"].need).toBe(`${big} AI`);
   });
 
   it("reads results from a run started before section ids", async () => {

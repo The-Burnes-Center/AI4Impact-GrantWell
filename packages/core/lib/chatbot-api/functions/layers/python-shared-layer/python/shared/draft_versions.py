@@ -9,12 +9,17 @@ restoring a row gives you exactly the content the panel previewed.
 Undoing a generation therefore means restoring the row immediately *below* the
 `ai_generated` row, not the row itself.
 
+The exception is `pre_restore`: a restore writes the state it is about to
+replace when that rev has no row yet, and the stream's record for the rev
+gives the row its real source if it arrives later.
+
 Bodies are gzipped JSON stored inline on the version item. Everything goes
 through compress_body/decompress_body so the store can move to S3 later without
 touching callers.
 """
 
 import gzip
+import hashlib
 import json
 from decimal import Decimal
 
@@ -117,6 +122,14 @@ def section_word_counts(sections):
     return {name: word_count(text) for name, text in (sections or {}).items()}
 
 
+def section_hashes(sections):
+    """Per-section fingerprint the UI recomputes over its own text to tell which sections a version differs in."""
+    return {
+        name: hashlib.sha256((text if isinstance(text, str) else "").encode("utf-8")).hexdigest()[:16]
+        for name, text in (sections or {}).items()
+    }
+
+
 def compress_body(content):
     """gzip a snapshot body. Returns bytes ready for a DynamoDB Binary attribute."""
     raw = json.dumps(content, default=json_default, separators=(",", ":")).encode("utf-8")
@@ -130,7 +143,7 @@ def decompress_body(blob):
 
 
 def build_version_item(user_id, session_id, rev, content, created_at, source=None,
-                       label=None, changed=None, ttl=None):
+                       label=None, changed=None, ttl=None, restored_from=None):
     """Assemble a version row, recording it as oversize rather than failing the
     write when the compressed body will not fit."""
     counts = section_word_counts(content.get("sections"))
@@ -140,8 +153,11 @@ def build_version_item(user_id, session_id, rev, content, created_at, source=Non
         "created_at": created_at,
         "changed_sections": changed or [],
         "section_word_counts": counts,
+        "section_hashes": section_hashes(content.get("sections")),
         "total_word_count": sum(counts.values()),
     }
+    if restored_from is not None:
+        item["restored_from"] = int(restored_from)
     if source:
         item["source"] = source
     if label:

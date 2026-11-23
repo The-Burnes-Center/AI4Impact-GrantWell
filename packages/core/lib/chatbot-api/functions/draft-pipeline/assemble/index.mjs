@@ -10,13 +10,19 @@
  * The draft row also gets sections_skipped ({id: note}) and sections_trimmed ({id: {unit, max}})
  * for this run's sections. A run with nothing to write from changes no text, gives back the day's
  * application and fails with NO_MATERIAL.
+ *
+ * ai_swap ({id: {other_gz, current_hash, showing}}) keeps the text each AI write replaced, so the
+ * editor's undo can swap it back; a slot is only valid while its section still hashes to current_hash.
  */
 
+import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { DynamoDBClient, UpdateItemCommand, GetItemCommand } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 import { normalizeApplicationSections } from 'grantwell-shared';
 
 const MAX_DRAFT_WRITE_ATTEMPTS = 3;
+const AI_SWAP_LIMIT_BYTES = 350 * 1024;
 const NO_MATERIAL_MESSAGE = "Add your project basics or answer some questions first; GrantWell needs something to write from.";
 
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1' });
@@ -164,6 +170,30 @@ function mergeNotes(prior, fresh, runIds) {
   return { ...kept, ...fresh };
 }
 
+const textHash = (text) => createHash('sha256').update(typeof text === 'string' ? text : '', 'utf8').digest('hex');
+
+/** Slots for the sections this run rewrote, plus earlier slots whose section still holds their text. */
+function swapSlots(row, prior, merged, written) {
+  const slots = {};
+  for (const [sectionId, slot] of Object.entries(row?.ai_swap || {})) {
+    if (!written.includes(sectionId) && slot?.current_hash === textHash(merged[sectionId])) slots[sectionId] = slot;
+  }
+  for (const sectionId of written) {
+    const before = prior[sectionId];
+    if (typeof before === 'string' && before.trim() !== '' && before !== merged[sectionId]) {
+      slots[sectionId] = { other_gz: gzipSync(Buffer.from(before, 'utf8')), current_hash: textHash(merged[sectionId]), showing: 'ai' };
+    }
+  }
+  return slots;
+}
+
+function itemBytes(row, slots) {
+  const { ai_swap: _ignored, ...plain } = row || {};
+  let total = Buffer.byteLength(JSON.stringify(plain), 'utf8');
+  for (const [sectionId, slot] of Object.entries(slots)) total += sectionId.length + slot.other_gz.length + slot.current_hash.length + 40;
+  return total;
+}
+
 function savedAfter(savedAt, startedAt) {
   const saved = Date.parse(savedAt);
   const started = Date.parse(startedAt);
@@ -235,8 +265,6 @@ async function finalizeDraft(userId, sessionId, newSections, jobStatus, outline,
         TableName: tableName,
         Key: key,
         ConsistentRead: true,
-        ProjectionExpression: 'sections, section_order, section_saved_at, sections_skipped, sections_trimmed, #rev',
-        ExpressionAttributeNames: { '#rev': 'rev' },
       }));
       const row = existing.Item ? unmarshall(existing.Item) : null;
       if (!row) {
@@ -249,17 +277,24 @@ async function finalizeDraft(userId, sessionId, newSections, jobStatus, outline,
       const savedAt = row?.section_saved_at || {};
       const merged = { ...prior };
       const kept = [];
+      const written = [];
       for (const [sectionId, text] of Object.entries(newSections)) {
         if (savedAfter(savedAt[sectionId], startedAt)) {
           kept.push(sectionId);
           continue;
         }
         merged[sectionId] = text;
+        written.push(sectionId);
+      }
+      let slots = swapSlots(row, prior, merged, written);
+      if (itemBytes({ ...row, sections: merged }, slots) > AI_SWAP_LIMIT_BYTES) {
+        console.log(`Assemble: draft ${userId}/${sessionId} is too large to keep the AI's undo text`);
+        slots = {};
       }
 
       const names = {
         '#sec': 'sections', '#so': 'section_order', '#st': 'status', '#lm': 'last_modified', '#lws': 'last_write_source', '#rev': 'rev',
-        '#skp': 'sections_skipped', '#trm': 'sections_trimmed',
+        '#skp': 'sections_skipped', '#trm': 'sections_trimmed', '#swap': 'ai_swap',
       };
       const values = {
         ':sections': merged,
@@ -270,6 +305,7 @@ async function finalizeDraft(userId, sessionId, newSections, jobStatus, outline,
           notes.runIds
         ),
         ':order': order,
+        ':swap': slots,
         ':status': draftStatus,
         ':lm': new Date().toISOString(),
         ':lws': 'ai_generated',
@@ -291,7 +327,7 @@ async function finalizeDraft(userId, sessionId, newSections, jobStatus, outline,
         await dynamoClient.send(new UpdateItemCommand({
           TableName: tableName,
           Key: key,
-          UpdateExpression: 'SET #sec = :sections, #so = :order, #st = :status, #lm = :lm, #lws = :lws, #skp = :skipped, #trm = :trimmed, #rev = if_not_exists(#rev, :revZero) + :revOne',
+          UpdateExpression: 'SET #sec = :sections, #so = :order, #st = :status, #lm = :lm, #lws = :lws, #skp = :skipped, #trm = :trimmed, #swap = :swap, #rev = if_not_exists(#rev, :revZero) + :revOne',
           ...(condition ? { ConditionExpression: condition } : {}),
           ExpressionAttributeNames: names,
           ExpressionAttributeValues: marshall(values),
