@@ -14,7 +14,11 @@ vi.mock("./GrantsTable", () => ({
     </ul>
   ),
 }));
-vi.mock("../../components/search/IntegratedSearchBar", () => ({ default: (): null => null }));
+vi.mock("../../components/search/IntegratedSearchBar", () => ({
+  default: ({ searchPlaceholder }: { searchPlaceholder?: string }) => (
+    <input type="search" aria-label="Search for grants" placeholder={searchPlaceholder} />
+  ),
+}));
 vi.mock("./components/HistoryPanel", () => ({ default: (): null => null }));
 vi.mock("./components/AboutPanel", () => ({ default: (): null => null }));
 vi.mock("./components/ResourcesPanel", () => ({ default: (): null => null }));
@@ -42,5 +46,20 @@ describe("HomePage grant list", () => {
     await screen.findByText("Plain Grant");
     const list = screen.getByRole("list", { name: "Home grants" });
     expect([...list.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["Plain Grant", "Rerun Grant", "Waiting Grant"]);
+  });
+});
+
+describe("HomePage search placeholder", () => {
+  it("is short enough for the box on a phone and keeps its label", async () => {
+    signedInAs({ "custom:role": '["User"]', "custom:state": "MA" });
+    stubFetch({ "GET /s3-nofo-bucket-data": json({ nofoData: [] }) });
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 575px)" }));
+    try {
+      renderApp(<HomePage />);
+      const search = await screen.findByRole("searchbox", { name: "Search for grants" });
+      expect(search).toHaveAttribute("placeholder", "Name, agency, category");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

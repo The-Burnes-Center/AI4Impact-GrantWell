@@ -6,6 +6,7 @@ import { LuX } from "react-icons/lu";
 import { useApiClient } from "../../hooks/use-api-client";
 import { useAIGrantSearch } from "../../hooks/use-ai-grant-search";
 import { useFeatureRolloutAccess } from "../../hooks/use-feature-rollout-access";
+import { useMediaQuery } from "../../hooks/use-media-query";
 import {
   addToRecentlyViewed,
   getRecentlyViewed,
@@ -32,6 +33,9 @@ interface SelectableDocument {
   status?: "active" | "archived";
 }
 
+// Where the full placeholder no longer fits the search box.
+const NARROW_SEARCH_QUERY = "(max-width: 575px)";
+
 export default function HomePage() {
   const branding = useBranding();
   const [loading, setLoading] = useState(true);
@@ -56,9 +60,10 @@ export default function HomePage() {
   const { access: featureAccess, loading: featureAccessLoading } = useFeatureRolloutAccess();
   const canUseAIGrantSearch = featureAccess?.features.aiGrantSearch.canUse ?? false;
   const featureCopyResolved = !featureAccessLoading;
+  const narrowSearch = useMediaQuery(NARROW_SEARCH_QUERY);
   const searchPlaceholder = canUseAIGrantSearch
-    ? "Search by keyword, category, or describe what you need..."
-    : "Search by grant name, agency, or category...";
+    ? narrowSearch ? "Describe what you need" : "Search by keyword, category, or describe what you need..."
+    : narrowSearch ? "Name, agency, category" : "Search by grant name, agency, or category...";
 
   const handleSearch = useCallback(
     (query: string, committed = false) => {
