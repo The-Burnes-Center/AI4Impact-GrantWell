@@ -1406,6 +1406,7 @@ html:has(.document-editor-root) {
 .se-sidebar__btn {
   display: flex;
   align-items: center;
+  gap: 12px;
   width: 100%;
   padding: 12px;
   text-align: left;
@@ -1449,7 +1450,6 @@ html:has(.document-editor-root) {
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-right: 12px;
   font-size: 14px;
   font-weight: 600;
   flex-shrink: 0;
@@ -1462,6 +1462,8 @@ html:has(.document-editor-root) {
 
 .se-sidebar__name {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .se-sidebar__check {
