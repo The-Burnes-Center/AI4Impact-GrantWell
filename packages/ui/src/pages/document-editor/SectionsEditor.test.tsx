@@ -502,14 +502,14 @@ describe("SectionsEditor undo AI rewrite", () => {
       </NotificationProvider>
     );
 
+    const editor = await screen.findByRole("textbox", { name: "Statement of Need" });
     await user.click(await screen.findByRole("button", { name: "Undo AI rewrite" }));
     const dialog = await screen.findByRole("dialog", { name: "Undo AI rewrite" });
     await user.click(within(dialog).getByRole("button", { name: "Restore my earlier text" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(screen.queryByRole("button", { name: "Undo AI rewrite" })).not.toBeInTheDocument();
-    const editor = screen.getByRole("textbox", { name: "Statement of Need" });
     await waitFor(() => expect(editorText(editor)).toBe("My earlier text"));
-    expect(editor).toHaveFocus();
+    await waitFor(() => expect(editor).toHaveFocus());
   });
 });

@@ -73,6 +73,7 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
   const [labelPromptOpen, setLabelPromptOpen] = useState(false);
   const [undoCandidate, setUndoCandidate] = useState<DraftVersionMeta | null>(null);
   const [undoConfirmOpen, setUndoConfirmOpen] = useState(false);
+  const focusTextAfterUndo = useRef(false);
   /** While the grant is in review, the ids of its own sections, whose guidance is hidden. */
   const [heldSectionIds, setHeldSectionIds] = useState<ReadonlySet<string> | null>(null);
   const apiClient = useApiClient();
@@ -483,6 +484,13 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
     if (!generating) refreshUndoCandidate();
   }, [refreshUndoCandidate, generating]);
 
+  // The page behind the open dialog is inert, so the text can only take focus once it has closed.
+  useEffect(() => {
+    if (undoConfirmOpen || !focusTextAfterUndo.current) return;
+    focusTextAfterUndo.current = false;
+    textEditorRef.current?.focus();
+  }, [undoConfirmOpen]);
+
   const handleUndoGeneration = async () => {
     const section = sections[activeSection];
     if (!undoCandidate || !section) return;
@@ -494,7 +502,7 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
       });
       await reloadAfterRestore();
       // The dialog would return focus to the Undo button, which goes away with the last candidate.
-      if (!(await refreshUndoCandidate())) textEditorRef.current?.focus();
+      focusTextAfterUndo.current = !(await refreshUndoCandidate());
       addNotification("success", "The earlier text is back.");
     } catch (error) {
       console.error("Error undoing generation:", error);
