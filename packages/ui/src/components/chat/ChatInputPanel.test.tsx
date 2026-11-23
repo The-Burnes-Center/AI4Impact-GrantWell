@@ -120,3 +120,15 @@ describe("ChatInputPanel socket frames", () => {
     expect(data).not.toHaveProperty("chatHistory");
   });
 });
+
+describe("ChatInputPanel focus ring", () => {
+  it("draws one ring, on the message box, not a second one on the textarea inside it", async () => {
+    const { user } = renderApp(<Harness />);
+    const input = screen.getByLabelText("Message the GrantWell assistant");
+    await user.click(input);
+    expect(input.style.outline).toBe("none");
+    const box = input.parentElement!;
+    expect(box.style.boxShadow).toContain("0 0 0 2px var(--gw-color-focus)");
+    expect(box.style.borderColor).toBe("var(--gw-color-focus)");
+  });
+});

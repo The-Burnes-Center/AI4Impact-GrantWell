@@ -45,9 +45,11 @@ const styles = {
     transition: "all 0.3s cubic-bezier(0.4, 0, 0.2, 1)",
     padding: "8px 12px",
   },
+  // The box is the only focus ring (the textarea has none); forced-colors mode drops the shadow but shows the outline.
   inputBorderFocused: {
-    borderColor: "var(--gw-color-primary)",
-    boxShadow: "0 0 0 3px color-mix(in srgb, var(--gw-color-info) 10%, transparent), 0 10px 15px -3px color-mix(in srgb, var(--gw-color-text-strong) 5%, transparent)",
+    borderColor: "var(--gw-color-focus)",
+    boxShadow: "0 0 0 2px var(--gw-color-focus), 0 10px 15px -3px color-mix(in srgb, var(--gw-color-text-strong) 5%, transparent)",
+    outline: "2px solid transparent",
   },
   micButton: {
     minWidth: "44px",
@@ -766,6 +768,7 @@ function ChatInputPanel(props: ChatInputPanelProps) {
           resize: "none",
           padding: "12px 8px",
           border: "none",
+          outline: "none",
           fontFamily: "inherit",
           fontSize: "15px",
           lineHeight: "1.5",
