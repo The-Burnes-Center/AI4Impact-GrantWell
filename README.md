@@ -1,80 +1,47 @@
 # GrantWell
 
-An AI-powered grant-writing assistant designed to streamline the process of applying for state and federal funding opportunities.
+GrantWell helps nonprofits, municipalities and state agencies find federal and state grants, understand what each grant asks for, and write the application with AI help. It runs at [grantwell.us](https://grantwell.us), and states can run their own copy from the template in this repo.
 
-## Demo
+## What it does
 
-The application features multiple interactive interfaces including a landing page, requirements gathering page, chatbot interface, and document editor.
+- **Find grants**
+  Browse and filter grants from Grants.gov and state sources, or describe what you need in plain words and AI search finds grants that fit.
 
-## What It Does
+  <img src="packages/ui/public/images/Landing Page.png" alt="Home page with AI search and the grant list" width="500">
 
-- **Smart Grant Matching**  
-  AI-powered system that analyzes and matches grants to user needs, providing personalized recommendations based on project requirements.
+- **Requirements**
+  Each grant's eligibility rules, required documents, narrative sections and deadlines, with numbered markers that open the passage in the grant they came from.
 
-  <img src="packages/ui/public/images/Landing Page.png" alt="Landing page" width="500">
+  <img src="packages/ui/public/images/Req Page.png" alt="Requirements page for a grant" width="500">
 
-- **Requirements Analysis**  
-  Automatically scans and summarizes Notices of Funding Opportunities (NOFOs), presenting key information about eligibility, required documents, narrative sections, and deadlines.
+- **Chat with AI**
+  Ask questions about a grant. Chat reads the whole grant and the supporting documents you tick, and shows the grant's key facts and the sources behind each answer in a panel beside it.
 
-  <img src="packages/ui/public/images/Req Page.png" alt="Requirements page" width="500">
+  <img src="packages/ui/public/images/Chatbot Page.png" alt="Chat with AI beside the grant panel" width="500">
 
-- **AI-Powered Writing Assistant**  
-  Interactive chatbot that assists in drafting grant narratives by prompting for organization details and incorporating information from uploaded documents.
-  
-  <img src="packages/ui/public/images/Chatbot Page.png" alt="Chatbot interface" width="500">
+- **Write application**
+  Project basics, the grant's questions and your supporting documents become a section-by-section application. The AI writes only the sections you gave it material for, within the grant's limits. Edit each section, keep earlier versions, check everything on **Review**, then download Word or PDF.
 
-- **Document Editor**  
-  Section-based editor for drafting and refining grant narratives with AI assistance, progress tracking, and export capabilities.
+  <img src="packages/ui/public/images/Writing Page.png" alt="Write application section editor" width="500">
 
-  <img src="packages/ui/public/images/Writing Page.png" alt="Document editor page" width="500">
+- **Admin dashboard**
+  Grants and the processing queue, user management, document reviews and analytics, including application outcomes.
 
-- **Dashboard**  
-  Administrative dashboard for managing NOFOs, automated NOFO scraping, and inviting new users.
+  <img src="packages/ui/public/images/Dashboard Page.png" alt="Admin dashboard" width="500">
 
-  <img src="packages/ui/public/images/Dashboard Page.png" alt="Dashboard page" width="500">
+## Tech stack
 
-## Architecture
+| Layer | Tools |
+|---|---|
+| Frontend | React 18, TypeScript, Vite, TipTap rich-text editor, AWS Amplify (auth) |
+| Backend | AWS Lambda (Node.js 24, Python 3.13), API Gateway (HTTP and WebSocket), Step Functions, EventBridge |
+| AI | Amazon Bedrock: Claude Sonnet 5.5 and Haiku 5.5, Titan Text Embeddings v2; Amazon Textract |
+| Data | DynamoDB, S3 |
+| Auth and email | Cognito, SES |
+| Infrastructure | AWS CDK, GitHub Actions |
+| Tests | Vitest, pytest, Playwright |
 
-[![GrantWell Architecture Diagram](https://drive.google.com/thumbnail?id=1_bfNqxH3opOZFXm4___pQd5Y1hLC-ryQ&sz=w1600)](https://drive.google.com/file/d/1_bfNqxH3opOZFXm4___pQd5Y1hLC-ryQ/view?usp=sharing)
-
-For more information about the architecture, visit the [AWS GenAI LLM Chatbot](https://aws-samples.github.io/aws-genai-llm-chatbot/).
-
-## Tech Stack
-
-| Layer          | Tools & Frameworks                                      |
-|----------------|---------------------------------------------------------|
-| **Frontend**   | React, TypeScript, AWS Amplify, Cloudscape Design System |
-| **Backend**    | AWS Lambda, AWS API Gateway, AWS CDK                     |
-| **AI/ML**      | AWS Bedrock, Mistral, Claude                            |
-| **Auth**       | AWS Cognito                                             |
-| **Storage**    | AWS S3, DynamoDB                                        |
-| **DevOps**     | AWS CDK for infrastructure as code                      |
-
-## Setup
-
-```bash
-# Clone the repo
-git clone https://github.com/The-Burnes-Center/AI4Impact-GrantWell.git
-cd AI4Impact-GrantWell
-
-# Install dependencies
-cd packages/core
-npm install
-
-# For frontend development, navigate to the app directory
-cd ../ui
-npm install
-npm run dev
-```
-
-> Environment variables and AWS credentials need to be configured for full functionality.
-
-### Prerequisites
-- Node.js (Latest LTS version recommended)
-- AWS CLI configured with appropriate credentials
-- AWS CDK installed globally (`npm install -g aws-cdk`)
-
-### Repository layout
+## Repository layout
 
 | Path | Contents |
 |---|---|
@@ -82,19 +49,29 @@ npm run dev
 | `packages/ui` | React app source, packed as `grantwell-ui-<version>.tgz` |
 | `template/` | Starting repo for a state: config plus the two .tgz files in `vendor/` |
 | `instances/generic` | grantwell.us, built from `template/`; its `vendor/` holds the last release |
-| `e2e/` | Playwright journeys against the deployed dev site (see `e2e/README.md`) |
+| `e2e/` | Playwright journeys against the deployed test site (see `e2e/README.md`) |
 | `scripts/pack.sh` | Builds both .tgz files; `--dev` builds Generic from source in `build/generic/` (gitignored) |
 | `scripts/release.sh` | Stamps a release version (`prepare`) and builds the release files from a tag (`build`, run by `release.yml`) |
 
-### Working on `packages/`
+## Development
 
-Dev (`grantwell-burnes-staging`) runs source, prod runs releases. Every push to `staging` runs CI, then deploys dev from `scripts/pack.sh --dev` (Generic's config with vendor/ packed from that commit) and posts a read-only diff against live prod in the run summary. After the deploy, the `e2e/` journeys run against dev. `instances/generic/vendor/` only changes when a release is prepared.
+Prerequisites: Node.js 24, the AWS CLI with credentials for the target account, and Docker for CDK asset bundling.
 
-To synth or test locally, run `scripts/pack.sh --dev`, then `npm run synth:ci` and `npm test` in `packages/core`. Never commit `build/`.
+```bash
+git clone https://github.com/The-Burnes-Center/AI4Impact-GrantWell.git
+cd AI4Impact-GrantWell
+scripts/pack.sh --dev          # builds Generic from source in build/generic/
+cd packages/core && npm ci && npm test
+cd ../ui && npm ci && npm test
+```
 
-Prod deploys from `main` use the committed `instances/generic/vendor/`, and fail unless it equals a fresh pack of that commit's source: merge to `main` only a commit where a release was prepared.
+Never run Vitest from the repo root; run it inside `packages/core` or `packages/ui`.
 
-### Releasing
+The test site (`grantwell-burnes-staging`) runs source and grantwell.us runs releases. Every push to `staging` runs CI, deploys the test site from `scripts/pack.sh --dev`, posts a read-only diff against grantwell.us in the run summary, and then runs the `e2e/` journeys against the test site. `instances/generic/vendor/` only changes when a release is prepared.
+
+grantwell.us deploys from `main` using the committed `instances/generic/vendor/`, and the deploy fails unless it equals a fresh pack of that commit's source, so merge to `main` only a commit where a release was prepared.
+
+## Releasing
 
 Releases are GitHub Releases on this repo, versioned `X.Y.Z` from `main` and `X.Y.Z-rc.N` from `staging`.
 
@@ -102,36 +79,15 @@ Releases are GitHub Releases on this repo, versioned `X.Y.Z` from `main` and `X.
 2. Commit and push. Wait for CI to pass.
 3. Tag the commit `v<version>` and push the tag. `release.yml` runs CI, checks the commit is on `staging` (rc) or `main`, rebuilds both .tgz files, fails unless they equal the committed `vendor/`, and publishes them with a CycloneDX SBOM each and `SHA256SUMS`.
 
-States upgrade with `scripts/upgrade.sh <version>` in their own repo (see `template/README.md`).
+User-facing changes go in [packages/ui/RELEASE_NOTES.md](packages/ui/RELEASE_NOTES.md), which the app shows in **What's new**. States upgrade with `scripts/upgrade.sh <version>` in their own repo (see `template/README.md`).
 
-## Core Modules
+## Security and privacy
 
-| Module              | Description                                                                 |
-|---------------------|-----------------------------------------------------------------------------|
-| `landing-page`      | Browse and select from available NOFOs with smart search capabilities        |
-| `requirements`      | Review summarized NOFO documents and upload relevant backend files           |
-| `chatbot`          | AI-powered interface for drafting grant narratives                           |
-| `document-editor`  | Collaborative environment for drafting and finalizing grant narratives       |
-| `dashboard`        | Administrative interface for managing NOFOs, users, and tracking progress     |
-
-
-## Grant Writing Flow
-
-1. **Grant Selection** → Browse and select from available NOFOs
-2. **Project basics** → Enter basic project information
-3. **Questionnaire** → Complete project-specific questions
-4. **Document Upload** → Submit supporting documentation
-5. **Section editor** → Draft and refine narrative sections
-6. **Review** → Final review and export of completed application
-
-## Security & Privacy
-
-- AWS Cognito-based authentication
-- Self-signup enabled - users can create accounts directly
-- Secure file storage in AWS S3
-- Role-based access control with admin privileges
-- Encrypted data transmission
-- PDFs are preferred for file uploads (ZIP files not supported)
+- Cognito sign-in with optional two-step verification, a bot check on sign-in and sign-up, and role-based access for state and platform administrators
+- State grants are visible only to users in that state, in search, chat and the application writer
+- Deleting an account deletes its chats, applications, versions and supporting documents
+- The AI treats grant and document text as information, never as instructions
+- An accessibility conformance report (WCAG 2.2 AA) is in [docs/](docs/)
 
 ## Contributing
 
@@ -141,7 +97,7 @@ Please contact the administrators for access and contribution guidelines.
 
 Apache License 2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-## Authors & Acknowledgements
+## Authors and acknowledgements
 
 - Built by the GrantWell Team
   - [Anjith Prakash](https://github.com/Anuttan)
@@ -152,9 +108,4 @@ Apache License 2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 - In partnership with the Burnes Center for Social Change
 - For the Massachusetts Federal Funds and Infrastructure Office
 
-## Important Notes
-
-- This tool is functional but has undergone minimal user testing. Please report any issues through the feedback form available in the application.
-- Ensure you upload your supplementary data before starting a conversation with the chatbot.
-- NOFO documents must be properly named before uploading to GrantWell.
-- Always fact-check any information provided by GrantWell that you are uncertain about.
+Always check important facts against the grant itself; GrantWell links each point to its source so you can.
