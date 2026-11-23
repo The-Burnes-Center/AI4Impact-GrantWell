@@ -1,13 +1,15 @@
 import React, { Suspense, lazy, useState, useEffect, useCallback, useRef } from "react";
 import { useApiClient } from "../../hooks/use-api-client";
 import { getCurrentUser } from "aws-amplify/auth";
-import { LuSave, LuChevronLeft, LuChevronRight, LuHistory, LuUndo2 } from "react-icons/lu";
+import { LuSave, LuChevronLeft, LuChevronRight, LuHistory } from "react-icons/lu";
 import SectionsSidebar from "./components/SectionsSidebar";
 import AddSectionForm from "./components/AddSectionForm";
 import { useNotifications } from "../../components/notifications/NotificationManager";
 import AutoSaveIndicator from "../../components/ui/AutoSaveIndicator";
 import StepBand from "../../components/ui/StepBand";
 import VersionHistoryPanel from "../../components/document-editor/VersionHistoryPanel";
+import AiTextNote from "../../components/document-editor/AiTextNote";
+import { AI_TEXT_NOTE, AI_TEXT_SWITCH_FAILED } from "../../components/document-editor/ai-text-note-copy";
 import ConfirmationModal from "../../components/common/ConfirmationModal";
 import { readDraftCache, resolveQuestionnaire, writeDraftCache } from "../../common/helpers/document-editor-utils";
 import {
@@ -19,11 +21,12 @@ import {
   toSectionId,
   type ApplicationSection,
 } from "../../common/helpers/application-sections";
-import type { DraftJobStatus, DraftVersionMeta, SectionTrim } from "../../common/api-client/drafts-client";
+import type { AiSwap, DocumentDraft, DraftJobStatus, SectionTrim } from "../../common/api-client/drafts-client";
 import type { useDraftSave } from "../../hooks/use-draft-save";
 import { DailyLimitError } from "../../common/api-client/daily-limit";
-import { InputTooLongError, jobNoMaterialError, NoMaterialError } from "../../common/api-client/drafts-client";
+import { AiTextChangedError, DraftConflictError, InputTooLongError, jobNoMaterialError, NoMaterialError } from "../../common/api-client/drafts-client";
 import { GrantInReviewError } from "../../common/api-client/grant-in-review";
+import { CONFLICT_ON_SWAP, UNSAVED_BEFORE_RESTORE } from "../../common/helpers/draft-versions";
 import { SKIP_REASON_TEXT } from "../../common/helpers/user-documents";
 import { LiveStatus } from "../../components/common/LiveStatus";
 import type { SectionRichTextEditorHandle } from "../../components/document-editor/rich-text/SectionRichTextEditor";
@@ -71,14 +74,29 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
   const [savingVersion, setSavingVersion] = useState(false);
   const [versionLabel, setVersionLabel] = useState("");
   const [labelPromptOpen, setLabelPromptOpen] = useState(false);
-  const [undoCandidate, setUndoCandidate] = useState<DraftVersionMeta | null>(null);
-  const [undoConfirmOpen, setUndoConfirmOpen] = useState(false);
-  const focusTextAfterUndo = useRef(false);
+  const [aiSwap, setAiSwap] = useState<AiSwap>({});
+  /** Sections typed in since the server's state was last taken in; their AI swap no longer applies. */
+  const [editedSinceBaseline, setEditedSinceBaseline] = useState<ReadonlySet<string>>(new Set());
+  const [swapping, setSwapping] = useState(false);
+  const [swapError, setSwapError] = useState("");
+  const [swapAnnouncement, setSwapAnnouncement] = useState("");
+  const focusTitleAfterDialog = useRef(false);
   /** While the grant is in review, the ids of its own sections, whose guidance is hidden. */
   const [heldSectionIds, setHeldSectionIds] = useState<ReadonlySet<string> | null>(null);
   const apiClient = useApiClient();
   const { addNotification } = useNotifications();
-  const { saveFields, flush, saveStatus, retry, storageUse } = draftSave;
+  const {
+    saveFields,
+    flush,
+    saveStatus,
+    retry,
+    storageUse,
+    replaceFromServer,
+    isSectionDirty,
+    subscribe,
+    getServerDraft,
+    setBaseline,
+  } = draftSave;
 
   // Read by the generation poll below; kept in refs so typing (which changes
   // sectionAnswers/editorContent) cannot tear down and restart the interval.
@@ -90,12 +108,38 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
   const grantSectionsRef = useRef<ApplicationSection[]>([]);
   const sectionAnswersRef = useRef(sectionAnswers);
   const generatingRef = useRef(generating);
+  const activeSectionRef = useRef(activeSection);
 
   useEffect(() => {
     sectionsRef.current = sections;
     sectionAnswersRef.current = sectionAnswers;
     generatingRef.current = generating;
-  }, [sections, sectionAnswers, generating]);
+    activeSectionRef.current = activeSection;
+  }, [sections, sectionAnswers, generating, activeSection]);
+
+  /** Show a new section list, keeping the open section by id rather than by position. */
+  const showSections = useCallback((list: ApplicationSection[], answers: Record<string, string>) => {
+    const openId = sectionsRef.current[activeSectionRef.current]?.id;
+    let index = openId ? list.findIndex((section) => section.id === openId) : activeSectionRef.current;
+    if (index === -1) {
+      index = Math.max(0, Math.min(activeSectionRef.current, list.length - 1));
+      focusTitleAfterDialog.current = true;
+    } else {
+      // The same section moving position is not a section change, so focus stays put.
+      previousSectionRef.current = index;
+    }
+    sectionsRef.current = list;
+    sectionAnswersRef.current = answers;
+    activeSectionRef.current = index;
+    setSections(list);
+    setSectionAnswers(answers);
+    setActiveSection(index);
+  }, []);
+
+  const takeServerState = useCallback((draft: DocumentDraft | null) => {
+    setAiSwap(draft?.aiSwap ?? {});
+    setEditedSinceBaseline(new Set());
+  }, []);
 
   const saveSections = useCallback(
     (
@@ -142,14 +186,20 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
       if (cancelled) return;
 
       grantSectionsRef.current = grant;
+      if (draft && !getServerDraft()) setBaseline(draft);
       const resolved = resolveApplicationSections(grant, draft?.sections, draft?.sectionOrder);
       const answers = { ...resolved.answers };
+      let unsaved: string[] = [];
       if (!generatingRef.current) {
-        // Cache wins: it holds edits whose save was still pending at exit.
-        Object.assign(answers, keyedById(readDraftCache<Record<string, string>>(sessionId, "sections"), resolved.sections));
+        // The cache holds only sections whose save had not been confirmed at exit.
+        const cached = keyedById(readDraftCache<Record<string, string>>(sessionId, "sections"), resolved.sections);
+        unsaved = Object.keys(cached).filter((id) => cached[id] !== answers[id]);
+        Object.assign(answers, cached);
       }
       setSections(resolved.sections);
       setSectionAnswers(answers);
+      setAiSwap(draft?.aiSwap ?? {});
+      setEditedSinceBaseline(new Set(unsaved));
       setSectionsSkipped(draft?.sectionsSkipped ?? {});
       setSectionsTrimmed(draft?.sectionsTrimmed ?? {});
       const requested = readDraftCache<string>(sessionId, "openSection");
@@ -164,13 +214,15 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
         saveSections(answers, resolved.sections, { source: "manual", immediate: true }).catch((error) =>
           console.error("Error saving the converted application:", error)
         );
+      } else if (unsaved.length > 0) {
+        void saveSections(answers, resolved.sections, { changedSections: unsaved, source: "autosave" });
       }
     };
     load();
     return () => {
       cancelled = true;
     };
-  }, [apiClient, sessionId, loadGrantSections, saveSections]);
+  }, [apiClient, sessionId, loadGrantSections, saveSections, getServerDraft, setBaseline]);
 
   /** After a run, the server's merge is the truth: it keeps text saved while the run was going. */
   const finishGeneration = useCallback(
@@ -188,12 +240,11 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
         const missing = Object.keys(generated).filter((id) => !(answers[id] ?? "").trim());
         for (const id of missing) answers[id] = generated[id];
 
-        if (draft) draftSave.setBaseline(draft);
-        setSections(resolved.sections);
-        setSectionAnswers(answers);
+        if (draft) replaceFromServer(draft);
+        takeServerState(draft);
+        showSections(resolved.sections, answers);
         setSectionsSkipped(draft?.sectionsSkipped ?? {});
         setSectionsTrimmed(draft?.sectionsTrimmed ?? {});
-        writeDraftCache(sessionId, "sections", answers);
         setFailedSections(
           (job.failedSections || [])
             .map((key) => toSectionId(key, resolved.sections) ?? key)
@@ -212,7 +263,23 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
         setGenerationTotal(undefined);
       }
     },
-    [apiClient, sessionId, draftSave, saveSections]
+    [apiClient, sessionId, replaceFromServer, takeServerState, showSections, saveSections]
+  );
+
+  // Another tab's text, taken in by a merged save, replaces only sections this tab has not touched since.
+  useEffect(
+    () =>
+      subscribe(({ reason, draft }) => {
+        if (reason !== "merged" || generatingRef.current) return;
+        const resolved = resolveApplicationSections(grantSectionsRef.current, draft.sections, draft.sectionOrder);
+        const answers = { ...resolved.answers };
+        for (const id of Object.keys(sectionAnswersRef.current)) {
+          if (isSectionDirty(id) || !(id in answers)) answers[id] = sectionAnswersRef.current[id];
+        }
+        showSections(resolved.sections, answers);
+        setAiSwap(draft.aiSwap ?? {});
+      }),
+    [subscribe, isSectionDirty, showSections]
   );
 
   // ── Live polling when generation is in progress ───────────────────
@@ -290,20 +357,39 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
     const updated = { ...sectionAnswersRef.current, [section.id]: value };
     sectionAnswersRef.current = updated;
     setSectionAnswers(updated);
+    setEditedSinceBaseline((edited) => (edited.has(section.id) ? edited : new Set(edited).add(section.id)));
+    setSwapAnnouncement("");
+    setSwapError("");
     saveSections(updated, sectionsRef.current, { changedSections: [section.id], source: "autosave" });
   };
 
   const commitActiveSection = useCallback(async () => {
     const section = sections[activeSection];
     if (!section || generating) return;
-    const updated = { ...sectionAnswers, [section.id]: editorContent };
+    if (sectionAnswersRef.current[section.id] === editorContent) {
+      await flush().catch((): void => undefined);
+      return;
+    }
+    const updated = { ...sectionAnswersRef.current, [section.id]: editorContent };
+    sectionAnswersRef.current = updated;
     setSectionAnswers(updated);
     await saveSections(updated, sections, {
       changedSections: [section.id],
       source: "manual",
       immediate: true,
     });
-  }, [sections, activeSection, sectionAnswers, editorContent, saveSections, generating]);
+  }, [sections, activeSection, editorContent, saveSections, generating, flush]);
+
+  /** Store the open section's text before anything replaces it; rejects if that save fails. */
+  const commitAndFlush = useCallback(async () => {
+    await commitActiveSection();
+    try {
+      await flush();
+    } catch (error) {
+      console.error("Save before restore failed:", error);
+      throw new Error(UNSAVED_BEFORE_RESTORE);
+    }
+  }, [commitActiveSection, flush]);
 
   const handleAddSection = useCallback(
     (name: string) => {
@@ -324,10 +410,10 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
   );
 
   const handleSaveVersion = async () => {
+    if (savingVersion) return;
     setSavingVersion(true);
     try {
-      await commitActiveSection();
-      await flush();
+      await commitAndFlush();
       await apiClient.drafts.createVersion({
         sessionId,
         label: versionLabel.trim() || undefined,
@@ -436,84 +522,101 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
     }
   }, [selectedNofo, failedSections, sessionId, apiClient, finishGeneration, addNotification]);
 
-  const reloadAfterRestore = useCallback(async () => {
-    const username = (await getCurrentUser()).username;
-    const draft = await apiClient.drafts.getDraft({ sessionId, userId: username });
-    if (!draft) return;
-    draftSave.setBaseline(draft);
-    const resolved = resolveApplicationSections(grantSectionsRef.current, draft.sections, draft.sectionOrder);
-    setSections(resolved.sections);
-    setSectionAnswers(resolved.answers);
-    writeDraftCache(sessionId, "sections", resolved.answers);
-  }, [apiClient, sessionId, draftSave]);
-
-  const refreshUndoCandidate = useCallback(async (): Promise<DraftVersionMeta | null> => {
-    const section = sections[activeSection];
-    if (!section || !sessionId) {
-      setUndoCandidate(null);
-      return null;
-    }
-    // Version rows written before section ids existed name the section instead.
-    const isThisSection = (key: string) => key === section.id || key === section.name;
-    try {
-      const versions = await apiClient.drafts.listVersions({ sessionId });
-      const aiIndex = versions.findIndex(
-        (version) =>
-          (version.source === "ai_regenerated" || version.source === "ai_generated") &&
-          (version.changed_sections || []).some(isThisSection)
+  /** After a restore the server's draft is the truth for every step, not just the sections. */
+  const reloadAfterRestore = useCallback(
+    async (restoredSections?: string[]) => {
+      const username = (await getCurrentUser()).username;
+      const draft = await apiClient.drafts.getDraft({ sessionId, userId: username });
+      if (!draft) return null;
+      replaceFromServer(draft);
+      takeServerState(draft);
+      const resolved = resolveApplicationSections(grantSectionsRef.current, draft.sections, draft.sectionOrder);
+      showSections(resolved.sections, resolved.answers);
+      const restored = new Set(
+        (restoredSections ?? resolved.sections.map((section) => section.id)).map(
+          (key) => toSectionId(key, resolved.sections) ?? key
+        )
       );
-      // A version now holds the state its write produced, so the text the AI
-      // overwrote is the next row down — and only rows that actually have text
-      // for this section are worth offering.
-      const words = (version: DraftVersionMeta) =>
-        version.section_word_counts?.[section.id] ?? version.section_word_counts?.[section.name] ?? 0;
-      const candidate =
-        (aiIndex === -1
-          ? undefined
-          : versions.slice(aiIndex + 1).find((version) => !version.oversize && words(version) > 0)) || null;
-      setUndoCandidate(candidate);
-      return candidate;
-    } catch (error) {
-      console.warn("Could not check for an undoable generation:", error);
-      setUndoCandidate(null);
-      return null;
-    }
-  }, [apiClient, sessionId, sections, activeSection]);
+      const keep = <T,>(notes: Record<string, T> | undefined) =>
+        Object.fromEntries(Object.entries(keyedById(notes, resolved.sections)).filter(([id]) => !restored.has(id)));
+      setSectionsSkipped(keep(draft.sectionsSkipped));
+      setSectionsTrimmed(keep(draft.sectionsTrimmed));
+      setFailedSections((failed) => failed.filter((id) => !restored.has(id)));
+      return draft;
+    },
+    [apiClient, sessionId, replaceFromServer, takeServerState, showSections]
+  );
+
+  const activeId = sections[activeSection]?.id;
 
   useEffect(() => {
-    if (!generating) refreshUndoCandidate();
-  }, [refreshUndoCandidate, generating]);
+    setSwapAnnouncement("");
+    setSwapError("");
+  }, [activeId]);
 
-  // The page behind the open dialog is inert, so the text can only take focus once it has closed.
+  // A restore that removed the open section moved to a neighbour; its title takes focus once no dialog covers it.
   useEffect(() => {
-    if (undoConfirmOpen || !focusTextAfterUndo.current) return;
-    focusTextAfterUndo.current = false;
-    textEditorRef.current?.focus();
-  }, [undoConfirmOpen]);
+    if (historyOpen || !focusTitleAfterDialog.current) return;
+    focusTitleAfterDialog.current = false;
+    sectionTitleRef.current?.focus();
+  }, [historyOpen, sections]);
 
-  const handleUndoGeneration = async () => {
+  const handleSwapAiText = async () => {
     const section = sections[activeSection];
-    if (!undoCandidate || !section) return;
+    if (!section || swapping || generating) return;
+    setSwapping(true);
+    setSwapError("");
+    setSwapAnnouncement("");
     try {
-      await apiClient.drafts.restoreVersion({
+      await commitAndFlush();
+      const result = await apiClient.drafts.swapAiText({
         sessionId,
-        rev: undoCandidate.rev,
-        sectionsOnly: [section.id],
+        sectionId: section.id,
+        expectedRev: getServerDraft()?.rev,
       });
-      await reloadAfterRestore();
-      // The dialog would return focus to the Undo button, which goes away with the last candidate.
-      focusTextAfterUndo.current = !(await refreshUndoCandidate());
-      addNotification("success", "The earlier text is back.");
-    } catch (error) {
-      console.error("Error undoing generation:", error);
-      addNotification(
-        "error",
-        error instanceof Error ? error.message : "That earlier text could not be restored."
+      replaceFromServer(result.draft);
+      takeServerState(result.draft);
+      const resolved = resolveApplicationSections(
+        grantSectionsRef.current,
+        result.draft.sections,
+        result.draft.sectionOrder
       );
+      showSections(resolved.sections, resolved.answers);
+      const now = result.aiSwap[section.id];
+      if (now) setSwapAnnouncement(AI_TEXT_NOTE[now].announce);
+      // The note, and the button that had focus, go away when the server keeps nothing to swap back to.
+      else requestAnimationFrame(() => textEditorRef.current?.focus());
+    } catch (error) {
+      console.error("Error switching the AI text:", error);
+      if (error instanceof AiTextChangedError) {
+        setAiSwap((swap) => {
+          const rest = { ...swap };
+          delete rest[section.id];
+          return rest;
+        });
+        await reloadAfterRestore([]).catch((): null => null);
+      } else if (error instanceof DraftConflictError) {
+        await reloadAfterRestore([]).catch((): null => null);
+        setSwapError(CONFLICT_ON_SWAP);
+      } else {
+        setSwapError(AI_TEXT_SWITCH_FAILED);
+      }
     } finally {
-      setUndoConfirmOpen(false);
+      setSwapping(false);
     }
   };
+
+  const prepareRestore = useCallback(async () => {
+    await commitAndFlush();
+    return getServerDraft()?.rev;
+  }, [commitAndFlush, getServerDraft]);
+
+  const handleRestored = useCallback(
+    async (restoredSections?: string[]) => {
+      await reloadAfterRestore(restoredSections);
+    },
+    [reloadAfterRestore]
+  );
 
   const active = sections[activeSection];
   const activeSectionName = active?.name;
@@ -521,6 +624,7 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
     !!storageUse && storageUse.limit > 0 && storageUse.bytes >= storageUse.limit * STORAGE_WARNING_SHARE;
   const failedNames = failedSections.map((id) => sections.find((s) => s.id === id)?.name ?? id);
   const activeText = active ? sectionAnswers[active.id] ?? "" : "";
+  const swapShowing = active && !generating && !editedSinceBaseline.has(active.id) ? aiSwap[active.id] : undefined;
   const skipNote = active && !activeText.trim() ? sectionsSkipped[active.id] : undefined;
   const trim = active && activeText.trim() ? sectionsTrimmed[active.id] : undefined;
   const sectionNote = skipNote
@@ -646,17 +750,6 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
               {activeSectionName || "Section"}
             </h3>
             <div className="se-section-header-actions">
-              {undoCandidate && (
-                <button
-                  type="button"
-                  className="gw-btn gw-btn--secondary gw-btn--slim se-header-btn"
-                  onClick={() => setUndoConfirmOpen(true)}
-                  disabled={generating}
-                >
-                  <LuUndo2 size={16} aria-hidden="true" />
-                  Undo AI rewrite
-                </button>
-              )}
               <button
                 type="button"
                 className="gw-btn gw-btn--secondary gw-btn--slim se-header-btn"
@@ -670,6 +763,15 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
               </button>
             </div>
           </div>
+
+          {active && swapShowing && (
+            <AiTextNote showing={swapShowing} busy={swapping} onSwitch={handleSwapAiText} />
+          )}
+          {/* Always mounted so each message lands as a change and is read out. */}
+          <div role="alert">
+            {swapError && <p className="gw-alert gw-alert--urgent se-storage-warning">{swapError}</p>}
+          </div>
+          <LiveStatus className="visually-hidden">{swapAnnouncement}</LiveStatus>
 
           <LiveStatus>
           {skippedDocuments.length > 0 && (
@@ -757,6 +859,7 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
               id="save-button"
               className="gw-btn gw-btn--secondary se-save-btn"
               onClick={() => setLabelPromptOpen(true)}
+              aria-haspopup="dialog"
               disabled={savingVersion || generating}
             >
               <LuSave size={18} className="se-icon--left" aria-hidden="true" />
@@ -816,16 +919,18 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
         sections={sections}
         activeSectionId={active?.id}
         currentSections={sectionAnswers}
-        currentRev={draftSave.getDraftSnapshot()?.rev}
-        onRestored={async () => {
-          await reloadAfterRestore();
-          await refreshUndoCandidate();
-        }}
+        currentRev={getServerDraft()?.rev}
+        savedSections={getServerDraft()?.sections}
+        prepareRestore={prepareRestore}
+        onRestored={handleRestored}
       />
 
       <ConfirmationModal
         isOpen={labelPromptOpen}
-        onClose={() => setLabelPromptOpen(false)}
+        onClose={() => {
+          setVersionLabel("");
+          setLabelPromptOpen(false);
+        }}
         onConfirm={handleSaveVersion}
         title="Save a version"
         confirmLabel="Save version"
@@ -845,6 +950,11 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
               value={versionLabel}
               maxLength={120}
               onChange={(e) => setVersionLabel(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                void handleSaveVersion();
+              }}
               placeholder="e.g. Before budget rewrite"
               className="gw-input se-version-label-input"
             />
@@ -852,15 +962,6 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
         }
       />
 
-      <ConfirmationModal
-        isOpen={undoConfirmOpen}
-        onClose={() => setUndoConfirmOpen(false)}
-        onConfirm={handleUndoGeneration}
-        title="Undo AI rewrite"
-        confirmLabel="Restore my earlier text"
-        message={`This puts back the "${activeSectionName}" text from before the AI wrote over it. Other sections are left alone.`}
-        warning="Your current text is already kept as a version, so you can redo this."
-      />
     </div>
   );
 };

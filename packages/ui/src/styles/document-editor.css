@@ -1547,3 +1547,31 @@ html:has(.document-editor-root) {
     white-space: normal;
   }
 }
+
+.se-ai-note {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+}
+
+.gw-alert.se-ai-note > svg.se-ai-note__icon {
+  margin-top: 0;
+  color: var(--gw-color-primary-hover);
+}
+
+.se-ai-note__btn {
+  margin-left: auto;
+}
+
+.se-ai-note__btn[aria-disabled="true"] {
+  cursor: progress;
+}
+
+@media (max-width: 480px) {
+  .se-ai-note__btn {
+    margin-left: 0;
+    width: 100%;
+  }
+}

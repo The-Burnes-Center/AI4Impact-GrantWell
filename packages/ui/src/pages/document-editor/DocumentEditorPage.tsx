@@ -144,11 +144,30 @@ const DocumentEditor: React.FC = () => {
     documentIdentifier: selectedNofo,
     fallbackTitle: selectedNofo ? `Application for ${selectedNofo}` : undefined,
   });
-  const { setBaseline, saveFields } = draftSave;
+  const { setBaseline, saveFields, subscribe } = draftSave;
 
   useEffect(() => {
     if (loadedDraft !== undefined) setBaseline(loadedDraft);
   }, [loadedDraft, setBaseline]);
+
+  // The earlier steps read documentData when they open, so a restore or merge must reach it too.
+  useEffect(
+    () =>
+      subscribe(({ draft }) =>
+        setDocumentData((prev) =>
+          prev
+            ? {
+                ...prev,
+                sections: draft.sections ?? prev.sections,
+                projectBasics: draft.projectBasics,
+                questionnaire: draft.questionnaire,
+                lastModified: draft.lastModified || prev.lastModified,
+              }
+            : prev
+        )
+      ),
+    [subscribe, setDocumentData]
+  );
 
   useEffect(() => {
     if (!selectedNofo && loadedDraft?.documentIdentifier) setSelectedNofo(loadedDraft.documentIdentifier);
