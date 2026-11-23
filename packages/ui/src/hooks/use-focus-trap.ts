@@ -15,9 +15,9 @@ const trapStack: { id: symbol; container: RefObject<HTMLElement | null> }[] = []
 
 const isDisabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled === true;
 
-const tryFocus = (el: HTMLElement | null | undefined) => {
+const tryFocus = (el: HTMLElement | null | undefined, preventScroll = false) => {
   if (!el || !el.isConnected || isDisabled(el)) return false;
-  el.focus();
+  el.focus({ preventScroll });
   return document.activeElement === el;
 };
 
@@ -25,16 +25,17 @@ const tryFocus = (el: HTMLElement | null | undefined) => {
  * Where focus goes when a trap closes, so it never falls back to <body>: nowhere if the page already
  * moved it outside the closing container; else `target`; else, when `target` was removed or disabled
  * meanwhile, into the dialog still open beneath this one, then the nearest original ancestor that can
- * take focus, then the page's main content.
+ * take focus, then the page's main content. A container such as #main-content must not scroll the
+ * page to its top, and the opener only needs scrolling back into view if the page could scroll meanwhile.
  */
-function restoreFocus(target: HTMLElement, ancestors: HTMLElement[], closing: HTMLElement | null) {
+function restoreFocus(target: HTMLElement, ancestors: HTMLElement[], closing: HTMLElement | null, scrollLocked: boolean) {
   const active = document.activeElement as HTMLElement | null;
   if (active && active !== document.body && active.isConnected && !closing?.contains(active)) return;
-  if (target !== document.body && tryFocus(target)) return;
+  if (target !== document.body && tryFocus(target, scrollLocked)) return;
   const outer = trapStack[trapStack.length - 1]?.container.current;
   if (outer?.isConnected && (tryFocus(outer.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)) || tryFocus(outer))) return;
-  for (const el of ancestors) if (el.hasAttribute("tabindex") && tryFocus(el)) return;
-  tryFocus(document.getElementById("main-content"));
+  for (const el of ancestors) if (el.hasAttribute("tabindex") && tryFocus(el, true)) return;
+  tryFocus(document.getElementById("main-content"), true);
 }
 
 function ancestorsOf(el: HTMLElement): HTMLElement[] {
@@ -149,7 +150,7 @@ export function useFocusTrap<T extends HTMLElement = HTMLDivElement>({
         document.body.style.overflow = "";
       }
       if (previousFocusRef.current) {
-        restoreFocus(previousFocusRef.current, previousAncestors, container);
+        restoreFocus(previousFocusRef.current, previousAncestors, container, lockScroll);
       }
     };
   }, [isOpen, lockScroll]);

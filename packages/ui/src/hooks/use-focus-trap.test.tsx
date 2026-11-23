@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
-import { describe, expect, it } from "vitest";
+import { useEffect, useState } from "react";
+import { describe, expect, it, vi } from "vitest";
 import { useFocusTrap } from "./use-focus-trap";
 
 function Dialog({ onClose }: { onClose: () => void }) {
@@ -122,6 +122,23 @@ describe("useFocusTrap", () => {
     await userEvent.click(screen.getByRole("button", { name: "Open" }));
     await userEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(screen.getByRole("heading", { name: "Applications" })).toHaveFocus();
+  });
+
+  it("does not scroll the page when it returns focus to the main content", async () => {
+    function Page() {
+      const [open, setOpen] = useState(false);
+      useEffect(() => {
+        document.getElementById("main-content")?.focus();
+        setOpen(true);
+      }, []);
+      return <main id="main-content" tabIndex={-1}>{open && <Dialog onClose={() => setOpen(false)} />}</main>;
+    }
+    render(<Page />);
+    const main = screen.getByRole("main");
+    const focus = vi.spyOn(main, "focus");
+    await userEvent.click(await screen.findByRole("button", { name: "Close" }));
+    expect(main).toHaveFocus();
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
   });
 
   it("makes the page behind inert while open, except live regions and scrims", async () => {
