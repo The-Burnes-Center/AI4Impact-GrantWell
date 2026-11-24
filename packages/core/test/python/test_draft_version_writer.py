@@ -336,3 +336,25 @@ def test_each_record_logs_its_decision_without_any_section_text(writer, capsys):
         "draft-version-writer decision=written event=e-1 rev=2 source=autosave changed=1",
         "draft-version-writer decision=skipped_no_change event=e-2 rev=2 source=autosave changed=0",
     ]
+
+
+def test_a_draft_with_an_ai_swap_slot_is_snapshotted_from_lambdas_base64_stream_image(writer):
+    import base64
+    import gzip
+
+    old = {"user_id": "user-1", "session_id": "s1", "rev": 3, "sections": {"need": "AI need"}}
+    new = {**old, "rev": 4, "sections": {"need": "AI need, edited"}, "last_write_source": "manual"}
+    rec = record("e-1", "100", old=old, new=new)
+    slot = {"M": {"need": {"M": {
+        "other_gz": {"B": base64.b64encode(gzip.compress(b"My need")).decode()},
+        "current_hash": {"S": "abc"},
+        "showing": {"S": "ai"},
+    }}}}
+    rec["dynamodb"]["OldImage"]["ai_swap"] = slot
+    rec["dynamodb"]["NewImage"]["ai_swap"] = slot
+
+    result = writer.lambda_handler({"Records": [rec]}, None)
+
+    assert result == {"batchItemFailures": []}
+    [row] = versions(writer)
+    assert row["rev"] == Decimal(4)

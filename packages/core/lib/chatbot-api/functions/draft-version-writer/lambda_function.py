@@ -16,6 +16,7 @@ A REMOVE drops the draft's history, so rows written from records still in
 flight when the draft was deleted do not outlive it.
 """
 
+import base64
 import os
 from datetime import datetime, timezone
 
@@ -42,10 +43,24 @@ MERGEABLE_SOURCES = ("autosave", "ai_generated", "ai_regenerated")
 SNAPSHOT_SOURCES = ("manual_snapshot", "pre_restore")
 
 
+# Lambda delivers stream binaries as base64 text; TypeDeserializer only accepts bytes.
+def _stream_value(value):
+    (kind, inner), = value.items()
+    if kind == "B" and isinstance(inner, str):
+        return {"B": base64.b64decode(inner)}
+    if kind == "BS":
+        return {"BS": [base64.b64decode(v) if isinstance(v, str) else v for v in inner]}
+    if kind == "M":
+        return {"M": {k: _stream_value(v) for k, v in inner.items()}}
+    if kind == "L":
+        return {"L": [_stream_value(v) for v in inner]}
+    return value
+
+
 def _plain(image):
     if not image:
         return {}
-    return {key: _deserializer.deserialize(value) for key, value in image.items()}
+    return {key: _deserializer.deserialize(_stream_value(value)) for key, value in image.items()}
 
 
 def _record_timestamp(record):
