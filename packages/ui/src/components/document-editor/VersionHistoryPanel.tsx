@@ -28,6 +28,9 @@ const SOURCE_LABELS: Record<string, string> = {
   restore: "Restored version",
   status_change: "Step change",
   manual_snapshot: "Saved version",
+  pre_restore: "Before a restore",
+  ai_undo: "Earlier text put back",
+  ai_redo: "AI text used again",
 };
 
 const EMPTY_CHANGE_NOTES: Record<string, string> = {
@@ -47,6 +50,9 @@ const LABEL_VARIANTS: Record<string, "current" | "user" | "ai"> = {
   "Saved version": "user",
   "AI generated": "ai",
   "AI rewrite": "ai",
+  "Before a restore": "user",
+  "Earlier text put back": "user",
+  "AI text used again": "ai",
 };
 
 interface VersionHistoryPanelProps {
@@ -299,7 +305,8 @@ const VersionHistoryPanel: React.FC<VersionHistoryPanelProps> = ({
       await onRestored(result.restoredSections);
       setSelected(null);
       setNotice(scope === "section" ? `Restored "${restoredName}".` : "Application restored.");
-      await loadVersions(result.rev);
+      // The new row can take a few seconds to be written; the dialog shouldn't wait for it.
+      void loadVersions(result.rev);
     } catch (err) {
       console.error("Restore failed:", err);
       if (err instanceof DraftConflictError) {

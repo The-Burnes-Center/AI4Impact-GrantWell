@@ -56,7 +56,7 @@ export function parseChatHistory(backendHistory: Array<Record<string, unknown>>)
       let metadata: ChatMetadata = {};
       try {
         // Metadata might be a string or already an object
-        if (typeof entry.metadata === 'string') {
+        if (typeof entry.metadata === 'string' && entry.metadata.trim()) {
           const parsed = JSON.parse(entry.metadata);
           // If parsed result is an array, wrap it in Sources object (for compatibility with ChatMessage component)
           if (Array.isArray(parsed)) {

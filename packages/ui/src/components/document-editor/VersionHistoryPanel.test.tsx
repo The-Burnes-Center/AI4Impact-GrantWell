@@ -37,6 +37,24 @@ describe("VersionHistoryPanel", () => {
     expect(net.to("POST /user-draft").every((r) => (r.body as { operation: string }).operation === "list_draft_versions")).toBe(true);
   });
 
+  it("names the rows the AI text note and restores leave", async () => {
+    stubFetch({
+      "POST /user-draft": json({
+        versions: [
+          { rev: 4, created_at: "2026-10-04T00:00:00Z", source: "ai_redo", total_word_count: 9 },
+          { rev: 3, created_at: "2026-10-03T00:00:00Z", source: "ai_undo", total_word_count: 7 },
+          { rev: 2, created_at: "2026-10-02T00:00:00Z", source: "pre_restore", total_word_count: 5 },
+        ],
+      }),
+    });
+    renderApp(
+      <VersionHistoryPanel isOpen onClose={() => {}} sessionId="s1" sections={[]} currentSections={{}} onRestored={() => {}} />
+    );
+    expect(await screen.findByText("Earlier text put back")).toBeInTheDocument();
+    expect(screen.getByText("Before a restore")).toBeInTheDocument();
+    expect(screen.queryByText("Earlier version")).not.toBeInTheDocument();
+  });
+
   it("says word in the singular for a one-word difference", async () => {
     stubFetch({
       "POST /user-draft": json({
