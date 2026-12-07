@@ -14,7 +14,8 @@ if [ "${1:-}" = --dev ]; then
   dev=true
   dest="$devdir/vendor"
 else
-  dest=$(realpath -m "${1:-$generic/vendor}")
+  mkdir -p "${1:-$generic/vendor}"
+  dest=$(cd "${1:-$generic/vendor}" && pwd -P)
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

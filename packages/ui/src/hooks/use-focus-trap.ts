@@ -15,9 +15,9 @@ const trapStack: { id: symbol; container: RefObject<HTMLElement | null> }[] = []
 
 const isDisabled = (el: HTMLElement) => (el as HTMLButtonElement).disabled === true;
 
-const tryFocus = (el: HTMLElement | null | undefined) => {
+const tryFocus = (el: HTMLElement | null | undefined, preventScroll = false) => {
   if (!el || !el.isConnected || isDisabled(el)) return false;
-  el.focus();
+  el.focus({ preventScroll });
   return document.activeElement === el;
 };
 
@@ -25,16 +25,17 @@ const tryFocus = (el: HTMLElement | null | undefined) => {
  * Where focus goes when a trap closes, so it never falls back to <body>: nowhere if the page already
  * moved it outside the closing container; else `target`; else, when `target` was removed or disabled
  * meanwhile, into the dialog still open beneath this one, then the nearest original ancestor that can
- * take focus, then the page's main content.
+ * take focus, then the page's main content. A container such as #main-content must not scroll the
+ * page to its top, and the opener only needs scrolling back into view if the page could scroll meanwhile.
  */
-function restoreFocus(target: HTMLElement, ancestors: HTMLElement[], closing: HTMLElement | null) {
+function restoreFocus(target: HTMLElement, ancestors: HTMLElement[], closing: HTMLElement | null, scrollLocked: boolean) {
   const active = document.activeElement as HTMLElement | null;
   if (active && active !== document.body && active.isConnected && !closing?.contains(active)) return;
-  if (target !== document.body && tryFocus(target)) return;
+  if (target !== document.body && tryFocus(target, scrollLocked)) return;
   const outer = trapStack[trapStack.length - 1]?.container.current;
   if (outer?.isConnected && (tryFocus(outer.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)) || tryFocus(outer))) return;
-  for (const el of ancestors) if (el.hasAttribute("tabindex") && tryFocus(el)) return;
-  tryFocus(document.getElementById("main-content"));
+  for (const el of ancestors) if (el.hasAttribute("tabindex") && tryFocus(el, true)) return;
+  tryFocus(document.getElementById("main-content"), true);
 }
 
 function ancestorsOf(el: HTMLElement): HTMLElement[] {
@@ -43,6 +44,33 @@ function ancestorsOf(el: HTMLElement): HTMLElement[] {
     chain.push(node);
   }
   return chain;
+}
+
+const LIVE_REGION = '[aria-live]:not([aria-live="off"]), [role="status"], [role="alert"], [role="log"]';
+
+/**
+ * Makes everything outside `container` inert and returns the undo. Live regions stay out of it, or
+ * toasts raised while a dialog is open would go unannounced; so do aria-hidden scrims, which are
+ * already silent and must keep taking the click that closes the dialog.
+ */
+function inertOutside(container: HTMLElement): () => void {
+  const made: HTMLElement[] = [];
+  const hide = (node: Element) => {
+    if (!(node instanceof HTMLElement) || node.hasAttribute("inert") || node.getAttribute("aria-hidden") === "true") return;
+    if (node.matches(LIVE_REGION)) return;
+    if (node.querySelector(LIVE_REGION)) {
+      for (const child of Array.from(node.children)) hide(child);
+      return;
+    }
+    node.setAttribute("inert", "");
+    made.push(node);
+  };
+  for (let node: HTMLElement | null = container; node && node !== document.body; node = node.parentElement) {
+    const parent = node.parentElement;
+    if (!parent) break;
+    for (const sibling of Array.from(parent.children)) if (sibling !== node) hide(sibling);
+  }
+  return () => made.forEach((el) => el.removeAttribute("inert"));
 }
 
 interface UseFocusTrapOptions {
@@ -88,6 +116,13 @@ export function useFocusTrap<T extends HTMLElement = HTMLDivElement>({
     };
   }, [isOpen]);
 
+  // aria-modal alone leaves the page behind reachable in screen readers that ignore it.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!isOpen || !container) return;
+    return inertOutside(container);
+  }, [isOpen]);
+
   // Save previous focus & auto-focus first focusable element
   useEffect(() => {
     if (!isOpen) return;
@@ -115,7 +150,7 @@ export function useFocusTrap<T extends HTMLElement = HTMLDivElement>({
         document.body.style.overflow = "";
       }
       if (previousFocusRef.current) {
-        restoreFocus(previousFocusRef.current, previousAncestors, container);
+        restoreFocus(previousFocusRef.current, previousAncestors, container, lockScroll);
       }
     };
   }, [isOpen, lockScroll]);

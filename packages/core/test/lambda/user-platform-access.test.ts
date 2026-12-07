@@ -7,14 +7,12 @@ import {
   ListUsersCommand,
 } from "@aws-sdk/client-cognito-identity-provider";
 import { DynamoDBClient, QueryCommand } from "@aws-sdk/client-dynamodb";
-import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { ListObjectVersionsCommand, S3Client } from "@aws-sdk/client-s3";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const cognito = mockClient(CognitoIdentityProviderClient);
 const ddb = mockClient(DynamoDBClient);
 const s3 = mockClient(S3Client);
-const lambda = mockClient(LambdaClient);
 
 const ENV = {
   USER_POOL_ID: "pool",
@@ -25,7 +23,6 @@ const ENV = {
   ANALYTICS_TABLE_NAME: "analytics",
   USER_NOTIFICATION_PREFS_TABLE_NAME: "prefs",
   USER_DOCUMENTS_BUCKET: "user-docs",
-  SYNC_KB_FUNCTION_NAME: "sync-kb",
   OUTCOME_TABLE_NAME: "outcomes",
 };
 
@@ -118,11 +115,9 @@ beforeEach(() => {
   cognito.reset();
   ddb.reset();
   s3.reset();
-  lambda.reset();
   ddb.onAnyCommand().resolves({});
   ddb.on(QueryCommand).resolves({ Items: [] });
   s3.on(ListObjectVersionsCommand).resolves({});
-  lambda.on(InvokeCommand).resolves({});
 });
 
 describe("a stateless admin is a platform admin", () => {

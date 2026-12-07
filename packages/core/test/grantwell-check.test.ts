@@ -57,7 +57,7 @@ const instance = (overrides: Partial<InstanceConfig> = {}): InstanceConfig =>
     stage: "prod",
     tenancy: "single",
     states: [{ code: "MA", name: "Massachusetts" }],
-    aws: { stackName: "gw-state", environment: "gw-state", cognitoDomainPrefix: "gw-auth-state", knowledgeBaseIndexName: "kb-index" },
+    aws: { stackName: "gw-state", environment: "gw-state", cognitoDomainPrefix: "gw-auth-state" },
     siteUrl: "https://grants.state.gov",
     auth: { mfaRequired: false },
     email: { cognitoDefault: true },

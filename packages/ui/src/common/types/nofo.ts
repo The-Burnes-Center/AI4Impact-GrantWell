@@ -98,6 +98,7 @@ export const GRANT_CATEGORIES = [
   "Community Development",
   "Consumer Protection",
   "Disaster Prevention and Relief",
+  "Economic Development",
   "Education",
   "Employment, Labor, and Training",
   "Energy",

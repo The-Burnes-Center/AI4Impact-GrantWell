@@ -11,7 +11,7 @@ import { CognitoIdentityProviderClient, AdminGetUserCommand } from "@aws-sdk/cli
 import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import ClaudeModel from "./claudeSonnet.mjs";
-import { buildChatRequest, getPromptText } from "./prompt.mjs";
+import { buildChatRequest, getPromptText, grantLinkContext, isScopeReply } from "./prompt.mjs";
 import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
 import { grantFolderName, loadSupportingDocuments, pdfContentBlocks, SKIP_REASONS } from "./supporting-documents.mjs";
 import { relevanceGate } from "./document-relevance.mjs";
@@ -506,7 +506,7 @@ const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
       const omitted = savedChat.earlierOmitted
         ? "\n\nEarlier turns of this chat are not shown here. Don't say the user didn't ask something or that something wasn't discussed: it may be in those turns."
         : "";
-      const context = `Active grant (documentIdentifier): ${documentIdentifier}${uploadedFilesList}${omitted}\n\nToday's date is ${today} (US Eastern). Use it only to tell whether a date the grant states has passed, and mention it or a date's status only when the answer is about dates or deadlines.`;
+      const context = `Active grant (documentIdentifier): ${documentIdentifier}\n${grantLinkContext(nofoName)}${uploadedFilesList}${omitted}\n\nToday's date is ${today} (US Eastern). Use it only to tell whether a date the grant states has passed, and mention it or a date's status only when the answer is about dates or deadlines.`;
       const { system, messages } = buildChatRequest({
         instructions: getPromptText(userState, { source: grantSource.kind }),
         grantText: grantSource.text,
@@ -550,9 +550,11 @@ const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
         modelResponse = CUT_OFF_NOTICE;
       } else {
         modelResponse = attempt.stopReason === "max_tokens" ? `${attempt.text}\n\n${CUT_OFF_NOTICE}` : attempt.text;
-        if (citing) citations = numberCitations(attempt.found, documents).slice(0, MAX_CITATIONS);
+        const scopeReply = isScopeReply(attempt.text);
+        if (citing && !scopeReply) citations = numberCitations(attempt.found, documents).slice(0, MAX_CITATIONS);
         const userText = [...savedChat.turns.map((t) => t.user), userMessage].join("\n\n");
-        check = {
+        nextInput = { grantText: grantSource.text, documents: applicant.included, asked: [...savedChat.turns.map((t) => t.user), userMessage], answer: attempt.text };
+        if (!scopeReply) check = {
           text: attempt.text,
           found: attempt.found,
           documents,
@@ -567,7 +569,6 @@ const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
       }
       await post(modelResponse);
       sources = [grantSource.source, ...applicant.included.map((fileName) => ({ title: fileName, uri: `userDocuments/${fileName}` }))];
-      if (check) nextInput = { grantText: grantSource.text, documents: applicant.included, asked: [...savedChat.turns.map((t) => t.user), userMessage], answer: attempt.text };
     }
 
     // Saved before the sources go out: the client takes them as the end of the reply and may send its next message.

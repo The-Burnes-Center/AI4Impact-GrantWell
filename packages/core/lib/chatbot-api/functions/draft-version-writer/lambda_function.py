@@ -11,8 +11,12 @@ Capture is server-side rather than client-side because there are many client
 write paths plus a server-side writer (draft-pipeline/assemble), and the
 AI-generated writes — the ones most in need of a baseline — never pass through
 the browser.
+
+A REMOVE drops the draft's history, so rows written from records still in
+flight when the draft was deleted do not outlive it.
 """
 
+import base64
 import os
 from datetime import datetime, timezone
 
@@ -31,11 +35,32 @@ table = dynamodb.Table(DRAFT_VERSION_TABLE_NAME)
 
 _deserializer = TypeDeserializer()
 
+MARKER = "draft-version-writer failed on "
+
+MERGEABLE_SOURCES = ("autosave", "ai_generated", "ai_regenerated")
+
+# Rows a user or a restore wrote ahead of the stream; the stream's record for that rev belongs on them.
+SNAPSHOT_SOURCES = ("manual_snapshot", "pre_restore")
+
+
+# Lambda delivers stream binaries as base64 text; TypeDeserializer only accepts bytes.
+def _stream_value(value):
+    (kind, inner), = value.items()
+    if kind == "B" and isinstance(inner, str):
+        return {"B": base64.b64decode(inner)}
+    if kind == "BS":
+        return {"BS": [base64.b64decode(v) if isinstance(v, str) else v for v in inner]}
+    if kind == "M":
+        return {"M": {k: _stream_value(v) for k, v in inner.items()}}
+    if kind == "L":
+        return {"L": [_stream_value(v) for v in inner]}
+    return value
+
 
 def _plain(image):
     if not image:
         return {}
-    return {key: _deserializer.deserialize(value) for key, value in image.items()}
+    return {key: _deserializer.deserialize(_stream_value(value)) for key, value in image.items()}
 
 
 def _record_timestamp(record):
@@ -51,21 +76,29 @@ def _record_timestamp(record):
 def _newest_version(draft_key):
     response = table.query(
         KeyConditionExpression=Key("draft_key").eq(draft_key),
-        ProjectionExpression="#r, created_at, #src, #lbl, changed_sections",
+        ProjectionExpression="#r, created_at, #src, #lbl, changed_sections, episode_started_at",
         ExpressionAttributeNames={"#r": "rev", "#src": "source", "#lbl": "label"},
         ScanIndexForward=False,
         Limit=1,
+        ConsistentRead=True,
     )
     items = response.get("Items", [])
     return items[0] if items else None
 
 
+def _parse_time(value):
+    parsed = datetime.fromisoformat(str(value))
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
 def _superseded_row(draft_key, source, changed, created_at):
     """One editing episode should leave one row, holding its latest text.
 
-    ai_generated always collapses: one generation is written twice.
+    An episode has a fixed length from its first row, so steady typing still
+    leaves a row every SNAPSHOT_MIN_INTERVAL_SECONDS. AI sources always
+    collapse within it: one generation is written twice.
     """
-    if source not in ("autosave", "ai_generated"):
+    if source not in MERGEABLE_SOURCES:
         return None
 
     newest = _newest_version(draft_key)
@@ -73,24 +106,31 @@ def _superseded_row(draft_key, source, changed, created_at):
         return None
     if source == "autosave" and sorted(newest.get("changed_sections") or []) != sorted(changed or []):
         return None
+    # Rows without one predate episodes or began as a user's snapshot, which a merge must not delete.
+    if not newest.get("episode_started_at"):
+        return None
 
     try:
-        previous = datetime.fromisoformat(str(newest["created_at"]))
-        current = datetime.fromisoformat(created_at)
-    except (KeyError, TypeError, ValueError):
+        elapsed = (_parse_time(created_at) - _parse_time(newest["episode_started_at"])).total_seconds()
+    except (TypeError, ValueError):
         return None
-
-    if previous.tzinfo is None:
-        previous = previous.replace(tzinfo=timezone.utc)
-    if current.tzinfo is None:
-        current = current.replace(tzinfo=timezone.utc)
-
-    if (current - previous).total_seconds() >= SNAPSHOT_MIN_INTERVAL_SECONDS:
-        return None
-    return newest
+    return newest if elapsed < SNAPSHOT_MIN_INTERVAL_SECONDS else None
 
 
-def _prune(draft_key):
+def _delete_unless_labeled(draft_key, rev):
+    """A row labelled after it was read is kept."""
+    try:
+        table.delete_item(
+            Key={"draft_key": draft_key, "rev": int(rev)},
+            ConditionExpression="attribute_not_exists(#lbl)",
+            ExpressionAttributeNames={"#lbl": "label"},
+        )
+    except ClientError as error:
+        if error.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
+
+
+def _version_revs(draft_key):
     # Rows carry whole application bodies, so one page stops at 1 MB long before the last row.
     items, start_key = [], None
     while True:
@@ -106,37 +146,86 @@ def _prune(draft_key):
         items.extend(response.get("Items", []))
         start_key = response.get("LastEvaluatedKey")
         if not start_key:
-            break
-    unlabeled = [item for item in items if not item.get("label")]
-    excess = unlabeled[dv.MAX_UNLABELED_VERSIONS:]
-    if not excess:
-        return
+            return items
+
+
+def _prune(draft_key):
+    unlabeled = [item for item in _version_revs(draft_key) if not item.get("label")]
+    for item in unlabeled[dv.MAX_UNLABELED_VERSIONS:]:
+        _delete_unless_labeled(draft_key, item["rev"])
+
+
+def _delete_history(draft_key):
+    """Snapshots carry contact and organisation data, so they go with the draft.
+
+    Stream records for one draft arrive in order, so this runs after every
+    write that could still have produced a row for it.
+    """
+    items = _version_revs(draft_key)
     with table.batch_writer() as batch:
-        for item in excess:
+        for item in items:
             batch.delete_item(Key={"draft_key": draft_key, "rev": item["rev"]})
+    return len(items)
 
 
-def process(record):
+def _merge_into_snapshot(item):
+    names = {"#r": "rev", "#src": "source", "#chg": "changed_sections", "#hash": "section_hashes"}
+    values = {
+        ":src": item["source"],
+        ":chg": item["changed_sections"],
+        ":hash": item["section_hashes"],
+        ":manual": SNAPSHOT_SOURCES[0],
+        ":pre": SNAPSHOT_SOURCES[1],
+    }
+    update = "SET #src = :src, #chg = :chg, #hash = :hash"
+    if "restored_from" in item:
+        update += ", #rf = :rf"
+        names["#rf"] = "restored_from"
+        values[":rf"] = item["restored_from"]
+    try:
+        table.update_item(
+            Key={"draft_key": item["draft_key"], "rev": item["rev"]},
+            UpdateExpression=update,
+            ConditionExpression="attribute_exists(#r) AND #src IN (:manual, :pre)",
+            ExpressionAttributeNames=names,
+            ExpressionAttributeValues=values,
+        )
+    except ClientError as error:
+        if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            return False
+        raise
+    return True
+
+
+def process(record, info=None):
+    """Snapshot one stream record; returns the decision it took."""
+    info = {} if info is None else info
     event_name = record.get("eventName")
-    if event_name not in ("INSERT", "MODIFY"):
-        return
-
     stream = record.get("dynamodb") or {}
     old_image = _plain(stream.get("OldImage"))
     new_image = _plain(stream.get("NewImage"))
-    if not new_image:
-        return
+    info["rev"] = (new_image or old_image).get("rev")
+    info["source"] = new_image.get("last_write_source")
+
+    user_id = new_image.get("user_id") or old_image.get("user_id")
+    session_id = new_image.get("session_id") or old_image.get("session_id")
+
+    if event_name == "REMOVE":
+        if user_id and session_id:
+            info["deleted"] = _delete_history(dv.draft_key(user_id, session_id))
+        return "skipped_deleted"
+
+    if event_name not in ("INSERT", "MODIFY") or not new_image:
+        return "skipped_no_change"
 
     # INSERT is the blank draft, which is worth a row of its own: it is the
     # "before anything was written" point users restore to.
     if event_name == "MODIFY":
         if not old_image or not dv.is_content_change(old_image, new_image):
-            return
+            return "skipped_no_change"
 
-    user_id = new_image.get("user_id") or old_image.get("user_id")
-    session_id = new_image.get("session_id") or old_image.get("session_id")
     if not user_id or not session_id:
-        return
+        return "skipped_no_change"
 
     draft_key = dv.draft_key(user_id, session_id)
     rev = int(new_image.get("rev") or 0)
@@ -149,11 +238,15 @@ def process(record):
             source = "autosave"
     created_at = _record_timestamp(record)
     changed = dv.changed_section_keys(old_image, new_image)
+    info["source"] = source
+    info["changed"] = len(changed)
 
     superseded = _superseded_row(draft_key, source, changed, created_at)
-    if superseded is not None and source == "ai_generated":
+    if superseded is not None and source != "autosave":
         changed = sorted(set(changed) | set(superseded.get("changed_sections") or []))
 
+    # assemble's AI writes leave a restore's attribute in place, so only a restore's own write may carry it.
+    restored_from = new_image.get("last_restored_from") if source == "restore" else None
     item = dv.build_version_item(
         user_id=user_id,
         session_id=session_id,
@@ -163,8 +256,12 @@ def process(record):
         source=source,
         changed=changed,
         ttl=int(datetime.now(timezone.utc).timestamp()) + dv.UNLABELED_TTL_SECONDS,
+        restored_from=restored_from,
     )
+    if source in MERGEABLE_SOURCES:
+        item["episode_started_at"] = superseded["episode_started_at"] if superseded is not None else created_at
 
+    decision = "merged" if superseded is not None else "written"
     try:
         table.put_item(
             Item=item,
@@ -172,28 +269,45 @@ def process(record):
             ExpressionAttributeNames={"#r": "rev"},
         )
     except ClientError as error:
-        if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
-            return
-        raise
+        if error.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
+        if not _merge_into_snapshot(item):
+            return "duplicate"
+        decision = "merged_into_snapshot"
 
     # Written before deleting, so a failure here leaves a spare row rather than
     # a hole in the history.
     if superseded is not None and int(superseded["rev"]) != rev:
         try:
-            table.delete_item(Key={"draft_key": draft_key, "rev": int(superseded["rev"])})
+            _delete_unless_labeled(draft_key, superseded["rev"])
         except ClientError as error:
             print(f"Could not collapse superseded version {superseded['rev']}: {error}")
 
     _prune(draft_key)
+    return decision
+
+
+def _log_line(decision, record, info):
+    fields = [f"decision={decision}", f"event={record.get('eventID')}", f"rev={info.get('rev')}",
+              f"source={info.get('source')}", f"changed={info.get('changed', 0)}"]
+    if "deleted" in info:
+        fields.append(f"deleted={info['deleted']}")
+    return " ".join(fields)
 
 
 def lambda_handler(event, context):
-    failures = []
-    for record in event.get("Records", []):
+    records = event.get("Records", [])
+    for index, record in enumerate(records):
+        info = {}
         try:
-            process(record)
-        except Exception as error:  # noqa: BLE001 - one bad record must not block the shard
-            print(f"draft-version-writer failed on {record.get('eventID')}: {error}")
+            decision = process(record, info)
+        except Exception as error:  # noqa: BLE001 - reported for retry below
+            later = records[index:]
+            print(f"{MARKER}{record.get('eventID')}: {error} {_log_line('failed', record, info)} deferred={len(later) - 1}")
+            # Later records for the same draft must not land before this one is retried.
             # Stream checkpoints are by sequence number; an eventID fails the whole batch.
-            failures.append({"itemIdentifier": (record.get("dynamodb") or {}).get("SequenceNumber")})
-    return {"batchItemFailures": failures}
+            return {"batchItemFailures": [
+                {"itemIdentifier": (r.get("dynamodb") or {}).get("SequenceNumber")} for r in later
+            ]}
+        print(f"draft-version-writer {_log_line(decision, record, info)}")
+    return {"batchItemFailures": []}

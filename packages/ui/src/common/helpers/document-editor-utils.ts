@@ -87,6 +87,15 @@ export function writeDraftCache<T>(sessionId: string | null | undefined, part: D
   }
 }
 
+export function removeDraftCache(sessionId: string | null | undefined, parts: DraftCachePart[]): void {
+  if (!sessionId) return;
+  try {
+    for (const part of parts) localStorage.removeItem(draftCacheKey(sessionId, part));
+  } catch (error) {
+    console.warn("Draft cache remove failed:", error);
+  }
+}
+
 /** Drop every cached part for one session (e.g. after the draft is deleted). */
 export function clearDraftCache(sessionId: string | null | undefined): void {
   if (!sessionId) return;

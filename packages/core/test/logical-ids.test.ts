@@ -38,7 +38,7 @@ function stacks(env: keyof typeof ENVS): Record<string, string> {
   const result: Record<string, string> = {};
   for (const file of fs.readdirSync(dir).filter((f) => f.endsWith(".template.json"))) {
     const { text, resources } = logicalIds(path.join(dir, file));
-    // Empty stack artifacts (Bucket, KnowledgeBase, LambdaFunctions, OpenSearch) are never deployed.
+    // Empty stack artifacts (Bucket, LambdaFunctions) are never deployed.
     if (resources === 0) continue;
     const name = shortName(file, ENVS[env].STACK_NAME);
     if (result[name]) throw new Error(`Two templates map to stack name "${name}" in ${dir}`);

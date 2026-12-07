@@ -72,7 +72,7 @@ If your config already uses an option the new release adds, the current version 
 - `chrome/` targets another chrome API version, uses a `--gw-*` style variable the release doesn't have, or doesn't type-check against the release's chrome API (it installs the UI's dependencies in a temporary folder for this);
 - a deployment's generated root template has no `ModelCanaryFunctionName` output;
 - `scripts/` differs from the release's copy (`grantwell-check --sync-scripts` restores it);
-- on an upgrade, a user pool, table, bucket, vector collection or knowledge base would be removed or replaced;
+- on an upgrade, a user pool, table or bucket would be removed or replaced;
 - `config/` still holds the template's example values (install.sh only warns).
 
 It warns when `.github/workflows/deploy.yml` lacks a step the template's has.

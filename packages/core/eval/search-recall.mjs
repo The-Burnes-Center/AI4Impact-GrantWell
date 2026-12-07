@@ -1,10 +1,9 @@
 // usage: node eval/search-recall.mjs --profile <aws profile> --region us-east-1 --stack <stack name>
 //          [--sample 300] [--need-per-grant 1] [--variants profile,no-profile,one-vector,raw-2000]
-//          [--rerank] [--sweep] [--no-legacy] [--concurrency 4] [--out <dir>]
-//          [--artifacts-bucket b] [--nofo-bucket b] [--table t] [--aoss-endpoint host] [--aoss-index i]
-//          [--titan-model id] [--haiku-model id]
+//          [--rerank] [--sweep] [--concurrency 4] [--out <dir>]
+//          [--artifacts-bucket b] [--nofo-bucket b] [--table t] [--titan-model id] [--haiku-model id]
 // Read-only. Builds the per-grant index locally from the deployment's summaries with real Titan and
-// Haiku calls, then runs the same queries through today's OpenSearch search and the new search.
+// Haiku calls, then runs the same queries through the search handler against each index variant.
 import fs from "node:fs";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -21,8 +20,6 @@ const { values: args } = parseArgs({
     "artifacts-bucket": { type: "string" },
     "nofo-bucket": { type: "string" },
     table: { type: "string" },
-    "aoss-endpoint": { type: "string" },
-    "aoss-index": { type: "string" },
     "titan-model": { type: "string" },
     "haiku-model": { type: "string" },
     sample: { type: "string", default: "300" },
@@ -32,7 +29,6 @@ const { values: args } = parseArgs({
     variants: { type: "string", default: "profile,no-profile,one-vector,raw-2000" },
     rerank: { type: "boolean", default: false },
     sweep: { type: "boolean", default: false },
-    "no-legacy": { type: "boolean", default: false },
     concurrency: { type: "string", default: "4" },
     seed: { type: "string", default: "1" },
     out: { type: "string" },
@@ -203,13 +199,8 @@ const routes = {
 SQSClient.prototype.send = async () => {
   throw new Error("eval: SQS is not routed");
 };
-const realFetch = globalThis.fetch;
 globalThis.fetch = (url, init) => {
-  const u = new URL(url);
-  const search = u.hostname === cfg.aossEndpoint && init?.method === "POST" && u.pathname === `/${cfg.aossIndex}/_search`;
-  const rerank = /^bedrock-agent-runtime\.[a-z0-9-]+\.amazonaws\.com$/.test(u.hostname) && u.pathname === "/rerank";
-  if (!search && !rerank) throw new Error(`eval: unexpected fetch ${init?.method ?? "GET"} ${url}`);
-  return realFetch(url, init);
+  throw new Error(`eval: unexpected fetch ${init?.method ?? "GET"} ${url}`);
 };
 
 install();
@@ -238,8 +229,6 @@ async function resolveConfig() {
     rolloutTable: search.FEATURE_ROLLOUT_TABLE_NAME ?? "eval-rollouts",
     titan: args["titan-model"] ?? search.TITAN_MODEL_ID ?? "amazon.titan-embed-text-v2:0",
     haiku: args["haiku-model"] ?? builder.HAIKU_MODEL_ID ?? deployedModels().haiku,
-    aossEndpoint: args["aoss-endpoint"] ?? search.OPENSEARCH_ENDPOINT,
-    aossIndex: args["aoss-index"] ?? search.OPENSEARCH_INDEX,
     supportedStates: search.SUPPORTED_STATES ?? "[]",
   };
   if (!resolved.artifactsBucket || !resolved.table) fail(`could not find the artifacts bucket and metadata table for ${args.stack}; pass --artifacts-bucket and --table`);
@@ -256,8 +245,6 @@ function setHandlerEnv() {
     TITAN_MODEL_ID: cfg.titan,
     HAIKU_MODEL_ID: cfg.haiku,
     SUPPORTED_STATES: cfg.supportedStates,
-    OPENSEARCH_ENDPOINT: cfg.aossEndpoint ?? "",
-    OPENSEARCH_INDEX: cfg.aossIndex ?? "",
   });
   delete process.env.QUEUE_URL;
   delete process.env.ANALYTICS_TABLE_NAME;
@@ -453,13 +440,6 @@ async function main() {
   say(`${metas.size} grants, ${queries.length} queries (${sample.length} sampled grants)`);
 
   const systems = [];
-  if (!args["no-legacy"]) {
-    if (!cfg.aossEndpoint || !cfg.aossIndex) fail("today's search needs --aoss-endpoint and --aoss-index (the Lambda no longer has them after the switch)");
-    const creds = await new S3Client({}).config.credentials();
-    Object.assign(process.env, { AWS_ACCESS_KEY_ID: creds.accessKeyId, AWS_SECRET_ACCESS_KEY: creds.secretAccessKey, AWS_SESSION_TOKEN: creds.sessionToken ?? "" });
-    const { handler } = await import("./search/legacy-ai-grant-search.mjs");
-    systems.push(["today (OpenSearch + rerank)", await runQueries("today", handler, queries, metas, supported)]);
-  }
 
   const builds = [];
   let sweepResult = null;

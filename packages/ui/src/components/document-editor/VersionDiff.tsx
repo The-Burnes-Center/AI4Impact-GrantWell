@@ -6,18 +6,22 @@
 import React, { useMemo } from "react";
 import { diffWords } from "diff";
 import { LuMinus, LuPlus } from "react-icons/lu";
+import { sectionPlainText } from "../../common/helpers/section-checks";
 
 interface VersionDiffProps {
-  /** Text as it was in the version being viewed. */
+  /** Markdown as it was in the version being viewed. */
   previous: string;
-  /** Text as it is now. */
+  /** Markdown as it is now. */
   current: string;
   /** Describes what is being compared, for the summary line. */
   label?: string;
 }
 
+/** Compared as the reader sees it, so formatting marks do not show up as changes; line breaks are kept. */
+const readable = (markdown: string) => (markdown || "").split("\n").map(sectionPlainText).join("\n");
+
 const VersionDiff: React.FC<VersionDiffProps> = ({ previous, current, label }) => {
-  const parts = useMemo(() => diffWords(previous || "", current || ""), [previous, current]);
+  const parts = useMemo(() => diffWords(readable(previous), readable(current)), [previous, current]);
 
   const added = parts.filter((p) => p.added).reduce((n, p) => n + (p.count || 0), 0);
   const removed = parts.filter((p) => p.removed).reduce((n, p) => n + (p.count || 0), 0);

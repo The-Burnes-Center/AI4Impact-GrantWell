@@ -22,8 +22,6 @@ import {
 } from "aws-cdk-lib/aws-apigatewayv2-authorizers";
 import { aws_apigatewayv2 as apigwv2 } from "aws-cdk-lib";
 import { Construct } from "constructs";
-import { OpenSearchStack } from "./opensearch/opensearch";
-import { KnowledgeBaseStack } from "./knowledge-base/knowledge-base";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as logs from "aws-cdk-lib/aws-logs";
@@ -55,13 +53,6 @@ export class ChatBotApi extends Construct {
     const tables = new TableStack(this, "TableStack");
     const origins = allowedOrigins(props.config);
     const buckets = new S3BucketStack(this, "BucketStack", { allowedOrigins: origins });
-    const openSearch = new OpenSearchStack(this, "OpenSearchStack", { config: props.config });
-    const knowledgeBase = new KnowledgeBaseStack(this, "KnowledgeBaseStack", {
-      config: props.config,
-      openSearch: openSearch,
-      s3bucket: buckets.ffioNofosBucket,
-      userDocumentsBucket: buckets.userDocumentsBucket,
-    });
 
     const instanceLimits = limits(props.config);
     const restBackend = new RestBackendAPI(this, "RestBackend", { throttle: instanceLimits.httpApiThrottle, allowedOrigins: origins });
@@ -91,9 +82,6 @@ export class ChatBotApi extends Construct {
       dailyUsageTable: tables.dailyUsageTable,
       applicationOutcomeTable: tables.applicationOutcomeTable,
       userDocumentTable: tables.userDocumentTable,
-      knowledgeBase: knowledgeBase.knowledgeBase,
-      knowledgeBaseSource: knowledgeBase.dataSource,
-      userDocumentsDataSource: knowledgeBase.userDocumentsDataSource,
       ffioNofosBucket: buckets.ffioNofosBucket,
       grantArtifactsBucket: buckets.grantArtifactsBucket,
       userDocumentsBucket: buckets.userDocumentsBucket,
@@ -322,28 +310,6 @@ export class ChatBotApi extends Construct {
       authorizer: httpAuthorizer,
     });
 
-    const kbSyncProgressAPIIntegration = new HttpLambdaIntegration(
-      "KBSyncAPIIntegration",
-      lambdaFunctions.syncKBFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/kb-sync/still-syncing",
-      methods: [apigwv2.HttpMethod.GET],
-      integration: kbSyncProgressAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    const kbLastSyncAPIIntegration = new HttpLambdaIntegration(
-      "KBLastSyncAPIIntegration",
-      lambdaFunctions.syncKBFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/kb-sync/get-last-sync",
-      methods: [apigwv2.HttpMethod.GET],
-      integration: kbLastSyncAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-
     // Add REST API route for AI grant search (hybrid BM25 + semantic)
     const aiGrantSearchAPIIntegration = new HttpLambdaIntegration(
       "AIGrantSearchAPIIntegration",
@@ -498,7 +464,6 @@ export class ChatBotApi extends Construct {
         ANALYTICS_TABLE_NAME: tables.analyticsTable.tableName,
         USER_NOTIFICATION_PREFS_TABLE_NAME: tables.userNotificationPrefsTable.tableName,
         USER_DOCUMENTS_BUCKET: buckets.userDocumentsBucket.bucketName,
-        SYNC_KB_FUNCTION_NAME: lambdaFunctions.syncKBFunction.functionName,
         OUTCOME_TABLE_NAME: tables.applicationOutcomeTable.tableName,
         USER_DOCUMENT_TABLE_NAME: tables.userDocumentTable.tableName,
       },
@@ -547,7 +512,6 @@ export class ChatBotApi extends Construct {
         resources: [buckets.userDocumentsBucket.arnForObjects("*")],
       })
     );
-    lambdaFunctions.syncKBFunction.grantInvoke(manageUsersFunction);
 
     props.authentication.userPool.grant(
       manageUsersFunction,

@@ -3,6 +3,7 @@ import { Route, Routes } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { json, stubFetch, type RouteRequest } from "../../test/fetch-routes";
 import { renderApp } from "../../test/render";
+import App from "../../App";
 import DocumentEditor from "./DocumentEditorPage";
 
 vi.mock("../../components/navigation/UnifiedNavigation", () => ({ default: (): null => null }));
@@ -70,6 +71,13 @@ describe("DocumentEditorPage", () => {
     expect(screen.queryByText("Application not found")).not.toBeInTheDocument();
   });
 
+  it("names the step and the grant in the page title", async () => {
+    vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    stubServer(null);
+    renderApp(<App />, { route: "/document-editor/s1?step=projectBasics&grant=Grant%20A" });
+    await waitFor(() => expect(document.title).toBe("Project basics – Grant A – Write application – GrantWell"));
+  });
+
   it("saves the Review status when the application is opened on Review", async () => {
     const net = stubServer({
       session_id: "s1",
@@ -116,5 +124,45 @@ describe("DocumentEditorPage", () => {
     finishCreate(json({ session_id: "new" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Start a new application" })).not.toBeInTheDocument(), { timeout: 5000 });
     expect(await screen.findByRole("textbox", { name: /Project name/ }, { timeout: 5000 })).toBeInTheDocument();
+  });
+
+  it("offers the user's application for the grant, and closing it returns to the welcome dialog without creating one", async () => {
+    const net = stubFetch({
+      [SUMMARY]: json(GRANT),
+      "POST /user-documents/list": json({ documents: [] }),
+      [DRAFT]: (req: RouteRequest) => {
+        const body = req.body as Record<string, unknown>;
+        if (body.operation === "list_drafts_by_user_id") {
+          return json(body.document_identifier === "Grant A/"
+            ? [{ sessionId: "mine", title: "Application for Grant A/", documentIdentifier: "Grant A/", status: "uploading_documents", lastModified: "2026-12-01T12:00:00Z" }]
+            : []);
+        }
+        if (body.operation === "get_draft") return json({ session_id: "mine", document_identifier: "Grant A/", status: "uploading_documents", rev: 1 });
+        return json({});
+      },
+    });
+    const { user } = renderApp(
+      <Routes>
+        <Route path="/document-editor" element={<DocumentEditor />} />
+        <Route path="/document-editor/:sessionId" element={<DocumentEditor />} />
+      </Routes>,
+      { route: "/document-editor?grant=Grant%20A" }
+    );
+
+    await user.click(await screen.findByRole("button", { name: "Get started" }));
+    const dialog = await screen.findByRole("dialog", { name: "You already have an application for this grant" });
+    expect(within(dialog).getByRole("radio", { name: /Application for Grant A\s*Additional information · Edited/ })).toBeChecked();
+    expect(screen.queryByRole("textbox", { name: /Project name/ })).not.toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    expect(await screen.findByRole("button", { name: "Get started" })).toBeInTheDocument();
+    expect(net.to(DRAFT).filter((r) => (r.body as Record<string, unknown>).operation === "add_draft")).toHaveLength(0);
+
+    await user.click(screen.getByRole("button", { name: "Get started" }));
+    const again = await screen.findByRole("dialog", { name: "You already have an application for this grant" });
+    await user.click(within(again).getByRole("button", { name: "Open application" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /already have an application/ })).toBeNull());
+    expect(await screen.findByRole("heading", { level: 1, name: "Write application: Grant A" })).toBeInTheDocument();
+    expect(net.to(DRAFT).filter((r) => (r.body as Record<string, unknown>).operation === "add_draft")).toHaveLength(0);
   });
 });

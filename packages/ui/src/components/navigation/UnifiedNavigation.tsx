@@ -370,6 +370,8 @@ export const AppSidebar: React.FC = () => {
         <div
           onClick={() => closeDrawer?.()}
           style={{
+            // app.scss turns pointer events off for everything aria-hidden.
+            pointerEvents: "auto",
             position: "fixed",
             inset: 0,
             backgroundColor: "var(--gw-color-overlay)",

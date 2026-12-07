@@ -75,4 +75,48 @@ describe("useAutoSave", () => {
     await act(() => result.current.flush());
     expect(save).toHaveBeenCalledWith({ text: "now" });
   });
+
+  it("flush waits for a save already in flight, then sends what came after it", async () => {
+    let finishFirst: () => void = () => {};
+    const save = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<void>((resolve) => (finishFirst = resolve)))
+      .mockResolvedValue(undefined);
+    const { result } = renderHook(() => useAutoSave({ delay: 10 }));
+    act(() => result.current.triggerSave({ text: "first" }, save));
+    await advance(10);
+    act(() => result.current.triggerSave({ text: "second" }, save));
+
+    let flushed = false;
+    const flushing = result.current.flush().then(() => (flushed = true));
+    await advance(0);
+    expect(flushed).toBe(false);
+    finishFirst();
+    await act(() => flushing);
+    expect(save).toHaveBeenLastCalledWith({ text: "second" });
+  });
+
+  it("flush rejects when the save fails, and the retries carry on", async () => {
+    const save = vi.fn().mockRejectedValueOnce(new Error("Network down")).mockResolvedValue(undefined);
+    const { result } = renderHook(() => useAutoSave({ delay: 60_000 }));
+    act(() => result.current.triggerSave({ text: "x" }, save));
+    await act(() => expect(result.current.flush()).rejects.toThrow("Network down"));
+    await advance(1000);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(result.current.saveStatus).toBe("saved");
+  });
+
+  it("reset drops the pending save and sends the next one even if it matches the last", async () => {
+    const save = vi.fn().mockResolvedValue(undefined);
+    const { result } = renderHook(() => useAutoSave({ delay: 10 }));
+    act(() => result.current.triggerSave({ text: "same" }, save));
+    await advance(10);
+    act(() => result.current.triggerSave({ text: "other" }, save));
+    act(() => result.current.reset());
+    await advance(10);
+    expect(save).toHaveBeenCalledTimes(1);
+    act(() => result.current.triggerSave({ text: "same" }, save));
+    await advance(10);
+    expect(save).toHaveBeenCalledTimes(2);
+  });
 });

@@ -20,7 +20,6 @@ export interface RoutesProps {
   uploadNOFOS3Function: lambda.Function;
   getNOFOsFunction: lambda.Function;
   getNOFOSummaryFunction: lambda.Function;
-  kbSyncFunction: lambda.Function;
   applicationPdfGeneratorFunction: lambda.Function;
   draftGenerationJobsTableName: string;
 }
@@ -111,18 +110,6 @@ export class Routes extends Construct {
       path: '/get-nofo-summary',
       methods: [apigwv2.HttpMethod.POST],
       integration: getNOFOSummaryIntegration,
-    });
-
-    // KB Sync Lambda Integration
-    const kbSyncIntegration = new HttpLambdaIntegration(
-      'KBSyncIntegration',
-      props.kbSyncFunction
-    );
-
-    props.httpApi.addRoutes({
-      path: '/sync-kb',
-      methods: [apigwv2.HttpMethod.POST],
-      integration: kbSyncIntegration,
     });
 
     // Draft Generation Lambda Integration

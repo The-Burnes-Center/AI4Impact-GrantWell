@@ -92,14 +92,6 @@ export function dynamoUpdateItemPolicy(tableArn: string): iam.PolicyStatement {
   });
 }
 
-export function lambdaInvokePolicy(functionArn: string): iam.PolicyStatement {
-  return new iam.PolicyStatement({
-    effect: iam.Effect.ALLOW,
-    actions: ["lambda:InvokeFunction"],
-    resources: [functionArn],
-  });
-}
-
 export function sesSendEmailPolicy(fromAddress: string): iam.PolicyStatement {
   return new iam.PolicyStatement({
     effect: iam.Effect.ALLOW,

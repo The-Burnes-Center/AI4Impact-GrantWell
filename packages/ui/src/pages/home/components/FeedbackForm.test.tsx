@@ -16,6 +16,10 @@ describe("FeedbackForm", () => {
     expect(container.querySelectorAll('label[for="feedback-text"]')).toHaveLength(1);
     expect(container.querySelector('label[for="feedback-text"]')).not.toHaveClass("visually-hidden");
     expect(textarea).toHaveAttribute("id", "feedback-text");
+    expect(textarea).toHaveAccessibleDescription(/^Do not include personal or contact information\./);
+    const label = container.querySelector('label[for="feedback-text"]');
+    expect(label?.nextElementSibling).toHaveTextContent("Do not include personal or contact information.");
+    expect(label?.nextElementSibling?.nextElementSibling).toContainElement(textarea);
   });
 
   it("re-announces the same validation error on a repeat submission", async () => {

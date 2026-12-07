@@ -1,5 +1,4 @@
-// The vector collection's tags are create-only: any change replaces it, and under its fixed name
-// that fails the deploy. Pins them, and the core tags everything else carries.
+// Pins the core tags every resource and stack carries.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -8,8 +7,6 @@ import { coreTags, validateInstanceConfig, type InstanceConfig } from "../lib/co
 
 type Resource = { Type: string; Properties?: any };
 type Tag = { Key?: string; Value?: string; key?: string; value?: string };
-
-const COLLECTION = "AWS::OpenSearchServerless::Collection";
 
 let instances: InstanceConfig[];
 beforeAll(async () => {
@@ -33,23 +30,14 @@ function templates(env: keyof typeof ENVS): Record<string, Record<string, Resour
 
 for (const env of Object.keys(ENVS) as (keyof typeof ENVS)[]) {
   describe(`${env} tags`, () => {
-    it("pins the collection's tags to aws.collectionTags", () => {
-      const config = configFor(env);
-      const collections = Object.values(templates(env))
-        .flatMap((r) => Object.values(r))
-        .filter((r) => r.Type === COLLECTION);
-      expect(collections).toHaveLength(1);
-      expect(tagMap(collections[0].Properties.Tags)).toEqual(config.aws.collectionTags ?? coreTags(config));
-    });
-
-    it("puts exactly the core tags plus config.tags on every other tagged resource", () => {
+    it("puts exactly the core tags plus config.tags on every tagged resource", () => {
       const config = configFor(env);
       const expected = { ...config.tags, ...coreTags(config) };
       const wrong: string[] = [];
       for (const [file, resources] of Object.entries(templates(env))) {
         for (const [id, r] of Object.entries(resources)) {
           const tags = r.Properties?.Tags ?? r.Properties?.UserPoolTags;
-          if (!tags || r.Type === COLLECTION) continue;
+          if (!tags) continue;
           const own = Object.fromEntries(
             Object.entries(tagMap(tags)).filter(([k]) => !k.startsWith("aws-cdk:") && k !== "Component")
           );

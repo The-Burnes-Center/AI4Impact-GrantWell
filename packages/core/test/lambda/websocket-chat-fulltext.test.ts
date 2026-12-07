@@ -11,7 +11,7 @@ import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { GetObjectCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
 import { haikuJudge } from "./chat-verify-fakes";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildChatRequest, getPromptText } from "../../lib/chatbot-api/functions/websocket-chat/prompt.mjs";
+import { buildChatRequest, getPromptText, SCOPE_REPLIES } from "../../lib/chatbot-api/functions/websocket-chat/prompt.mjs";
 
 const ws = mockClient(ApiGatewayManagementApiClient);
 const bedrock = mockClient(BedrockRuntimeClient);
@@ -166,6 +166,46 @@ describe("chat with the grant's full text", () => {
     expect(JSON.stringify(body.system)).not.toContain("Today's date");
     expect(body.messages.at(-1).content.at(-1)).toEqual({ type: "text", text: "What is the deadline?" });
     expect(body.messages.at(-1).content.at(-2).text).toMatch(/^Active grant \(documentIdentifier\): Grant A\/[\s\S]*Today's date is/);
+  });
+
+  it("gives the model the in-app link to the grant's original document in the context, not the system prompt", async () => {
+    await handler(event());
+
+    const body = request();
+    expect(body.messages.at(-1).content.at(-2).text).toContain(
+      "Active grant (documentIdentifier): Grant A/\nGrant document link: [Open the grant document](/grant-pdf?grant=Grant+A)"
+    );
+    expect(JSON.stringify(body.system)).not.toContain("/grant-pdf?grant=Grant+A");
+  });
+
+  it("posts a fixed refusal without citations or a check, and still suggests questions", async () => {
+    process.env.VERIFY_MODEL_ID = "verify-model";
+    process.env.NEXT_QUESTIONS_MODEL_ID = "next-model";
+    bedrock.on(InvokeModelWithResponseStreamCommand).resolves(
+      stream([
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: SCOPE_REPLIES.writing } },
+        { type: "content_block_delta", index: 0, delta: { type: "citations_delta", citation: { type: "char_location", cited_text: "Section D.4", document_index: 0, start_char_index: 0, end_char_index: 11 } } },
+        { type: "message_delta", delta: { stop_reason: "end_turn" } },
+      ])
+    );
+    const checked: string[] = [];
+    bedrock.on(InvokeModelCommand).callsFake((input) => {
+      checked.push(String(input.modelId));
+      return haikuJudge()(input);
+    });
+
+    try {
+      await handler(event());
+    } finally {
+      delete process.env.VERIFY_MODEL_ID;
+      delete process.env.NEXT_QUESTIONS_MODEL_ID;
+    }
+
+    expect(posted()).toContain(SCOPE_REPLIES.writing);
+    expect(posted()).toContain(JSON.stringify([{ title: "Grant document", uri: "s3://grant-artifacts/Grant A/raw-text.txt" }]));
+    expect(checked).toEqual(["next-model"]);
+    expect(String(vi.mocked(console.log).mock.calls)).not.toContain("CHAT_CHECK");
   });
 
   it("keeps the saved turns after the cached prefix", async () => {

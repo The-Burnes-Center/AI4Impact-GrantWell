@@ -53,7 +53,7 @@ export function useAutoSave({
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savedDisplayRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const inFlightRef = useRef(false);
+  const inFlightRef = useRef<Promise<void> | null>(null);
   const mountedRef = useRef(true);
   const exitFlushRef = useRef(onExitFlush);
   exitFlushRef.current = onExitFlush;
@@ -77,17 +77,35 @@ export function useAutoSave({
   };
 
   const runSave = useCallback(
-    async (attempt = 0): Promise<void> => {
+    (attempt = 0): Promise<void> => {
+      if (inFlightRef.current) return inFlightRef.current;
       const pending = pendingRef.current;
-      if (!pending || inFlightRef.current) return;
+      if (!pending) return Promise.resolve();
 
       clearTimer(savedDisplayRef);
-      inFlightRef.current = true;
       publishStatus("saving");
 
-      try {
-        await pending.saveFn(pending.data);
-        inFlightRef.current = false;
+      const run = (async () => {
+        try {
+          await pending.saveFn(pending.data);
+        } catch (err) {
+          inFlightRef.current = null;
+          if (attempt < RETRY_DELAYS_MS.length) {
+            publishStatus("pending");
+            clearTimer(retryRef);
+            retryRef.current = setTimeout(
+              (): void => void runSave(attempt + 1).catch((): void => undefined),
+              RETRY_DELAYS_MS[attempt]
+            );
+          } else {
+            console.error("Auto-save failed:", err);
+            setError(err instanceof Error ? err.message : "Save failed");
+            publishStatus("error");
+          }
+          throw err;
+        }
+
+        inFlightRef.current = null;
         lastSavedSerializedRef.current = pending.serialized;
         setError(null);
         setLastSavedAt(new Date().toISOString());
@@ -98,24 +116,15 @@ export function useAutoSave({
         if (pendingRef.current) {
           publishStatus("pending");
           clearTimer(debounceRef);
-          debounceRef.current = setTimeout((): void => void runSave(0), delay);
+          debounceRef.current = setTimeout((): void => void runSave(0).catch((): void => undefined), delay);
           return;
         }
 
         publishStatus("saved");
         savedDisplayRef.current = setTimeout(() => publishStatus("idle"), savedDisplayDuration);
-      } catch (err) {
-        inFlightRef.current = false;
-        if (attempt < RETRY_DELAYS_MS.length) {
-          publishStatus("pending");
-          clearTimer(retryRef);
-          retryRef.current = setTimeout((): void => void runSave(attempt + 1), RETRY_DELAYS_MS[attempt]);
-          return;
-        }
-        console.error("Auto-save failed:", err);
-        setError(err instanceof Error ? err.message : "Save failed");
-        publishStatus("error");
-      }
+      })();
+      inFlightRef.current = run;
+      return run;
     },
     [delay, savedDisplayDuration, publishStatus]
   );
@@ -136,13 +145,19 @@ export function useAutoSave({
       clearTimer(savedDisplayRef);
       clearTimer(debounceRef);
       publishStatus("pending");
-      debounceRef.current = setTimeout((): void => void runSave(0), delay);
+      debounceRef.current = setTimeout((): void => void runSave(0).catch((): void => undefined), delay);
     },
     [delay, runSave, publishStatus]
   );
 
-  /** Send any pending save immediately. Resolves once it settles. */
+  /**
+   * Send any pending save now, after waiting out one already in flight.
+   * Rejects if the save fails; the usual retries carry on behind it.
+   */
   const flush = useCallback(async () => {
+    clearTimer(debounceRef);
+    clearTimer(retryRef);
+    if (inFlightRef.current) await inFlightRef.current.catch((): void => undefined);
     clearTimer(debounceRef);
     clearTimer(retryRef);
     if (!pendingRef.current) return;
@@ -153,7 +168,7 @@ export function useAutoSave({
   const retry = useCallback(async () => {
     if (!pendingRef.current) return;
     setError(null);
-    await runSave(0);
+    await runSave(0).catch((): void => undefined);
   }, [runSave]);
 
   /** Drop any pending save without persisting it. */
@@ -163,6 +178,13 @@ export function useAutoSave({
     clearTimer(savedDisplayRef);
     pendingRef.current = null;
   }, []);
+
+  /** Cancel, and forget the last save so the next payload is sent even if it matches it. */
+  const reset = useCallback(() => {
+    cancel();
+    lastSavedSerializedRef.current = null;
+    if (!inFlightRef.current) publishStatus("idle");
+  }, [cancel, publishStatus]);
 
   // visibilitychange is the only exit signal iOS Safari reliably fires.
   useEffect(() => {
@@ -201,6 +223,7 @@ export function useAutoSave({
     flush,
     retry,
     cancel,
+    reset,
     error,
     lastSavedAt,
     isDirty: saveStatus === "pending" || saveStatus === "saving" || saveStatus === "error",

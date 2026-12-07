@@ -1,12 +1,10 @@
 /**
  * This Lambda function deletes a NOFO folder and all its contents from S3.
  * It accepts a folder name in the request body and deletes all objects with that prefix.
- * After deletion, it also removes the NOFO entry from DynamoDB (if enabled) and
- * triggers KB sync to remove the NOFO from the Knowledge Base.
+ * After deletion, it also removes the NOFO entry from DynamoDB (if enabled).
  */
 
 import { S3Client, ListObjectsV2Command, DeleteObjectCommand } from '@aws-sdk/client-s3';
-import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
 import { DynamoDBClient, DeleteItemCommand, GetItemCommand } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 import { requireAdmin, assertCanEditNofoOr403, deleteArtifacts, deletePending } from 'grantwell-shared';
@@ -111,24 +109,6 @@ export const handler = async (event) => {
         headers: { 'Access-Control-Allow-Origin': '*' },
         body: JSON.stringify({ message: `Folder '${nofoName}' not found or already deleted` }),
       };
-    }
-
-    // Trigger KB sync to remove deleted NOFO from Knowledge Base
-    const syncFunctionName = process.env.SYNC_KB_FUNCTION_NAME;
-    if (syncFunctionName) {
-      try {
-        const lambdaClient = new LambdaClient({ region: process.env.AWS_REGION || 'us-east-1' });
-        const invokeCommand = new InvokeCommand({
-          FunctionName: syncFunctionName,
-          InvocationType: 'Event',
-          Payload: JSON.stringify({ syncSource: 'nofo' }),
-        });
-        await lambdaClient.send(invokeCommand);
-        console.log(`Triggered KB sync to remove deleted NOFO '${nofoName}' from index`);
-      } catch (syncError) {
-        console.error(`Failed to trigger KB sync (non-critical): ${syncError}`);
-        // Non-critical - NOFO is deleted from S3, sync can happen later
-      }
     }
 
     return {

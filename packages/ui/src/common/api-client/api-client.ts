@@ -1,7 +1,6 @@
 import { AppConfig } from "../types/app";
 import { SessionsClient } from "./sessions-client";
 import { UserDocumentsClient } from "./user-documents-client";
-import { KBSyncClient } from "./kb-sync-client";
 import { LandingPageClient } from "./landing-page-clients";
 import { UserManagementClient } from "./user-management-client";
 import { DraftsClient } from "./drafts-client";
@@ -13,7 +12,6 @@ import { OutcomesClient } from "./outcomes-client";
 export class ApiClient {
   private _sessionsClient: SessionsClient | undefined;
   private _userDocumentsClient: UserDocumentsClient | undefined;
-  private _kbSyncClient: KBSyncClient | undefined;
   private _landingPageClient: LandingPageClient | undefined;
   private _userManagementClient: UserManagementClient | undefined;
   private _draftsClient: DraftsClient | undefined;
@@ -27,13 +25,6 @@ export class ApiClient {
       this._userDocumentsClient = new UserDocumentsClient(this._appConfig);
     }
     return this._userDocumentsClient;
-  }
-
-  public get kbSync() {
-    if (!this._kbSyncClient) {
-      this._kbSyncClient = new KBSyncClient(this._appConfig);
-    }
-    return this._kbSyncClient;
   }
 
   public get landingPage() {

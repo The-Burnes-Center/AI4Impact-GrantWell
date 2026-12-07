@@ -159,13 +159,14 @@ export function BrandingProvider({
     s.src = `https://www.googletagmanager.com/gtag/js?id=${id}`;
     document.head.appendChild(s);
     window.dataLayer = window.dataLayer || [];
-    // gtag pushes its raw arguments onto dataLayer; the typed window.gtag wrapper is used
-    // elsewhere for page-view config calls (see App.tsx), which send every page view, the first included.
-    const push = (...args: unknown[]) => window.dataLayer.push(args as unknown as Record<string, unknown>);
-    window.gtag = ((command: string, targetId: string, config?: unknown) =>
-      push(command, targetId, config)) as typeof window.gtag;
-    push("js", new Date());
-    push("config", id, { send_page_view: false });
+    // gtag.js only reads Arguments objects off dataLayer and silently drops plain arrays, so this
+    // must stay a `function` pushing `arguments` (a rest-param array sent no hits).
+    window.gtag = function gtag() {
+      // eslint-disable-next-line prefer-rest-params
+      window.dataLayer.push(arguments as unknown as Record<string, unknown>);
+    } as typeof window.gtag;
+    window.gtag("js", new Date() as unknown as string);
+    window.gtag("config", id, { send_page_view: false });
   }, [value.analyticsId, analytics]);
 
   return (

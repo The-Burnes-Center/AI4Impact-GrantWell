@@ -66,6 +66,17 @@ describe("SessionList", () => {
     expect(await screen.findByRole("dialog", { name: "Start a new chat" })).toBeInTheDocument();
   });
 
+  it("reads the stored zoneless time as UTC and shows it in Eastern time, as My applications does", async () => {
+    stubFetch({ "POST /user-session": json([{ session_id: "a", title: "Chat A", time_stamp: "2026-11-23 22:56:12.123456" }]) });
+    renderApp(
+      <NotificationProvider>
+        <SessionList toolsOpen={false} documentIdentifier={null} />
+      </NotificationProvider>
+    );
+    const row = (await screen.findByText("Chat A")).closest("tr")!;
+    expect(within(row).getByText("11/23/2026, 5:56 PM")).toBeInTheDocument();
+  });
+
   it("announces the shown range when the page changes", async () => {
     const { user } = renderList();
     const range = await screen.findByText("Showing 1 to 20 of 25 chats");

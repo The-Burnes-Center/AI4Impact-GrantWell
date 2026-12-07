@@ -10,7 +10,8 @@ import { useFocusTrap } from "../../hooks/use-focus-trap";
 import ConfirmationModal from "../common/ConfirmationModal";
 import { LiveStatus } from "../common/LiveStatus";
 import VersionDiff from "./VersionDiff";
-import type { DraftVersionDetail, DraftVersionMeta } from "../../common/api-client/drafts-client";
+import { DraftConflictError, type DraftVersionDetail, type DraftVersionMeta } from "../../common/api-client/drafts-client";
+import { CONFLICT_ON_RESTORE, listVersionsSettled, sameSections } from "../../common/helpers/draft-versions";
 import {
   resolveApplicationSections,
   toSectionId,
@@ -27,6 +28,9 @@ const SOURCE_LABELS: Record<string, string> = {
   restore: "Restored version",
   status_change: "Step change",
   manual_snapshot: "Saved version",
+  pre_restore: "Before a restore",
+  ai_undo: "Earlier text put back",
+  ai_redo: "AI text used again",
 };
 
 const EMPTY_CHANGE_NOTES: Record<string, string> = {
@@ -46,6 +50,9 @@ const LABEL_VARIANTS: Record<string, "current" | "user" | "ai"> = {
   "Saved version": "user",
   "AI generated": "ai",
   "AI rewrite": "ai",
+  "Before a restore": "user",
+  "Earlier text put back": "user",
+  "AI text used again": "ai",
 };
 
 interface VersionHistoryPanelProps {
@@ -59,7 +66,12 @@ interface VersionHistoryPanelProps {
   currentSections: Record<string, string>;
   /** Marks the row that is already the live draft, which cannot be restored onto itself. */
   currentRev?: number;
-  onRestored: () => Promise<void> | void;
+  /** The sections as the server last confirmed them, to recognise the current row after a write that made none. */
+  savedSections?: Record<string, string>;
+  /** Stores pending typing before a restore and resolves to the draft's rev; rejects when that save fails. */
+  prepareRestore?: () => Promise<number | undefined>;
+  /** Given the sections the restore replaced; an empty list after a refused restore. */
+  onRestored: (restoredSections?: string[]) => Promise<void> | void;
 }
 
 const badgeVariant = (label: string) => LABEL_VARIANTS[label] || "system";
@@ -77,6 +89,8 @@ const VersionHistoryPanel: React.FC<VersionHistoryPanelProps> = ({
   activeSectionId,
   currentSections,
   currentRev,
+  savedSections,
+  prepareRestore,
   onRestored,
 }) => {
   const apiClient = useApiClient();
@@ -93,34 +107,126 @@ const VersionHistoryPanel: React.FC<VersionHistoryPanelProps> = ({
   const [restoring, setRestoring] = useState(false);
   const [labelDraft, setLabelDraft] = useState("");
   const [notice, setNotice] = useState("");
+  const [currentRowRev, setCurrentRowRev] = useState<number | undefined>(undefined);
   const rowRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const detailTitleRef = useRef<HTMLHeadingElement>(null);
+  const focusDetail = useRef(false);
+  const listRequest = useRef(0);
+  const hasListed = useRef(false);
+  const openRequest = useRef(0);
+  const currentRevRef = useRef(currentRev);
+  currentRevRef.current = currentRev;
+  const savedSectionsRef = useRef(savedSections);
+  savedSectionsRef.current = savedSections;
+  const rowSections = useRef(new Map<number, Record<string, string> | null>());
+
+  /** Whether a row holds exactly the saved text; read once per row. */
+  const holdsSavedText = useCallback(
+    async (row: DraftVersionMeta | undefined) => {
+      const saved = savedSectionsRef.current;
+      if (!row || !saved || row.oversize) return false;
+      let text = rowSections.current.get(row.rev);
+      if (text === undefined) {
+        try {
+          text = (await apiClient.drafts.getVersion({ sessionId, rev: row.rev })).content?.sections ?? null;
+        } catch {
+          text = null;
+        }
+        rowSections.current.set(row.rev, text);
+      }
+      return sameSections(text, saved);
+    },
+    [apiClient, sessionId]
+  );
 
   const currentTotal = Object.values(currentSections || {}).reduce(
     (total, text) => total + wordCount(text),
     0
   );
 
-  const loadVersions = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      setVersions(await apiClient.drafts.listVersions({ sessionId }));
-    } catch (err) {
-      console.error("Could not load version history:", err);
-      setError("Version history could not be loaded.");
-    } finally {
-      setLoading(false);
-    }
-  }, [apiClient, sessionId]);
+  /** `minRev`: a write just made that row, so wait for it to be listed. */
+  const loadVersions = useCallback(
+    async (minRev?: number) => {
+      const request = ++listRequest.current;
+      const live = () => request === listRequest.current;
+      // A refresh keeps the list on screen, so focus inside it survives.
+      if (!hasListed.current) setLoading(true);
+      try {
+        const target = minRev ?? currentRevRef.current;
+        const result = await listVersionsSettled(
+          () => apiClient.drafts.listVersions({ sessionId }),
+          async (rows) =>
+            target === undefined ||
+            (rows[0]?.rev ?? -1) >= target ||
+            (minRev === undefined && (await holdsSavedText(rows[0]))),
+          live,
+          (rows) => {
+            hasListed.current = true;
+            setVersions(rows);
+            setLoading(false);
+          }
+        );
+        if (!live()) return;
+        hasListed.current = true;
+        setVersions(result);
+        setError(null);
+      } catch (err) {
+        console.error("Could not load version history:", err);
+        if (live()) setError("Version history could not be loaded.");
+      } finally {
+        if (live()) setLoading(false);
+      }
+    },
+    [apiClient, sessionId, holdsSavedText]
+  );
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      listRequest.current += 1;
+      openRequest.current += 1;
+      hasListed.current = false;
+      return;
+    }
     setSelected(null);
     setScopeSection(null);
     setFocusedIndex(0);
     setNotice("");
+    setError(null);
     loadVersions();
   }, [isOpen, loadVersions]);
+
+  useEffect(
+    () => () => {
+      listRequest.current += 1;
+      openRequest.current += 1;
+    },
+    []
+  );
+
+  // After a write that leaves no row of its own (a step change), the newest row still is the current text.
+  useEffect(() => {
+    let cancelled = false;
+    const newest = versions[0];
+    if (!newest || currentRev === undefined || newest.rev > currentRev) {
+      setCurrentRowRev(undefined);
+    } else if (newest.rev === currentRev) {
+      setCurrentRowRev(newest.rev);
+    } else {
+      setCurrentRowRev(undefined);
+      void holdsSavedText(newest).then((same) => {
+        if (!cancelled && same) setCurrentRowRev(newest.rev);
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [versions, currentRev, savedSections, holdsSavedText]);
+
+  useEffect(() => {
+    if (!selected || detailLoading || !focusDetail.current) return;
+    focusDetail.current = false;
+    detailTitleRef.current?.focus();
+  }, [selected, detailLoading]);
 
   const readVersion = useCallback(
     (detail: DraftVersionDetail | null) =>
@@ -146,17 +252,22 @@ const VersionHistoryPanel: React.FC<VersionHistoryPanelProps> = ({
 
   const openVersion = async (version: DraftVersionMeta) => {
     if (version.oversize) return;
+    const request = ++openRequest.current;
     setDetailLoading(true);
     try {
       const detail = await apiClient.drafts.getVersion({ sessionId, rev: version.rev });
+      if (request !== openRequest.current) return;
       setSelected(detail);
       setScopeSection(defaultScope(detail));
       setLabelDraft(detail.label || "");
+      setError(null);
+      // The detail opens below a long list, so focus goes to it rather than staying on the row.
+      focusDetail.current = true;
     } catch (err) {
       console.error("Could not load that version:", err);
-      setError("That version could not be opened.");
+      if (request === openRequest.current) setError("That version could not be opened.");
     } finally {
-      setDetailLoading(false);
+      if (request === openRequest.current) setDetailLoading(false);
     }
   };
 
@@ -171,21 +282,40 @@ const VersionHistoryPanel: React.FC<VersionHistoryPanelProps> = ({
   };
 
   const handleRestore = async () => {
-    if (!selected || !restoreScope) return;
+    if (!selected || !restoreScope || restoring) return;
+    const scope = restoreScope;
+    const restoredName = scopeName;
     setRestoring(true);
     setNotice("");
+    setError(null);
     try {
-      await apiClient.drafts.restoreVersion({
+      let expectedRev: number | undefined;
+      try {
+        expectedRev = prepareRestore ? await prepareRestore() : currentRev;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Your latest changes could not be saved, so nothing was restored.");
+        return;
+      }
+      const result = await apiClient.drafts.restoreVersion({
         sessionId,
         rev: selected.rev,
-        sectionsOnly: restoreScope === "section" && scopeSection ? [scopeSection] : undefined,
+        sectionsOnly: scope === "section" && scopeSection ? [scopeSection] : undefined,
+        expectedRev,
       });
-      await onRestored();
-      await loadVersions();
+      await onRestored(result.restoredSections);
       setSelected(null);
-      setNotice(restoreScope === "section" ? `Restored "${scopeName}".` : "Application restored.");
+      setNotice(scope === "section" ? `Restored "${restoredName}".` : "Application restored.");
+      // The new row can take a few seconds to be written; the dialog shouldn't wait for it.
+      void loadVersions(result.rev);
     } catch (err) {
       console.error("Restore failed:", err);
+      if (err instanceof DraftConflictError) {
+        await Promise.resolve(onRestored([])).catch((): void => undefined);
+        setSelected(null);
+        setError(CONFLICT_ON_RESTORE);
+        await loadVersions();
+        return;
+      }
       // The server explains refusals precisely (empty version, missing section);
       // a generic message here would hide the reason.
       setError(err instanceof Error ? err.message : "That version could not be restored.");
@@ -198,6 +328,7 @@ const VersionHistoryPanel: React.FC<VersionHistoryPanelProps> = ({
   const handleLabel = async () => {
     if (!selected) return;
     setNotice("");
+    setError(null);
     try {
       await apiClient.drafts.labelVersion({
         sessionId,
@@ -205,8 +336,8 @@ const VersionHistoryPanel: React.FC<VersionHistoryPanelProps> = ({
         label: labelDraft.trim() || undefined,
       });
       setSelected({ ...selected, label: labelDraft.trim() || undefined });
-      await loadVersions();
       setNotice(labelDraft.trim() ? "Label saved." : "Label removed.");
+      await loadVersions();
     } catch (err) {
       console.error("Could not label that version:", err);
       setError("The label could not be saved.");
@@ -227,11 +358,12 @@ const VersionHistoryPanel: React.FC<VersionHistoryPanelProps> = ({
   const canRestoreSection = Boolean(scopeSection && snapshotSections[scopeSection]);
   // Blocked rather than merely warned about: this snapshot predates the draft's text.
   const wouldEraseDraft = draftHasText && !versionHasText;
-  const isCurrent = selected != null && selected.rev === currentRev;
+  const isCurrent = selected != null && selected.rev === currentRowRev;
 
   return (
     <>
-      <div className="vh-scrim" onClick={onClose} aria-hidden="true" />
+      {/* app.scss turns pointer events off for everything aria-hidden. */}
+      <div className="vh-scrim" onClick={onClose} aria-hidden="true" style={{ pointerEvents: "auto" }} />
       <div
         ref={containerRef}
         className="vh-panel"
@@ -256,11 +388,15 @@ const VersionHistoryPanel: React.FC<VersionHistoryPanelProps> = ({
               No earlier versions yet. One is kept automatically whenever your application changes.
             </p>
           ) : (
-            <ul className="vh-list" aria-label={`${versions.length} versions`}>
+            <>
+            <p id="vh-list-help" className="visually-hidden">
+              Use the up and down arrow keys to move between versions, and Enter to view one.
+            </p>
+            <ul className="vh-list" aria-label={`${versions.length} versions`} aria-describedby="vh-list-help">
               {versions.map((version, index) => {
                 const delta = (version.total_word_count ?? 0) - currentTotal;
                 const badgeLabel =
-                  version.rev === currentRev
+                  version.rev === currentRowRev
                     ? "Current version"
                     : SOURCE_LABELS[version.source || ""] || "Earlier version";
                 return (
@@ -309,13 +445,14 @@ const VersionHistoryPanel: React.FC<VersionHistoryPanelProps> = ({
                 );
               })}
             </ul>
+            </>
           )}
 
           <LiveStatus>{detailLoading && <p className="vh-status">Loading that version...</p>}</LiveStatus>
 
           {selected && !detailLoading && (
             <div className="vh-detail">
-              <h3 className="vh-detail-title">
+              <h3 className="vh-detail-title" ref={detailTitleRef} tabIndex={-1}>
                 {DateTime.fromISO(selected.created_at).toLocaleString(DateTime.DATETIME_MED)}
               </h3>
 
@@ -348,6 +485,11 @@ const VersionHistoryPanel: React.FC<VersionHistoryPanelProps> = ({
                   maxLength={120}
                   value={labelDraft}
                   onChange={(e) => setLabelDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+                    e.preventDefault();
+                    void handleLabel();
+                  }}
                   placeholder="e.g. Before budget rewrite"
                 />
                 <button type="button" className="gw-btn gw-btn--secondary vh-btn" onClick={handleLabel}>Save label</button>

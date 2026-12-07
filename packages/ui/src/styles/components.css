@@ -657,10 +657,11 @@ a.gw-tab { text-decoration: none; }
 /* Joined outlined buttons for one choice among a few; the chosen one is filled. Works for aria-pressed
    button groups and role="radio" groups alike. Sized like .gw-btn. */
 .gw-toggle { display: inline-flex; flex-wrap: nowrap; max-width: 100%; }
-/* On a phone labels wrap inside their options, and options wrap onto a second row, so the group fits. */
+/* On a phone the options share the row in equal columns and their labels (and counts) wrap inside them, so
+   the group fits without a ragged second row. */
 @media (max-width: 480px) {
-  .gw-toggle.gw-toggle { flex-wrap: wrap; }
-  .gw-toggle__option.gw-toggle__option { white-space: normal; margin-top: -1px; }
+  .gw-toggle.gw-toggle { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; }
+  .gw-toggle__option.gw-toggle__option { flex-wrap: wrap; padding-inline: var(--gw-spacing-sm); white-space: normal; }
 }
 .gw-toggle__option {
   position: relative;

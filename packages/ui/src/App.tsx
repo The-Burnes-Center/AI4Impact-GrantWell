@@ -10,7 +10,7 @@ import { NotificationProvider } from "./components/notifications/NotificationMan
 import NotificationBar from "./components/notifications/NotificationBar";
 import { AccessDeniedProvider } from "./components/access-denied/AccessDeniedManager";
 import { useBranding } from "./common/branding";
-import { PageTitleProvider, usePageTitleOverride } from "./common/page-title";
+import { PageTitleProvider, usePageTitleDetail, usePageTitleOverride } from "./common/page-title";
 import { IS_PROD } from "./common/instance";
 import { EDITOR_STEPS } from "./common/helpers/document-editor-utils";
 import NotFoundPage from "./pages/not-found/NotFoundPage";
@@ -36,6 +36,7 @@ function ScrollToTop(): null {
   const prevPathRef = useRef<string>("");
   const { appName, analyticsId } = useBranding();
   const titleOverride = usePageTitleOverride();
+  const titleDetail = usePageTitleDetail();
 
   useEffect(() => {
     const fullPath = pathname + search;
@@ -88,13 +89,14 @@ function ScrollToTop(): null {
       !titleOverride &&
       label === "Write application" &&
       EDITOR_STEPS.find((s) => s.id === new URLSearchParams(search).get("step"));
+    const detail = !titleOverride && titleDetail ? `${titleDetail} – ` : "";
     const baseTitle = !label
       ? appName
       : home
       ? `${label} – ${appName}`
       : step
-      ? `${step.label} – ${label} – ${appName}`
-      : `${label} – ${appName}`;
+      ? `${step.label} – ${detail}${label} – ${appName}`
+      : `${detail}${label} – ${appName}`;
     document.title = baseTitle;
 
     const fullUrl = window.location.origin + fullPath;
@@ -110,7 +112,7 @@ function ScrollToTop(): null {
         });
       }
     }
-  }, [pathname, search, hash, appName, analyticsId, titleOverride]);
+  }, [pathname, search, hash, appName, analyticsId, titleOverride, titleDetail]);
 
   return null;
 }

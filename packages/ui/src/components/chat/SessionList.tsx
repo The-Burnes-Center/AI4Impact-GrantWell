@@ -9,7 +9,7 @@ import React, {
 import { getCurrentUser } from "aws-amplify/auth";
 import { ApiClient } from "../../common/api-client/api-client";
 import { AppContext } from "../../common/app-context";
-import { DateTime } from "luxon";
+import { Utils } from "../../common/utils";
 import { Link, useNavigate } from "react-router";
 import { LuPlus, LuTrash, LuRefreshCw, LuCalendar } from "react-icons/lu";
 import { DeleteConfirmationModal } from "../common/DeleteConfirmationModal";
@@ -183,11 +183,7 @@ export default function Sessions(props: SessionsProps) {
   const sortDirectionFor = (field: "title" | "time_stamp") =>
     sortField !== field ? null : sortDirection === "asc" ? "ascending" : "descending";
 
-  const formatSessionTime = (timestamp: string) => {
-    return DateTime.fromISO(new Date(timestamp).toISOString()).toLocaleString(
-      DateTime.DATETIME_SHORT
-    );
-  };
+  const formatSessionTime = (timestamp: string) => Utils.formatTimestamp(timestamp);
 
   const startChat = (documentIdentifier: string) => {
     navigate(`/chat/${uuidv4()}?grant=${encodeURIComponent(documentIdentifier)}`);

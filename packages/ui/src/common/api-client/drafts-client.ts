@@ -104,6 +104,21 @@ export interface DocumentDraft {
   sectionsSkipped?: Record<string, string>;
   /** Sections the AI shortened to fit the grant's stated limit, keyed by id. */
   sectionsTrimmed?: Record<string, SectionTrim>;
+  /** Sections the AI rewrote whose other text is kept for a one-step swap, and which text shows now. */
+  aiSwap?: AiSwap;
+}
+
+export type AiSwap = Record<string, 'ai' | 'before'>;
+
+const asAiSwap = (value: unknown): AiSwap | undefined =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as AiSwap) : undefined;
+
+/** Thrown by swapAiText when the section no longer holds the text the swap was kept for. */
+export class AiTextChangedError extends Error {
+  constructor() {
+    super('The section changed since the AI wrote it');
+    this.name = 'AiTextChangedError';
+  }
 }
 
 /** Thrown by updateDraft when the row moved on; `remote` is the server state. */
@@ -132,6 +147,11 @@ export interface DraftVersionMeta {
   total_word_count?: number;
   oversize?: boolean;
 }
+
+export type ExitSaveOutcome =
+  | { outcome: 'saved'; rev?: number }
+  | { outcome: 'conflict' }
+  | { outcome: 'failed' };
 
 export interface DraftVersionDetail extends DraftVersionMeta {
   content: {
@@ -224,6 +244,7 @@ export class DraftsClient {
       lastWriteSource: row.last_write_source as DraftWriteSource | undefined,
       sectionsSkipped: (row.sections_skipped as Record<string, string>) || {},
       sectionsTrimmed: (row.sections_trimmed as Record<string, SectionTrim>) || {},
+      aiSwap: asAiSwap(row.aiSwap ?? row.ai_swap),
     };
   }
 
@@ -393,31 +414,40 @@ export class DraftsClient {
       rev: typeof data.rev === 'number' ? data.rev : draft.rev,
       itemBytes: typeof data.itemBytes === 'number' ? data.itemBytes : undefined,
       itemLimitBytes: typeof data.itemLimitBytes === 'number' ? data.itemLimitBytes : undefined,
+      aiSwap: asAiSwap(data.aiSwap ?? data.ai_swap),
     };
   }
 
   /**
-   * Fire-and-forget save for page-exit paths. The caller supplies a token
-   * because `beforeunload` cannot await one, and this uses keepalive rather
-   * than sendBeacon because sendBeacon cannot set an Authorization header.
+   * Save for page-exit paths; the outcome only matters if the page lives on
+   * (a hidden tab). The caller supplies a token because `beforeunload` cannot
+   * await one, and this uses keepalive rather than sendBeacon because
+   * sendBeacon cannot set an Authorization header.
    */
   saveDraftOnExit(
     draft: DocumentDraft & { expectedRev?: number; writeSource?: DraftWriteSource },
     authToken: string
-  ): void {
-    try {
-      void apiFetch(this.API + '/user-draft', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer ' + authToken,
-        },
-        body: JSON.stringify(this.buildUpdatePayload(draft)),
-        keepalive: true,
-      });
-    } catch (error) {
-      console.warn('Exit-path draft save failed:', error);
-    }
+  ): Promise<ExitSaveOutcome> {
+    return apiFetch(this.API + '/user-draft', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + authToken,
+      },
+      body: JSON.stringify(this.buildUpdatePayload(draft)),
+      keepalive: true,
+    }).then(
+      async (response): Promise<ExitSaveOutcome> => {
+        if (response.status === 409) return { outcome: 'conflict' };
+        if (response.status !== 200) return { outcome: 'failed' };
+        const data = await response.json().catch((): null => null);
+        return { outcome: 'saved', rev: typeof data?.rev === 'number' ? data.rev : undefined };
+      },
+      (error): ExitSaveOutcome => {
+        console.warn('Exit-path draft save failed:', error);
+        return { outcome: 'failed' };
+      }
+    );
   }
 
   private async draftOperation<T>(body: Record<string, unknown>, what: string): Promise<T> {
@@ -432,6 +462,12 @@ export class DraftsClient {
     });
 
     const data = await response.json().catch((): null => null);
+    if (response.status === 409 && data?.error === 'ai_text_changed') throw new AiTextChangedError();
+    if (response.status === 409 && data?.error === 'conflict') {
+      throw new DraftConflictError(
+        data.current ? this.mapDraft(String(body.session_id ?? ''), '', data.current) : null
+      );
+    }
     if (response.status !== 200) {
       throw new Error(data?.message || data?.error || `Failed to ${what}: HTTP ${response.status}`);
     }
@@ -457,16 +493,40 @@ export class DraftsClient {
     sessionId: string;
     rev: number;
     sectionsOnly?: string[];
-  }): Promise<{ restoredFrom: number; restoredSections: string[] }> {
+    /** Makes the restore conditional; a stale one throws DraftConflictError. */
+    expectedRev?: number;
+  }): Promise<{ restoredFrom: number; restoredSections: string[]; rev?: number }> {
     return this.draftOperation(
       {
         operation: 'restore_draft_version',
         session_id: params.sessionId,
         rev: params.rev,
         sections_only: params.sectionsOnly,
+        expected_rev: params.expectedRev,
       },
       'restore version'
     );
+  }
+
+  /** Swaps a section the AI rewrote between the AI's text and the text it replaced. */
+  async swapAiText(params: { sessionId: string; sectionId: string; expectedRev?: number }): Promise<{
+    draft: DocumentDraft;
+    rev?: number;
+    aiSwap: AiSwap;
+  }> {
+    const data = await this.draftOperation<{ draft?: Record<string, unknown>; rev?: number; aiSwap?: unknown }>(
+      {
+        operation: 'swap_ai_text',
+        session_id: params.sessionId,
+        section_id: params.sectionId,
+        expected_rev: params.expectedRev,
+      },
+      'switch the text'
+    );
+    const aiSwap = asAiSwap(data?.aiSwap) ?? asAiSwap(data?.draft?.aiSwap ?? data?.draft?.ai_swap) ?? {};
+    const draft = this.mapDraft(params.sessionId, '', data?.draft ?? {});
+    const rev = typeof data?.rev === 'number' ? data.rev : draft.rev;
+    return { draft: { ...draft, rev, aiSwap }, rev, aiSwap };
   }
 
   async labelVersion(params: { sessionId: string; rev: number; label?: string }) {

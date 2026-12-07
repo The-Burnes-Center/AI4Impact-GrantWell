@@ -1,25 +1,24 @@
 #!/usr/bin/env node
 /**
- * Moves every grant's raw-text.txt, summary.json and questions.json out of the grant bucket, which the
- * Knowledge Base indexes, into the artifacts bucket, then starts a KB sync so their passages are dropped.
+ * Moves every grant's raw-text.txt, summary.json and questions.json out of the grant bucket into the
+ * artifacts bucket.
  * Run once per deployment after the release that adds the artifacts bucket. A file already in the
  * artifacts bucket was written by the new code and is newer, so only the old copy is deleted. The grant
  * bucket is versioned, so a deleted copy stays recoverable as a noncurrent version.
  *
- * Bucket names and the KB data source ("<kb id>|<data source id>") come from the app stack:
+ * Bucket names come from the app stack:
  *   aws cloudformation list-stack-resources --stack-name <stack> --query "StackResourceSummaries[?
- *     starts_with(LogicalResourceId,'ChatbotAPIffioNofosDownloadBucket') || starts_with(LogicalResourceId,
- *     'ChatbotAPIGrantArtifactsBucket') || starts_with(LogicalResourceId,'ChatbotAPIS3DataSource')]"
+ *     starts_with(LogicalResourceId,'ChatbotAPIffioNofosDownloadBucket') ||
+ *     starts_with(LogicalResourceId,'ChatbotAPIGrantArtifactsBucket')]"
  *
  * Dry run (default):
  *   node scripts/move-grant-artifacts.mjs --grant-bucket <name> --artifacts-bucket <name>
  * Apply:
- *   node scripts/move-grant-artifacts.mjs --grant-bucket <name> --artifacts-bucket <name> --data-source "<kb>|<ds>" --apply
+ *   node scripts/move-grant-artifacts.mjs --grant-bucket <name> --artifacts-bucket <name> --apply
  */
 
 import { fileURLToPath } from "node:url";
 import { S3Client, ListObjectsV2Command, CopyObjectCommand, DeleteObjectsCommand } from "@aws-sdk/client-s3";
-import { BedrockAgentClient, StartIngestionJobCommand } from "@aws-sdk/client-bedrock-agent";
 import { copySource } from "../lib/chatbot-api/functions/layers/js-shared-layer/nodejs/node_modules/grantwell-shared/artifacts.mjs";
 
 export const DERIVED_KEY = /^[^/]+\/(raw-text\.txt|summary\.json|questions\.json)$/;
@@ -41,7 +40,6 @@ function parseArgs(argv) {
     if (arg === "--apply") args.apply = true;
     else if (arg === "--grant-bucket") args.grantBucket = argv[++i];
     else if (arg === "--artifacts-bucket") args.artifactsBucket = argv[++i];
-    else if (arg === "--data-source") args.dataSource = argv[++i];
     else if (arg === "--region") args.region = argv[++i];
     else {
       console.error(`Unknown argument: ${arg}`);
@@ -50,10 +48,6 @@ function parseArgs(argv) {
   }
   if (!args.grantBucket || !args.artifactsBucket) {
     console.error("--grant-bucket and --artifacts-bucket are required");
-    process.exit(1);
-  }
-  if (args.apply && !/^[A-Z0-9]+\|[A-Z0-9]+$/.test(args.dataSource || "")) {
-    console.error('--apply needs --data-source "<knowledge base id>|<data source id>" to start the sync');
     process.exit(1);
   }
   return args;
@@ -125,16 +119,6 @@ async function main() {
     `\nMoved ${moved.length - deleteFailed.length} of ${plan.copy.length + plan.keep.length};` +
       ` ${copyFailed.length} copies and ${deleteFailed.length} deletes failed (re-run to retry them).`
   );
-
-  const [knowledgeBaseId, dataSourceId] = args.dataSource.split("|");
-  try {
-    const { ingestionJob } = await new BedrockAgentClient({ region: args.region }).send(
-      new StartIngestionJobCommand({ knowledgeBaseId, dataSourceId })
-    );
-    console.log(`Started KB sync ${ingestionJob?.ingestionJobId}; the old passages go when it completes.`);
-  } catch (error) {
-    console.error(`Could not start the KB sync (${error?.name}: ${error?.message}). Start it once the running sync finishes.`);
-  }
   if (copyFailed.length || deleteFailed.length) process.exit(1);
 }
 

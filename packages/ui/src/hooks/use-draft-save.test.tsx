@@ -54,6 +54,35 @@ describe("useDraftSave exit save", () => {
     expect(net.last("POST /user-draft").headers.get("Authorization")).toBe(`Bearer ${token}`);
   });
 
+  it("makes the exit save conditional on the last known revision", async () => {
+    withToken(jwt(600));
+    const net = stubFetch({ "POST /user-draft": json({ rev: 8 }) });
+    render();
+    await waitFor(() => expect(auth.fetchAuthSession).toHaveBeenCalled());
+
+    act(() => hook!.setBaseline({ sessionId: "s1", userId: "u", title: "T", documentIdentifier: "Grant A/", sections: { a: "kept" }, rev: 7 }));
+    act(() => {
+      void hook!.saveFields({ sections: { a: "kept", b: "typed" } }, { changedSections: ["b"] });
+    });
+    act(() => leaveTab());
+
+    expect(net.last("POST /user-draft").body).toMatchObject({ expected_rev: 7, sections: { a: "kept", b: "typed" } });
+  });
+
+  it("writes only the sections this tab changed over the server's copy", async () => {
+    withToken(jwt(600));
+    const net = stubFetch({ "POST /user-draft": json({ rev: 8 }) });
+    render();
+    await waitFor(() => expect(auth.fetchAuthSession).toHaveBeenCalled());
+
+    act(() =>
+      hook!.setBaseline({ sessionId: "s1", userId: "u", title: "T", documentIdentifier: "Grant A/", sections: { a: "server a", b: "server b" }, rev: 7 })
+    );
+    await act(() => hook!.saveFields({ sections: { a: "stale a", b: "mine" } }, { changedSections: ["b"], immediate: true }));
+
+    expect(net.last("POST /user-draft").body).toMatchObject({ expected_rev: 7, sections: { a: "server a", b: "mine" } });
+  });
+
   it("skips the network rather than send a token that has run out, so the session isn't ended", async () => {
     withToken(jwt(-5));
     const net = stubFetch({ "POST /user-draft": json({}) });

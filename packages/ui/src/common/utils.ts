@@ -152,7 +152,10 @@ export class Utils {
    * @returns Formatted date string
    */
   static formatTimestamp(timestamp: string): string {
-    return DateTime.fromISO(timestamp).setZone("America/New_York").toLocaleString(DateTime.DATETIME_SHORT);
+    // Chat headers store Python's str(datetime.now()) on Lambda: UTC with a space and no offset.
+    return DateTime.fromISO(timestamp.replace(" ", "T"), { zone: "utc" })
+      .setZone("America/New_York")
+      .toLocaleString(DateTime.DATETIME_SHORT);
   }
 
   /**

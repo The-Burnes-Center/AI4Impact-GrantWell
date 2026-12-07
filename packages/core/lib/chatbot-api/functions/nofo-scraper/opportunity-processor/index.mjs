@@ -249,8 +249,16 @@ async function fetchOpportunityDetails(opportunityId) {
   };
 }
 
+const DOCX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+// Zip entry names are stored uncompressed, so a Word file's main part shows up as plain bytes.
+function isDocx(buffer) {
+  return buffer.length >= 4 && buffer.readUInt32LE(0) === 0x04034b50 && buffer.includes('word/document.xml');
+}
+
 function sniffKind(buffer, contentType) {
   if (buffer.length >= 4 && buffer.slice(0, 4).toString('ascii') === '%PDF') return 'pdf';
+  if (isDocx(buffer)) return 'docx';
   const ct = (contentType || '').toLowerCase();
   if (ct.includes('pdf')) return 'pdf';
   const head = buffer.slice(0, 512).toString('utf8').trimStart().toLowerCase();
@@ -387,6 +395,7 @@ function findPdfCandidates(html, baseUrl) {
 }
 
 const FULL_PAGE_NOFO_MIN_CHARS = 20000;
+const STANDALONE_DOCUMENT_KINDS = ['pdf', 'docx'];
 
 async function resolveNofoDocument(url, opportunityTitle, followDepth = 1) {
   const downloaded = await downloadFile(url);
@@ -394,7 +403,7 @@ async function resolveNofoDocument(url, opportunityTitle, followDepth = 1) {
   const { buffer, contentType, finalUrl } = downloaded;
   const kind = sniffKind(buffer, contentType);
 
-  if (kind === 'pdf') return { kind: 'pdf', buffer, url: finalUrl };
+  if (kind === 'pdf' || kind === 'docx') return { kind, buffer, url: finalUrl };
   if (kind !== 'html') return { kind: 'other', buffer, url: finalUrl };
 
   const htmlStr = buffer.toString('utf8');
@@ -468,7 +477,7 @@ async function resolveFirstUsable(details) {
       console.log(`Unsupported content type at ${resolved.url}`);
       continue;
     }
-    if (details.is_additional_info_url && resolved.kind !== 'pdf' && !resolved.pageIsNofo) {
+    if (details.is_additional_info_url && !STANDALONE_DOCUMENT_KINDS.includes(resolved.kind) && !resolved.pageIsNofo) {
       console.log(`${path} did not resolve to a NOFO (got ${resolved.kind})`);
       continue;
     }
@@ -632,11 +641,16 @@ export const handler = async (event) => {
       } else if (resolved.kind === 'html_text') {
         s3Key = `${folder}/NOFO-File-TXT`;
         contentType = 'text/plain; charset=utf-8';
+      } else if (resolved.kind === 'docx') {
+        // docx-to-text-converter replaces it with NOFO-File-TXT, which starts the pipeline.
+        s3Key = `${folder}/NOFO-File-DOCX`;
+        contentType = DOCX_CONTENT_TYPE;
       } else {
         s3Key = `pending-conversion/${folder}/NOFO-File-HTML.html`;
         contentType = 'text/html';
       }
-      const bucket = staged && (resolved.kind === 'pdf' || resolved.kind === 'html_text') ? ARTIFACTS_BUCKET : S3_BUCKET;
+      const goesToNofoFolder = ['pdf', 'html_text', 'docx'].includes(resolved.kind);
+      const bucket = staged && goesToNofoFolder ? ARTIFACTS_BUCKET : S3_BUCKET;
 
       // The upload starts the pipeline, which reads this row, so the row goes first.
       await writeMetadata(folderName, details, isUpdate, contentChanged ? null : newHash);
@@ -645,8 +659,8 @@ export const handler = async (event) => {
         await uploadToS3(bucket, s3Key, resolved.buffer, contentType);
         // pending-conversion HTML is under a different prefix; sidecar lands on conversion.
         // Publish writes a staged version's sidecar.
-        if (!staged && (resolved.kind === "pdf" || resolved.kind === "html_text")) {
-          await writeFederalScopeSidecar(s3Key);
+        if (!staged && goesToNofoFolder) {
+          await writeFederalScopeSidecar(s3Key.replace(/NOFO-File-DOCX$/, 'NOFO-File-TXT'));
         }
         await recordLandedContent(folderName, details, newHash);
         const followNote = resolved.followedFrom ? ` (followed from ${resolved.followedFrom})` : '';

@@ -9,7 +9,7 @@ const GOOGLE_FORM_FIELD_COMMENT = "entry.1810624973";
 
 const looksLikeContactInfo = (text: string): boolean => {
   if (/[^\s@]+@[^\s@]+\.[a-z]{2,}/i.test(text)) return true;
-  return (text.match(/\+?\d[\d ().-]{7,}\d/g) ?? []).some((run) => {
+  return (text.match(/\+?\d[\d ().-]{7,}\d/g) ?? []).some((run: string) => {
     const digits = run.replace(/\D/g, "").length;
     return digits >= 10 && digits <= 15;
   });
@@ -23,10 +23,8 @@ const FeedbackForm = React.memo(function FeedbackForm() {
   const [feedbackSubmitted, setFeedbackSubmitted] = useState(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [showInfoTooltip, setShowInfoTooltip] = useState(false);
   const [showContactWarning, setShowContactWarning] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const infoButtonRef = useRef<HTMLButtonElement>(null);
   const successRef = useRef<HTMLDivElement>(null);
   // The form, with its focused Send button, is replaced by the thanks: focus it so it is read out.
   useEffect(() => {
@@ -34,6 +32,7 @@ const FeedbackForm = React.memo(function FeedbackForm() {
   }, [feedbackSubmitted]);
   const errorId = useId();
   const warningId = useId();
+  const hintId = useId();
   const errorTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(errorTimer.current), []);
 
@@ -108,6 +107,7 @@ const FeedbackForm = React.memo(function FeedbackForm() {
 
   const charsRemaining = MAX_CHARS - feedbackText.length;
   const textareaDescribedBy = [
+    hintId,
     feedbackError ? errorId : null,
     showContactWarning ? warningId : null,
     "feedback-char-count",
@@ -191,52 +191,9 @@ const FeedbackForm = React.memo(function FeedbackForm() {
                 </label>
               )}
 
-              <p className="feedback-notice">
-                Please do not include personal or contact information.
+              <p id={hintId} className="feedback-hint">
+                Do not include personal or contact information.
               </p>
-
-              <div className="feedback-no-response">
-                <span className="feedback-no-response__text">
-                  You will not get a response
-                </span>
-                <span className="feedback-info-wrapper">
-                  <button
-                    ref={infoButtonRef}
-                    type="button"
-                    className="gw-btn gw-btn--icon gw-btn--slim feedback-info-button"
-                    aria-expanded={showInfoTooltip}
-                    aria-controls="feedback-info-tooltip"
-                    onClick={() => setShowInfoTooltip((prev) => !prev)}
-                  >
-                    <span aria-hidden="true">&#9432;</span>
-                    <span className="visually-hidden">
-                      More information about responses
-                    </span>
-                  </button>
-                  {showInfoTooltip && (
-                    <div
-                      id="feedback-info-tooltip"
-                      className="feedback-info-tooltip"
-                      role="status"
-                    >
-                      <p className="feedback-info-tooltip__text">
-                        The feedback will only be used for improving the website.
-                      </p>
-                      <button
-                        type="button"
-                        className="feedback-info-tooltip__close"
-                        aria-label="Close info"
-                        onClick={() => {
-                          setShowInfoTooltip(false);
-                          infoButtonRef.current?.focus();
-                        }}
-                      >
-                        &times;
-                      </button>
-                    </div>
-                  )}
-                </span>
-              </div>
 
               <div className="feedback-textarea-wrapper">
                 <textarea

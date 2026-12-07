@@ -115,8 +115,9 @@ interface InstanceConfigBase {
     /** Prefix of the SES configuration sets; also baked into the UI build. */
     environment: string;
     cognitoDomainPrefix: string;
-    knowledgeBaseIndexName: string;
-    /** The vector collection's tags can't change after creation; set this to what a deployed one carries. Defaults to coreTags. */
+    /** @deprecated Ignored since the vector collection and knowledge base were removed. */
+    knowledgeBaseIndexName?: string;
+    /** @deprecated Ignored since the vector collection and knowledge base were removed. */
     collectionTags?: Record<string, string>;
   };
   /** Public site URL, no trailing slash. */
@@ -164,7 +165,7 @@ interface InstanceConfigBase {
   limits?: Partial<Limits>;
   /** Dev only. These accounts may sign in past Turnstile with the token in SSM at `e2eBypassParameter(config)`. */
   e2e?: { testEmails: string[] };
-  /** Extra tags for every resource except the vector collection. Project, Instance and Stage come from core. */
+  /** Extra tags for every resource. Project, Instance and Stage come from core. */
   tags: Record<string, string>;
   branding: Branding;
 }
@@ -459,7 +460,7 @@ export function processingQueueEmailEnabled(config: InstanceConfig): boolean {
   return config.notifications?.processingQueueEmail === true && sesEmail(config) !== undefined;
 }
 
-/** Tags core puts on every stack and resource. None of them may change for a deployed stack; see collectionTags. */
+/** Tags core puts on every stack and resource. */
 export function coreTags(config: InstanceConfig): Record<string, string> {
   return { Project: "GrantWell", Instance: config.instance, Stage: config.stage };
 }

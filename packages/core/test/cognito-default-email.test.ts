@@ -2,7 +2,6 @@ import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { ENVS, appDir, outDir } from "../scripts/synth-ci.mjs";
 import { validateInstanceConfig, type InstanceConfig } from "../lib/config/instance-config";
-import { ossPolicyNamesFor } from "../lib/chatbot-api/opensearch/opensearch";
 import { resourcesIn, stagedInstance, synthVariant, type Resource } from "./variant-synth";
 
 // Generic dev, switched to Cognito's sender: the only difference from the dev synth the other tests use.
@@ -65,23 +64,5 @@ describe("email.cognitoDefault", () => {
 
   it("tells the UI to hide digest settings", () => {
     expect(stagedInstance(variantOut).emailDigest).toBe(false);
-  });
-});
-
-describe("live OpenSearch policy names", () => {
-  it("keeps MA staging's", () => {
-    expect(ossPolicyNamesFor("gw-eoanf-staging")).toEqual({
-      enc: "gw-eoanf-s-oss-enc-policy",
-      network: "gw-eoanf-s-oss-network-policy",
-      access: "gw-eoanf-s-oss-access-policy",
-    });
-  });
-
-  it("keeps MA prod's", () => {
-    expect(ossPolicyNamesFor("gw-stack-prod")).toEqual({
-      enc: "gw-stack-p-oss-enc-policy",
-      network: "gw-stack-p-oss-network-policy",
-      access: "gw-stack-p-oss-access-policy",
-    });
   });
 });

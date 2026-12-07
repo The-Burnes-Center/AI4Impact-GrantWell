@@ -1,8 +1,8 @@
 """
 Deletes a document and its metadata from S3, then its type and relevance rows (keyed as in
-document-relevance.mjs), then triggers KB sync.
+document-relevance.mjs).
 
-Env: USER_DOCUMENTS_BUCKET, SYNC_KB_FUNCTION_NAME, USER_DOCUMENT_TABLE_NAME
+Env: USER_DOCUMENTS_BUCKET, USER_DOCUMENT_TABLE_NAME
 """
 
 import hashlib
@@ -12,11 +12,9 @@ import os
 from boto3.dynamodb.conditions import Key
 
 s3 = boto3.resource('s3')
-lambda_client = boto3.client('lambda')
 dynamodb = boto3.resource('dynamodb')
 
 BUCKET = os.environ.get('USER_DOCUMENTS_BUCKET')
-SYNC_FUNCTION = os.environ.get('SYNC_KB_FUNCTION_NAME')
 DOCUMENT_TABLE = os.environ.get('USER_DOCUMENT_TABLE_NAME')
 
 
@@ -76,17 +74,6 @@ def lambda_handler(event, context):
                 delete_document_rows(user_id, key)
             except Exception as rows_err:
                 print(f"Could not delete the document's type and relevance rows: {type(rows_err).__name__}")
-
-        if SYNC_FUNCTION:
-            try:
-                lambda_client.invoke(
-                    FunctionName=SYNC_FUNCTION,
-                    InvocationType='Event',
-                    Payload=json.dumps({'syncSource': 'user-documents'})
-                )
-                print("Triggered KB sync")
-            except Exception as sync_err:
-                print(f"KB sync trigger failed (non-critical): {sync_err}")
 
         return _response(200, {'message': 'Document deleted successfully'})
     except Exception as e:

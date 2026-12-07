@@ -327,8 +327,6 @@ const STATEFUL: Record<string, string[]> = {
   "AWS::DynamoDB::Table": ["TableName", "KeySchema", "LocalSecondaryIndexes"],
   "AWS::DynamoDB::GlobalTable": ["TableName", "KeySchema", "LocalSecondaryIndexes"],
   "AWS::S3::Bucket": ["BucketName"],
-  "AWS::OpenSearchServerless::Collection": ["Name", "Type", "StandbyReplicas", "Tags"],
-  "AWS::Bedrock::KnowledgeBase": ["KnowledgeBaseConfiguration", "StorageConfiguration"],
 };
 
 function canonical(value: unknown): string {
