@@ -35,7 +35,7 @@ const INDEX_NOT_READY_MESSAGE =
 const GRANT_CATEGORIES = [
   'Recovery Act', 'Agriculture', 'Arts', 'Business and Commerce',
   'Community Development', 'Consumer Protection', 'Disaster Prevention and Relief',
-  'Education', 'Employment, Labor, and Training', 'Energy',
+  'Economic Development', 'Education', 'Employment, Labor, and Training', 'Energy',
   'Energy Infrastructure and Critical Mineral and Materials (EICMM)',
   'Environment', 'Food and Nutrition', 'Health', 'Housing', 'Humanities',
   'Information and Statistics', 'Infrastructure Investment and Jobs Act',
