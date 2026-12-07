@@ -1,6 +1,6 @@
 # GrantWell v3.3.9
 
-**Last Updated:** November 23, 2026
+**Last Updated:** December 7, 2026
 
 GrantWell now makes it easier to understand a grant and write a stronger application. Chat and the AI writer now read the whole grant, show the passage behind each point, and use the supporting documents you choose. Your applications keep earlier versions you can restore, and your account can use two-step verification.
 
@@ -23,6 +23,8 @@ GrantWell now makes it easier to understand a grant and write a stronger applica
 - A panel beside the chat has three tabs: **Facts** (the grant's key facts), **Sources** (the passages behind each answer) and **Documents** (choose which supporting documents the AI uses)
 - A numbered marker in an answer opens the passage it came from, with the page and a link that opens the grant at that page
 - Deadline answers list every date for applying, including pre-applications and letters of intent, and mark the ones that have passed
+- Ask what the grant emphasizes or how it is scored, and chat explains how an application could line up with it, each point linked to the grant
+- Ask for the whole grant and chat links to its original document
 - **Ask next** suggests follow-up questions, and the copy button copies an answer
 
 ### Requirements Checked Against the Grant
@@ -43,6 +45,7 @@ GrantWell now makes it easier to understand a grant and write a stronger applica
 - Summary sections such as an abstract are written last, from the sections the AI wrote
 - A new **Review** step lists every section with what to check, previews each one with placeholders highlighted, and offers **Download Word** and **Download PDF**
 - Word and PDF exports keep your headings, lists, bold and italic text, and tables
+- Starting an application for a grant you already have one for asks whether to open that application or start a new one
 
 ### Version History
 
@@ -56,6 +59,7 @@ GrantWell now makes it easier to understand a grant and write a stronger applica
 
 - Describe what you need in plain words, for example "an electric bus for our rural transit district", and AI search finds grants that fit
 - Grants in your state come first, and expired grants appear only if you ask for them
+- When closed grants also match your search, a note says how many, and **Show closed grants** adds them to the list
 
 ### Application Outcomes
 
