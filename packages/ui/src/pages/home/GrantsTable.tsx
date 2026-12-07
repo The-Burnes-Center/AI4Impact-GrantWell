@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { LuFileX, LuX, LuArrowUp, LuArrowDown, LuArrowUpDown, LuPin } from "react-icons/lu";
 import type { NOFO, GrantTypeId } from "../../common/types/nofo";
 import { GRANT_TYPES, grantTypeTint, nofoDisplayName } from "../../common/types/nofo";
@@ -63,6 +63,7 @@ export const GrantsTable: React.FC<GrantsTableProps> = ({
   const [sortColumn, setSortColumn] = useState<SortColumn | null>(null);
   const [sortDirection, setSortDirection] = useState<SortDirection>("asc");
   const [resultsAnnouncement, setResultsAnnouncement] = useState("");
+  const resultsSummaryRef = useRef<HTMLSpanElement>(null);
   const itemsPerPage = 10;
   const AI_INITIAL_LIMIT = 10;
 
@@ -237,6 +238,24 @@ export const GrantsTable: React.FC<GrantsTableProps> = ({
 
   const hasRankedResults = scoreMap !== null && scoreMap.size > 0;
 
+  const closedMatchCount =
+    hasRankedResults && statusFilter === "active"
+      ? nofos.filter(
+          (nofo) =>
+            nofo.status === "archived" &&
+            scoreMap.has(nofo.name.toLowerCase().replace(/\/$/, "")) &&
+            (categoryFilter === "all" || nofo.category === categoryFilter) &&
+            (grantTypeFilter === "all" || nofo.grantType === grantTypeFilter)
+        ).length
+      : 0;
+  const closedMatchText =
+    closedMatchCount === 1 ? "1 closed grant also matches." : `${closedMatchCount} closed grants also match.`;
+
+  const showClosedGrants = () => {
+    setStatusFilter("all");
+    resultsSummaryRef.current?.focus();
+  };
+
   const totalPages = Math.ceil(filteredNofos.length / itemsPerPage);
   const startIndex = (currentPage - 1) * itemsPerPage;
   const endIndex = startIndex + itemsPerPage;
@@ -268,21 +287,24 @@ export const GrantsTable: React.FC<GrantsTableProps> = ({
       setResultsAnnouncement("");
       return;
     }
+    const closedNote = closedMatchCount > 0 ? ` ${closedMatchText}` : "";
     if (filteredNofos.length === 0) {
       setResultsAnnouncement(
-        searchTerm
+        (searchTerm
           ? `No grants found matching "${searchTerm}"`
-          : "No grants found matching your filters"
+          : "No grants found matching your filters") + (closedNote ? `.${closedNote}` : "")
       );
       return;
     }
     const total = `${filteredNofos.length} grant${filteredNofos.length !== 1 ? "s" : ""}`;
     setResultsAnnouncement(
-      totalPages > 1 && !hasRankedResults
+      (totalPages > 1 && !hasRankedResults
         ? `Showing ${visibleNofos.length} of ${total}, page ${currentPage} of ${totalPages}`
-        : `Showing ${visibleNofos.length} of ${total}`
+        : `Showing ${visibleNofos.length} of ${total}`) + (closedNote ? `.${closedNote}` : "")
     );
   }, [
+    closedMatchCount,
+    closedMatchText,
     awaitingAIResults,
     filteredNofos.length,
     visibleNofos.length,
@@ -405,7 +427,7 @@ export const GrantsTable: React.FC<GrantsTableProps> = ({
           banner is built at the same moment as its text and contains a button. */}
       {searchResults && !isSearching && !searchError && (
         <div className="gw-alert gw-alert--brand search-status-banner">
-          <span>
+          <span ref={resultsSummaryRef} tabIndex={-1}>
             Found <strong>{filteredNofos.length}</strong> grant{filteredNofos.length !== 1 ? "s" : ""} matching
             your search{!showAllAIResults && filteredNofos.length > AI_INITIAL_LIMIT
               ? ` (showing top ${AI_INITIAL_LIMIT})`
@@ -419,6 +441,18 @@ export const GrantsTable: React.FC<GrantsTableProps> = ({
                   onClick={resetSort}
                 >
                   back to relevance
+                </button>
+              </>
+            )}
+            {closedMatchCount > 0 && (
+              <>
+                {" · "}{closedMatchText}{" "}
+                <button
+                  type="button"
+                  className="landing-sort-reset-link"
+                  onClick={showClosedGrants}
+                >
+                  Show closed grants
                 </button>
               </>
             )}
