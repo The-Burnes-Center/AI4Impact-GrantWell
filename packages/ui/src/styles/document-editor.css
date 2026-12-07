@@ -156,6 +156,88 @@ html:has(.document-editor-root) {
   line-height: 1.6;
 }
 
+/* Existing application dialog */
+.existing-app-dialog__intro {
+  margin: 0 0 var(--gw-spacing-lg);
+  color: var(--gw-color-text-secondary);
+  line-height: 1.5;
+}
+
+.existing-app-dialog__group {
+  margin: 0;
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+
+.existing-app-dialog__legend {
+  margin-bottom: var(--gw-spacing-sm);
+  font-size: var(--gw-font-size-sm);
+  font-weight: var(--gw-font-weight-semibold);
+  color: var(--gw-color-heading);
+}
+
+.existing-app-dialog__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gw-spacing-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.existing-app-dialog__option {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: var(--gw-spacing-md);
+  row-gap: 2px;
+  align-items: start;
+  min-height: 44px;
+  padding: var(--gw-spacing-md) var(--gw-spacing-lg);
+  border: 1px solid var(--gw-color-border-input-hover);
+  border-radius: var(--gw-radius-container);
+  background: var(--gw-color-surface);
+  cursor: pointer;
+}
+
+.existing-app-dialog__option--selected {
+  border-color: var(--gw-color-primary);
+  box-shadow: 0 0 0 1px var(--gw-color-primary);
+  background: var(--gw-color-primary-light);
+}
+
+.existing-app-dialog__option input {
+  width: 20px;
+  height: 20px;
+  margin: 1px 0 0;
+  accent-color: var(--gw-color-primary);
+}
+
+.existing-app-dialog__title,
+.existing-app-dialog__meta {
+  grid-column: 2;
+  overflow-wrap: anywhere;
+}
+
+.existing-app-dialog__title {
+  font-weight: var(--gw-font-weight-semibold);
+  color: var(--gw-color-text);
+  line-height: 1.4;
+}
+
+.existing-app-dialog__meta {
+  font-size: var(--gw-font-size-sm);
+  color: var(--gw-color-text-secondary);
+}
+
+.gw-btn.existing-app-dialog__button {
+  min-height: 44px;
+}
+
+.gw-btn.existing-app-dialog__button[aria-disabled="true"] {
+  cursor: progress;
+}
+
 /* ===== ReviewApplication (ra-) Styles ===== */
 
 .ra-container {

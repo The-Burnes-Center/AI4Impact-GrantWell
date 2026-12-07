@@ -3,7 +3,7 @@ import { useLocation, useNavigate, useParams, useSearchParams } from "react-rout
 import { useApiClient } from "../../hooks/use-api-client";
 import { useDraftsClient } from "../../hooks/use-drafts-client";
 import { useDraftSave } from "../../hooks/use-draft-save";
-import { useStartDraft } from "../../hooks/use-start-draft";
+import { applicationPath, useFindApplications, useStartDraft, type ExistingApplication } from "../../hooks/use-start-draft";
 import {
   stepToStatus,
   statusToStep,
@@ -20,6 +20,7 @@ import ReviewApplication from "./ReviewApplication";
 import UploadDocuments from "./UploadDocuments";
 import WelcomeModal from "./components/WelcomeModal";
 import GrantPickerModal, { type PickedGrant } from "../../components/common/GrantPickerModal";
+import ExistingApplicationDialog from "../../components/document-editor/ExistingApplicationDialog";
 import { addToRecentlyViewed } from "../../common/helpers/recently-viewed-nofos";
 import ProgressStepper from "../../components/document-editor/ProgressStepper";
 import { LiveStatus } from "../../components/common/LiveStatus";
@@ -122,6 +123,7 @@ const DocumentEditor: React.FC = () => {
   const [welcomeModalOpen, setWelcomeModalOpen] = useState(false);
   const [grantPickerOpen, setGrantPickerOpen] = useState(false);
   const [startingDraft, setStartingDraft] = useState(false);
+  const [existing, setExisting] = useState<{ nofo: string; applications: ExistingApplication[] } | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | undefined>(undefined);
   const [isGeneratingDraft, setIsGeneratingDraft] = useState(false);
   const navigate = useNavigate();
@@ -135,6 +137,7 @@ const DocumentEditor: React.FC = () => {
   const apiClient = useApiClient();
   const draftsClient = useDraftsClient();
   const startDraft = useStartDraft();
+  const findApplications = useFindApplications();
 
   const { documentData, setDocumentData, loadedDraft, isLoading, loadingMessage, error, setError, notFound } =
     useDocumentStorage(selectedNofo);
@@ -272,7 +275,7 @@ const DocumentEditor: React.FC = () => {
       .finally(() => setIsNofoLoading(false));
   }, [selectedNofo, apiClient]);
 
-  const startNewDocument = useCallback(async (nofo: string) => {
+  const createNewDocument = useCallback(async (nofo: string) => {
     setStartingDraft(true);
     try {
       const url = await startDraft(nofo);
@@ -287,10 +290,21 @@ const DocumentEditor: React.FC = () => {
     }
   }, [startDraft, navigate, setError]);
 
+  const startNewDocument = useCallback(async (nofo: string) => {
+    setStartingDraft(true);
+    const applications = await findApplications(nofo);
+    if (applications.length === 0) return createNewDocument(nofo);
+    setStartingDraft(false);
+    setGrantPickerOpen(false);
+    setExisting({ nofo, applications });
+  }, [findApplications, createNewDocument]);
+
   // The router can commit the new session's URL after the picker closes; until it does,
   // stay on the loading view rather than flash a session-less form.
   useEffect(() => {
-    if (sessionId) setStartingDraft(false);
+    if (!sessionId) return;
+    setStartingDraft(false);
+    setExisting(null);
   }, [sessionId]);
 
   const handleGrantPicked = useCallback(async (grant: PickedGrant) => {
@@ -402,7 +416,7 @@ const DocumentEditor: React.FC = () => {
       window.removeEventListener("resize", update);
       document.documentElement.style.removeProperty("--gw-editor-sticky-height");
     };
-  }, [welcomeModalOpen, grantPickerOpen, error]);
+  }, [welcomeModalOpen, grantPickerOpen, existing, error]);
 
   usePageTitle(notFound ? "Application not found" : null);
   useTitleDetail(nofoName ? nofoName.replace(/\/+$/, "") : null);
@@ -435,7 +449,7 @@ const DocumentEditor: React.FC = () => {
       <UnifiedNavigation documentIdentifier={selectedNofo} currentStep={currentStep} furthestStepIndex={furthestStepIndex} onNavigate={navigateToStep} />
 
       <div className="document-content" style={{ flex: 1, display: "flex", flexDirection: "column", margin: 0, padding: 0 }}>
-        {!welcomeModalOpen && !grantPickerOpen && (
+        {!welcomeModalOpen && !grantPickerOpen && !existing && (
           <>
             {/* Not pinned: the stepper below stays pinned, and two pinned bars would cover too much of the page. */}
             <div ref={headerRef} className="document-editor-header">
@@ -506,6 +520,19 @@ const DocumentEditor: React.FC = () => {
         title="Start a new application"
         description="Choose the grant you want to apply for."
         busy={startingDraft}
+      />
+      <ExistingApplicationDialog
+        applications={existing?.applications ?? null}
+        onOpen={(app) => navigate(applicationPath(app))}
+        onStartNew={() => {
+          const nofo = existing?.nofo;
+          setExisting(null);
+          if (nofo) void createNewDocument(nofo);
+        }}
+        onClose={() => {
+          setExisting(null);
+          setWelcomeModalOpen(true);
+        }}
       />
     </div>
   );

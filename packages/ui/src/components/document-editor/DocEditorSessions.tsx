@@ -11,7 +11,8 @@ import { DraftStatus } from "../../common/api-client/drafts-client";
 import { DeleteConfirmationModal } from "../common/DeleteConfirmationModal";
 import GrantPickerModal, { type PickedGrant } from "../common/GrantPickerModal";
 import { addToRecentlyViewed } from "../../common/helpers/recently-viewed-nofos";
-import { useStartDraft } from "../../hooks/use-start-draft";
+import { applicationPath as openPath, useFindApplications, useStartDraft, type ExistingApplication } from "../../hooks/use-start-draft";
+import ExistingApplicationDialog from "./ExistingApplicationDialog";
 import { useNotifications } from "../notifications/NotificationManager";
 import TableScrollRegion from "../ui/TableScrollRegion";
 import SortableHeader from "../ui/SortableHeader";
@@ -65,6 +66,8 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
   const [showGrantPicker, setShowGrantPicker] = useState(false);
   const [startingDraft, setStartingDraft] = useState(false);
   const startDraft = useStartDraft();
+  const findApplications = useFindApplications();
+  const [existing, setExisting] = useState<{ grant: PickedGrant; applications: ExistingApplication[] } | null>(null);
   const { addNotification } = useNotifications();
   const [sortField, setSortField] = useState<"title" | "last_modified">("last_modified");
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("desc");
@@ -311,12 +314,13 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
     </div>
   );
 
-  const handleGrantPicked = async (grant: PickedGrant) => {
+  const createApplication = async (grant: PickedGrant) => {
     setStartingDraft(true);
     try {
       const url = await startDraft(grant.value);
       addToRecentlyViewed(grant);
       setShowGrantPicker(false);
+      setExisting(null);
       navigate(url);
     } catch (err) {
       console.error("Failed to start new application:", err);
@@ -324,6 +328,15 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
     } finally {
       setStartingDraft(false);
     }
+  };
+
+  const handleGrantPicked = async (grant: PickedGrant) => {
+    setStartingDraft(true);
+    const applications = await findApplications(grant.value);
+    if (applications.length === 0) return createApplication(grant);
+    setStartingDraft(false);
+    setShowGrantPicker(false);
+    setExisting({ grant, applications });
   };
 
   return (
@@ -335,6 +348,17 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
         title="Start a new application"
         description="Choose the grant you want to apply for."
         busy={startingDraft}
+      />
+      <ExistingApplicationDialog
+        applications={existing?.applications ?? null}
+        busy={startingDraft}
+        onOpen={(app) => {
+          if (existing) addToRecentlyViewed(existing.grant);
+          setExisting(null);
+          navigate(openPath(app));
+        }}
+        onStartNew={() => existing && createApplication(existing.grant)}
+        onClose={() => setExisting(null)}
       />
       <OutcomeDialog
         application={outcomeTarget}
