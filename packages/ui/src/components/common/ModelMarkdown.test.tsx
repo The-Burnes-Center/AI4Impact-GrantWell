@@ -73,8 +73,25 @@ describe("ModelMarkdown links", () => {
     expect(screen.getByRole("link")).toHaveTextContent("here (grant document) (opens in new tab)");
   });
 
+  it("links to the grant's Requirements page in a new tab, for a grant with no document to open", () => {
+    render(<ModelMarkdown>{"[Open the Requirements page](/requirements/Safe%20Streets%20%28SS4A%29)"}</ModelMarkdown>);
+    const link = screen.getByRole("link");
+    expect(link).toHaveAttribute("href", "/requirements/Safe%20Streets%20%28SS4A%29");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveTextContent("Open the Requirements page (opens in new tab)");
+  });
+
   it("does not render other relative or protocol-relative links", () => {
-    for (const href of ["/home", "/grant-pdf", "//evil.example/grant-pdf?grant=A", "/grant-pdf/x?grant=A", "javascript:alert(1)"]) {
+    for (const href of [
+      "/home",
+      "/grant-pdf",
+      "//evil.example/grant-pdf?grant=A",
+      "/grant-pdf/x?grant=A",
+      "/requirements/",
+      "/requirements/A/b",
+      "/requirements/A?x=1",
+      "javascript:alert(1)",
+    ]) {
       const { unmount } = render(<ModelMarkdown>{`[Open](${href})`}</ModelMarkdown>);
       expect(screen.queryByRole("link")).toBeNull();
       unmount();

@@ -347,7 +347,8 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
   }, [activeSection, sections, sessionId]);
 
   const handleEditorChange = (value: string) => {
-    if (generating) return;
+    // The swap's reply replaces the draft and drops pending saves, so nothing typed meanwhile would survive.
+    if (generating || swapping) return;
     setEditorContent(value);
 
     const section = sections[activeSection];
@@ -843,7 +844,7 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
                   ref={textEditorRef}
                   value={editorContent}
                   onChange={handleEditorChange}
-                  readOnly={generating}
+                  readOnly={generating || swapping}
                   labelledBy="se-section-title"
                   describedBy={[generating && "se-lock-note", sectionNote && "se-section-note"].filter(Boolean).join(" ") || undefined}
                   placeholder={active ? `Start writing your ${active.name} here...` : undefined}

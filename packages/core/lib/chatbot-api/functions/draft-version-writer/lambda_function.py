@@ -295,19 +295,41 @@ def _log_line(decision, record, info):
     return " ".join(fields)
 
 
+def _record_draft_key(record):
+    stream = record.get("dynamodb") or {}
+    for part in ("Keys", "NewImage", "OldImage"):
+        image = stream.get(part) or {}
+        user_id = (image.get("user_id") or {}).get("S")
+        session_id = (image.get("session_id") or {}).get("S")
+        if user_id and session_id:
+            return dv.draft_key(user_id, session_id)
+    return None
+
+
 def lambda_handler(event, context):
-    records = event.get("Records", [])
-    for index, record in enumerate(records):
+    # Later records for a failed draft must not land before it is retried; other drafts carry on,
+    # since the batch is dropped to the failure queue once retries run out.
+    failed, held, hold_all, deferred = [], set(), False, 0
+    for record in event.get("Records", []):
+        # Stream checkpoints are by sequence number; an eventID fails the whole batch.
+        sequence = (record.get("dynamodb") or {}).get("SequenceNumber")
+        key = _record_draft_key(record)
+        if hold_all or (failed and (key is None or key in held)):
+            failed.append(sequence)
+            deferred += 1
+            continue
         info = {}
         try:
             decision = process(record, info)
         except Exception as error:  # noqa: BLE001 - reported for retry below
-            later = records[index:]
-            print(f"{MARKER}{record.get('eventID')}: {error} {_log_line('failed', record, info)} deferred={len(later) - 1}")
-            # Later records for the same draft must not land before this one is retried.
-            # Stream checkpoints are by sequence number; an eventID fails the whole batch.
-            return {"batchItemFailures": [
-                {"itemIdentifier": (r.get("dynamodb") or {}).get("SequenceNumber")} for r in later
-            ]}
+            print(f"{MARKER}{record.get('eventID')}: {error} {_log_line('failed', record, info)}")
+            failed.append(sequence)
+            if key is None:
+                hold_all = True
+            else:
+                held.add(key)
+            continue
         print(f"draft-version-writer {_log_line(decision, record, info)}")
-    return {"batchItemFailures": []}
+    if deferred:
+        print(f"draft-version-writer deferred={deferred} behind a failure of the same draft")
+    return {"batchItemFailures": [{"itemIdentifier": sequence} for sequence in failed]}

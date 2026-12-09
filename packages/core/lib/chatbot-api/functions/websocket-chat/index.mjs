@@ -6,7 +6,7 @@
 
 import { ApiGatewayManagementApiClient, PostToConnectionCommand, DeleteConnectionCommand } from '@aws-sdk/client-apigatewaymanagementapi';
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
-import { S3Client, ListObjectsV2Command, GetObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, ListObjectsV2Command, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { CognitoIdentityProviderClient, AdminGetUserCommand } from "@aws-sdk/client-cognito-identity-provider";
 import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
@@ -275,6 +275,20 @@ async function readArtifact(bucket, key, { optional = false } = {}) {
   }
 }
 
+/** Whether /grant-pdf can open this grant: the same object grant-pdf-url signs. */
+async function hasGrantPdf(nofoName) {
+  if (!process.env.BUCKET || !nofoName) return false;
+  try {
+    await s3Client.send(new HeadObjectCommand({ Bucket: process.env.BUCKET, Key: `${nofoName}/NOFO-File-PDF` }));
+    return true;
+  } catch (err) {
+    if (!(err.name === "NotFound" || err.$metadata?.httpStatusCode === 404)) {
+      console.warn(`Could not check ${nofoName}/NOFO-File-PDF:`, err.name || err.message);
+    }
+    return false;
+  }
+}
+
 /**
  * What the model answers from: the grant's extracted text, else its summary.json (no or empty
  * raw-text.txt, a read error, or over the budget), else null.
@@ -453,10 +467,11 @@ const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
     const nofoName = grantName.split("/").pop() || grantName;
     // The cap is taken only once access is confirmed, alongside the loads the answer needs.
     const capExempt = userRoles.some((r) => CAP_EXEMPT_ROLES.includes(r));
-    const [withinCap, grantSource, savedChat] = await Promise.all([
+    const [withinCap, grantSource, savedChat, grantHasPdf] = await Promise.all([
       capExempt ? true : takeDailyChatMessage(userId),
       loadGrantSource(nofoName),
       loadSavedChat(userId, sessionId),
+      hasGrantPdf(nofoName),
     ]);
 
     if (!withinCap) {
@@ -506,7 +521,7 @@ const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
       const omitted = savedChat.earlierOmitted
         ? "\n\nEarlier turns of this chat are not shown here. Don't say the user didn't ask something or that something wasn't discussed: it may be in those turns."
         : "";
-      const context = `Active grant (documentIdentifier): ${documentIdentifier}\n${grantLinkContext(nofoName)}${uploadedFilesList}${omitted}\n\nToday's date is ${today} (US Eastern). Use it only to tell whether a date the grant states has passed, and mention it or a date's status only when the answer is about dates or deadlines.`;
+      const context = `Active grant (documentIdentifier): ${documentIdentifier}\n${grantLinkContext(nofoName, { hasPdf: grantHasPdf })}${uploadedFilesList}${omitted}\n\nToday's date is ${today} (US Eastern). Use it only to tell whether a date the grant states has passed, and mention it or a date's status only when the answer is about dates or deadlines.`;
       const { system, messages } = buildChatRequest({
         instructions: getPromptText(userState, { source: grantSource.kind }),
         grantText: grantSource.text,

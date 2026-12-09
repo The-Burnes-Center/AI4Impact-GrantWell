@@ -8,7 +8,7 @@ import { BedrockRuntimeClient, InvokeModelCommand, InvokeModelWithResponseStream
 import { AdminGetUserCommand, CognitoIdentityProviderClient } from "@aws-sdk/client-cognito-identity-provider";
 import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
-import { GetObjectCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
+import { GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
 import { haikuJudge } from "./chat-verify-fakes";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildChatRequest, getPromptText, SCOPE_REPLIES } from "../../lib/chatbot-api/functions/websocket-chat/prompt.mjs";
@@ -75,6 +75,7 @@ beforeEach(() => {
   ddb.on(UpdateItemCommand).resolves({});
   lambda.on(InvokeCommand).resolves(sessionReply({}));
   s3.on(ListObjectsV2Command).resolves({});
+  s3.on(HeadObjectCommand, { Bucket: "grant-bucket", Key: "Grant A/NOFO-File-PDF" }).resolves({});
   s3.on(GetObjectCommand, { Bucket: "grant-artifacts", Key: "Grant A/raw-text.txt" }).resolves(rawText(GRANT_TEXT));
   bedrock.on(InvokeModelWithResponseStreamCommand).resolves(answer("Applications are due March 1, 2027 (§D.4)."));
   bedrock.on(InvokeModelCommand).callsFake(haikuJudge());
@@ -176,6 +177,19 @@ describe("chat with the grant's full text", () => {
       "Active grant (documentIdentifier): Grant A/\nGrant document link: [Open the grant document](/grant-pdf?grant=Grant+A)"
     );
     expect(JSON.stringify(body.system)).not.toContain("/grant-pdf?grant=Grant+A");
+  });
+
+  it("points a grant with no PDF to its Requirements page, since the document page couldn't open it", async () => {
+    s3.on(HeadObjectCommand, { Bucket: "grant-bucket", Key: "Grant A/NOFO-File-PDF" }).rejects(
+      Object.assign(new Error("Not Found"), { name: "NotFound", $metadata: { httpStatusCode: 404 } })
+    );
+
+    await handler(event());
+
+    const context = request().messages.at(-1).content.at(-2).text;
+    expect(context).toContain("Grant document link: none, this grant's original document can't be opened here.");
+    expect(context).toContain("[Open the Requirements page](/requirements/Grant%20A)");
+    expect(context).not.toContain("/grant-pdf");
   });
 
   it("posts a fixed refusal without citations or a check, and still suggests questions", async () => {

@@ -484,7 +484,7 @@ interface Server {
   details: Record<number, Body>;
   events: string[];
   update?: (body: Body) => Response;
-  swap?: (body: Body) => Response;
+  swap?: (body: Body) => Response | Promise<Response>;
   restore?: (body: Body) => Response;
 }
 
@@ -639,6 +639,25 @@ describe("SectionsEditor AI text note", () => {
     await user.click(screen.getByRole("button", { name: /^1 Statement of Need/ }));
     await screen.findByRole("textbox", { name: "Statement of Need" });
     expect(screen.queryByText(/The AI rewrote this section/)).not.toBeInTheDocument();
+  });
+
+  it("locks the editor while the text is being switched, so nothing typed meanwhile is thrown away", async () => {
+    const server = newServer(aiRow());
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const swap = swapping(server);
+    server.swap = (body) => held.then(() => swap(body));
+    draftServer(server);
+    const { user } = renderApp(<Editor />);
+    const editor = await screen.findByRole("textbox", { name: "Statement of Need" });
+    expect(editor).not.toHaveAttribute("aria-readonly");
+
+    await user.click(await screen.findByRole("button", { name: "Put back my earlier text" }));
+    await waitFor(() => expect(editor).toHaveAttribute("aria-readonly", "true"));
+
+    release();
+    await waitFor(() => expect(editorText(editor)).toBe("My need"));
+    await waitFor(() => expect(editor).not.toHaveAttribute("aria-readonly"));
   });
 
   it("stores typing waiting to be saved before it switches the text", async () => {
