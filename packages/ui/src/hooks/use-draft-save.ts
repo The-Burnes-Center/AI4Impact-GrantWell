@@ -310,8 +310,22 @@ export function useDraftSave({
     [sessionId, draftsClient, compose, confirm, emit, addNotification]
   );
 
-  const persistRef = useRef(persist);
-  persistRef.current = persist;
+  const inFlightRef = useRef<Promise<void> | null>(null);
+  const trackedPersist = useCallback(
+    (snapshot: Snapshot) => {
+      const run = persist(snapshot);
+      inFlightRef.current = run;
+      const clear = () => {
+        if (inFlightRef.current === run) inFlightRef.current = null;
+      };
+      run.then(clear, clear);
+      return run;
+    },
+    [persist]
+  );
+
+  const persistRef = useRef(trackedPersist);
+  persistRef.current = trackedPersist;
   const requeueRef = useRef<(snapshot: Snapshot) => void>(() => {});
 
   const handleExitFlush = useCallback(
@@ -323,20 +337,28 @@ export function useDraftSave({
       const exp = tokenExpiry(token);
       if (exp !== null && exp * 1000 <= Date.now()) return;
       const epoch = epochRef.current;
-      const seq = editSeqRef.current;
-      const payload = compose();
-      // Conditional like any other save: a stale tab must not overwrite newer text. If the
-      // page lives on (a hidden tab), a refused or failed write goes back through the normal path.
-      void draftsClient
-        .saveDraftOnExit({ ...payload, expectedRev: payload.rev, writeSource: snapshot.source }, token)
-        .then((result) => {
-          if (!mountedRef.current || epochRef.current !== epoch) return;
-          if (result.outcome === "saved" && result.rev !== undefined) {
-            confirm({ ...payload, rev: result.rev }, seq);
-          } else if (result.outcome !== "saved") {
-            requeueRef.current(snapshot);
-          }
-        });
+      const send = () => {
+        if (epochRef.current !== epoch) return;
+        const seq = editSeqRef.current;
+        const payload = compose();
+        // Conditional like any other save: a stale tab must not overwrite newer text.
+        void draftsClient
+          .saveDraftOnExit({ ...payload, expectedRev: payload.rev, writeSource: snapshot.source }, token)
+          .then((result) => {
+            if (epochRef.current !== epoch) return;
+            if (result.outcome === "saved" && result.rev !== undefined) {
+              confirm({ ...payload, rev: result.rev }, seq);
+            } else if (result.outcome !== "saved") {
+              // Left the editor inside the app: nothing will requeue, so re-base and resend now.
+              if (mountedRef.current) requeueRef.current(snapshot);
+              else void persistRef.current(snapshot).catch((): void => undefined);
+            }
+          });
+      };
+      // Sent alongside, the in-flight save would land first and turn this one into a conflict.
+      const inFlight = inFlightRef.current;
+      if (inFlight) void inFlight.then(send, send);
+      else send();
     },
     [syncCache, draftsClient, sessionId, compose, confirm]
   );
