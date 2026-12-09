@@ -76,7 +76,40 @@ def edit(rev, text, source="autosave", **extra):
     return old, new
 
 
-def test_the_batch_stops_at_the_first_failure_and_reports_it_and_every_later_record(writer, monkeypatch, capsys):
+def test_a_failure_holds_back_only_later_records_of_the_same_draft(writer, monkeypatch, capsys):
+    real = writer.process
+
+    def process(rec, info=None):
+        if rec["eventID"] == "e-2":
+            raise RuntimeError("item too large")
+        return real(rec, info)
+
+    monkeypatch.setattr(writer, "process", process)
+
+    def other_edit(rev, text):
+        old = {"user_id": "user-2", "session_id": "s9", "rev": rev - 1, "sections": {"summary": "before"}}
+        return old, {**old, "rev": rev, "sections": {"summary": text}, "last_write_source": "autosave"}
+
+    records = []
+    for event_id, sequence, (old, new) in (
+        ("e-1", "100", edit(2, "text 1")),
+        ("e-2", "200", edit(3, "text 2")),
+        ("e-3", "300", other_edit(5, "other draft")),
+        ("e-4", "400", edit(4, "text 3")),
+    ):
+        records.append(record(event_id, sequence, old=old, new=new))
+
+    result = writer.lambda_handler({"Records": records}, None)
+
+    assert result == {"batchItemFailures": [{"itemIdentifier": "200"}, {"itemIdentifier": "400"}]}
+    assert [int(row["rev"]) for row in versions(writer)] == [2]
+    assert [int(row["rev"]) for row in versions(writer, "user-2#s9")] == [5]
+    out = capsys.readouterr().out
+    assert "deferred=1" in out
+    assert "e-4" not in out
+
+
+def test_a_failure_reports_it_and_every_later_record_of_that_draft(writer, monkeypatch, capsys):
     real = writer.process
 
     def process(rec, info=None):
