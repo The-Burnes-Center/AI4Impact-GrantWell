@@ -18,15 +18,21 @@ export function textOf(node: ReactNode): string {
 }
 
 const GRANT_PDF_HREF = /^\/grant-pdf\?grant=[^\s#]+$/;
+const REQUIREMENTS_HREF = /^\/requirements\/[^\s#?/]+$/;
 
-/** The app's own page that opens the grant's original document, the only relative link the model may write. */
 export function isGrantPdfHref(href: string): boolean {
   return GRANT_PDF_HREF.test(href);
+}
+
+/** The app's own pages for the grant (its original document, or its Requirements page when it has none): the only relative links the model may write. */
+export function isAppGrantHref(href: string): boolean {
+  return GRANT_PDF_HREF.test(href) || REQUIREMENTS_HREF.test(href);
 }
 
 /** "grants.gov: HRSA-25-012.pdf" for a file, "grants.gov" for a page, the address for mailto, "grant document" for the grant's own document. */
 export function describeHref(href: string): string | null {
   if (isGrantPdfHref(href)) return "grant document";
+  if (REQUIREMENTS_HREF.test(href)) return "Requirements page";
   if (/^mailto:/i.test(href)) return href.replace(/^mailto:/i, "").split("?")[0] || null;
   let url: URL;
   try {

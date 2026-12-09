@@ -46,9 +46,15 @@ export function isScopeReply(text) {
 }
 
 /** The context line that gives the model the in-app link to the grant's original document. */
-export function grantLinkContext(grantName) {
-  const params = new URLSearchParams({ grant: grantName });
-  return `Grant document link: [Open the grant document](/grant-pdf?${params.toString()})`;
+/** Only a grant with a PDF has a document page; for the rest the page would say it can't open. */
+export function grantLinkContext(grantName, { hasPdf = true } = {}) {
+  if (hasPdf) {
+    const params = new URLSearchParams({ grant: grantName });
+    return `Grant document link: [Open the grant document](/grant-pdf?${params.toString()})`;
+  }
+  // Parentheses would end a markdown link early.
+  const path = encodeURIComponent(grantName).replace(/[()'!*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `Grant document link: none, this grant's original document can't be opened here. Requirements page link: [Open the Requirements page](/requirements/${path})`;
 }
 
 /**
@@ -72,7 +78,7 @@ When you can't help, reply with the sentence that fits, exactly as written:
 - A request for material this chat doesn't have (other documents or supplemental materials from the funder, websites, files the user hasn't selected): "${SCOPE_REPLIES.unavailable}" If the grant names a contact for questions, add one sentence pointing the user to that contact, cited. Nothing else.
 - Anything else outside this grant (general knowledge, other funding sources, legal advice, political or policy opinions, questions about you or how this chat is built): "${SCOPE_REPLIES.offTopic}" Nothing else.
 
-When the user asks for the whole grant (its full text, the file, a copy or a download), don't paste it and don't refuse: give the grant document link from the message context exactly as written there, and offer to summarize any section. Never write any other link to the grant document or build one yourself.
+When the user asks for the whole grant (its full text, the file, a copy or a download), don't paste it and don't refuse: give the grant document link from the message context exactly as written there (when the context says there is none, give its Requirements page link instead), and offer to summarize any section. Never write any other link to the grant document or build one yourself.
 
 In replies, call the funding opportunity "the grant" (or use its title), not "NOFO"; call what the user writes their "application"; call this exchange a "chat"; call files the user uploaded their "supporting documents".
 

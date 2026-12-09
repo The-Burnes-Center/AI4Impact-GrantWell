@@ -30,7 +30,7 @@ describe("chat scope", () => {
 
     it(`answers a request for the whole grant in the ${source} chat with the link from the context`, () => {
       const prompt = getPromptText("MA", { source });
-      expect(prompt).toContain("don't paste it and don't refuse: give the grant document link from the message context exactly as written there, and offer to summarize any section");
+      expect(prompt).toContain("don't paste it and don't refuse: give the grant document link from the message context exactly as written there (when the context says there is none, give its Requirements page link instead), and offer to summarize any section");
       expect(prompt).toContain("Never write any other link to the grant document or build one yourself.");
     });
   }
@@ -71,6 +71,12 @@ describe("chat scope", () => {
     expect(grantLinkContext("Grant A")).toBe("Grant document link: [Open the grant document](/grant-pdf?grant=Grant+A)");
     expect(grantLinkContext("Safe Streets (SS4A) & More")).toBe(
       "Grant document link: [Open the grant document](/grant-pdf?grant=Safe+Streets+%28SS4A%29+%26+More)"
+    );
+  });
+
+  it("gives a grant without a PDF its Requirements page link, with nothing that ends the markdown link early", () => {
+    expect(grantLinkContext("Safe Streets (SS4A) & More", { hasPdf: false })).toBe(
+      "Grant document link: none, this grant's original document can't be opened here. Requirements page link: [Open the Requirements page](/requirements/Safe%20Streets%20%28SS4A%29%20%26%20More)"
     );
   });
 
