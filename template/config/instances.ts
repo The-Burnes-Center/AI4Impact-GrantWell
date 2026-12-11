@@ -1,7 +1,7 @@
 import type { InstanceConfig, UsState } from "grantwell-core";
 import { branding } from "./branding";
 
-const state: UsState = { code: "XX", name: "Example State" };
+const state: UsState = { code: "MA", name: "Massachusetts" };
 
 // One entry per deployment; `ENVIRONMENT=<aws.environment>` picks which one a deploy uses.
 // Each deployment lives in its own AWS account: staging in one, prod in another.

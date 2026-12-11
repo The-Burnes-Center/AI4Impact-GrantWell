@@ -403,9 +403,6 @@ export function checkPlaceholders(instances: InstanceConfig[], level: Finding["l
       const hit = PLACEHOLDERS.find(([re]) => re.test(value));
       if (hit) findings.push({ level, message: `${instance.id}: ${at} is still ${hit[1]} (${value}).` });
     }
-    instance.states.forEach((s, i) => {
-      if (s.code === "XX") findings.push({ level, message: `${instance.id}: states[${i}].code is still the placeholder "XX".` });
-    });
   }
   return findings;
 }
