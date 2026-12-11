@@ -96,6 +96,8 @@ export class GrantWellStack extends cdk.Stack {
       processingQueueEmailFunction: fns.processingQueueEmailFunction,
       autoArchiveFunction: fns.autoArchiveExpiredNofosFunction,
       bedrockModels: fns.bedrockModels,
+      userPool: authentication.userPool,
+      jsSharedLayer: fns.jsSharedLayer,
     });
 
     // A plain name, not a reference into the nested stack, so it adds no export or parameter.

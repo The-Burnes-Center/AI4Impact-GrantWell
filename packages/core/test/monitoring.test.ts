@@ -52,6 +52,8 @@ const COMMON_ALARMS: [string, string, number][] = [
   ["the function start-up check has stopped", "medium", 1],
   ["AI models not responding", "critical", 1],
   ["the daily AI model check has stopped", "medium", 1],
+  ["accounts without the state their role needs", "medium", 1],
+  ["the daily account state check has stopped", "medium", 1],
 ];
 
 // Prod only: the SES identity owner, the scheduled scrape, the daily brief and the processing-queue email.
@@ -71,11 +73,12 @@ const DAILY_HEARTBEATS = [
   "notification digest has stopped",
   "the daily health brief has stopped running",
   "the daily AI model check has stopped",
+  "the daily account state check has stopped",
 ];
 const HEARTBEATS = [...DAILY_HEARTBEATS, "failed-NOFO sweep has stopped", "the function start-up check has stopped"];
 
-// The canary runs once a day: NOT_BREACHING would read the empty hours after a failed run as recovered.
-const HOLDS_STATE = ["AI models not responding"];
+// These checks run once a day: NOT_BREACHING would read the empty hours after a failed run as recovered.
+const HOLDS_STATE = ["AI models not responding", "accounts without the state their role needs"];
 
 // Generic dev has the processing-queue email off, so nothing there logs this marker.
 const PROD_ONLY_MARKERS = ["queueEmailSendFailed"];
@@ -134,7 +137,7 @@ for (const env of Object.keys(ENVS) as (keyof typeof ENVS)[]) {
       }
     });
 
-    it("treats missing data as breaching on heartbeats only, and holds state only on the canary", () => {
+    it("treats missing data as breaching on heartbeats only, and holds state only on the daily checks", () => {
       for (const alarm of alarms) {
         const suffix = alarm.AlarmName.slice(prefix.length + 1);
         const expected = HEARTBEATS.includes(suffix) ? "breaching" : HOLDS_STATE.includes(suffix) ? "ignore" : "notBreaching";
@@ -186,7 +189,7 @@ for (const env of Object.keys(ENVS) as (keyof typeof ENVS)[]) {
       const parameters = ofType("AWS::SSM::Parameter").map(([, r]) => r.Properties.Name);
       const rules = ofType("AWS::Events::Rule").map(([, r]) => r.Properties.ScheduleExpression).sort();
       expect(parameters).toEqual([`/${prefix}/daily-brief/components`]);
-      expect(rules).toEqual(["cron(0 13 * * ? *)", "cron(30 12 * * ? *)", "rate(15 minutes)"].sort());
+      expect(rules).toEqual(["cron(0 13 * * ? *)", "cron(30 12 * * ? *)", "cron(35 12 * * ? *)", "rate(15 minutes)"].sort());
     });
 
     const fnNamed = (name: string) => {

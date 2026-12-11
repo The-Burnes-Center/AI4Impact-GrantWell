@@ -9,6 +9,7 @@ async function load(env: Record<string, string> = {}) {
   for (const [k, v] of Object.entries({
     USER_POOL_ID: "pool",
     SUPPORTED_STATES: JSON.stringify([{ code: "MA" }, { code: "RI" }]),
+    US_STATES: JSON.stringify([{ code: "MA" }, { code: "RI" }, { code: "TX" }]),
     ...env,
   }))
     vi.stubEnv(k, v);
@@ -65,11 +66,14 @@ describe("inviting a user with a role", () => {
   });
 
   it.each<[Actor, string, string, number, { role: string[]; state: string } | null]>([
-    ["developer", "user", "", 201, { role: ["User"], state: "" }],
+    ["developer", "user", "", 400, null],
+    ["developer", "user", "TX", 201, { role: ["User"], state: "TX" }],
+    ["developer", "admin", "TX", 400, null],
     ["developer", "admin", "RI", 201, { role: ["Admin"], state: "RI" }],
     ["developer", "moderator", "", 201, { role: ["Moderator"], state: "" }],
     ["developer", "developer", "", 201, { role: ["Developer"], state: "" }],
-    ["moderator", "user", "", 201, { role: ["User"], state: "" }],
+    ["moderator", "user", "", 400, null],
+    ["moderator", "user", "XX", 400, null],
     ["moderator", "admin", "MA", 201, { role: ["Admin"], state: "MA" }],
     ["moderator", "moderator", "", 403, null],
     ["moderator", "developer", "", 403, null],

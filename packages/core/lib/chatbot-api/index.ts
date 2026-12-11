@@ -26,6 +26,7 @@ import * as iam from "aws-cdk-lib/aws-iam";
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as logs from "aws-cdk-lib/aws-logs";
 import * as path from "path";
+import { usStatesEnv } from "../config/us-states";
 import { InstanceConfig, allowedOrigins, limits, profileForm, regions, singleState, supportedStatesEnv } from "../config/instance-config";
 
 export interface ChatbotAPIProps {
@@ -452,6 +453,7 @@ export class ChatBotApi extends Construct {
       environment: {
         USER_POOL_ID: props.authentication.userPool.userPoolId,
         SUPPORTED_STATES: SUPPORTED_STATES_ENV,
+        US_STATES: usStatesEnv(),
         ...SINGLE_STATE_ENV,
         ...(regions(props.config).length && { REGIONS_ENABLED: "true" }),
         ...(profileForm(props.config) && { PROFILE_FORM_ENABLED: "true" }),

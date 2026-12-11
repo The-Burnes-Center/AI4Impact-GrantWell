@@ -1,5 +1,6 @@
 import type { FormEvent, ReactNode } from "react";
 import { Button, Form, Spinner } from "react-bootstrap";
+import StateField from "./StateField";
 
 interface VerifySignUpStepProps {
   email: string;
@@ -11,6 +12,8 @@ interface VerifySignUpStepProps {
   onBackToSignUp: () => void;
   verificationCodeErrorId?: string;
   turnstile?: ReactNode;
+  /** Set when this browser lost the state picked at sign-up, so it's asked again here. */
+  stateField?: { value: string; onChange: (value: string) => void; errorId?: string };
 }
 
 export default function VerifySignUpStep({
@@ -23,6 +26,7 @@ export default function VerifySignUpStep({
   onBackToSignUp,
   verificationCodeErrorId,
   turnstile,
+  stateField,
 }: VerifySignUpStepProps) {
   return (
     <div className="login-form" role="region" aria-labelledby="auth-card-title">
@@ -51,6 +55,16 @@ export default function VerifySignUpStep({
             aria-describedby={verificationCodeErrorId}
           />
         </Form.Group>
+        {stateField && (
+          <StateField
+            id="verify-state-select"
+            value={stateField.value}
+            disabled={loading}
+            onChange={stateField.onChange}
+            errorId={stateField.errorId}
+            withoutStateSites
+          />
+        )}
         {turnstile}
         <div className="login-form-actions">
           <Button

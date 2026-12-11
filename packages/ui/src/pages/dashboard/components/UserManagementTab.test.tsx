@@ -150,6 +150,7 @@ describe("UserManagementTab", () => {
     await ui.click(screen.getByRole("button", { name: "Invite user" }));
     const dialog = await screen.findByRole("dialog", { name: "Invite a user" });
     await ui.type(within(dialog).getByLabelText("Email address"), "P0275@example.org");
+    await ui.selectOptions(within(dialog).getByLabelText("State"), "MA");
     await ui.click(within(dialog).getByRole("button", { name: "Invite user" }));
 
     expect(await screen.findByText("p0275@example.org")).toBeInTheDocument();
@@ -212,7 +213,7 @@ describe("UserManagementTab", () => {
     await ui.click(screen.getByRole("button", { name: "Invite user" }));
     const dialog = await screen.findByRole("dialog", { name: "Invite a user" });
     await ui.type(within(dialog).getByLabelText("Email address"), "mod@example.org");
-    await ui.selectOptions(within(dialog).getByLabelText("State (optional)"), "MA");
+    await ui.selectOptions(within(dialog).getByLabelText("State"), "MA");
     await ui.selectOptions(within(dialog).getByLabelText("Role"), "moderator");
     const state = within(dialog).getByLabelText("State (optional)");
     expect(state).toBeDisabled();
@@ -321,6 +322,36 @@ describe("UserManagementTab", () => {
     expect(screen.getByLabelText("Role for p002@example.org")).toBeEnabled();
   });
 
+  it("needs a state for every user and admin, from every US state for a user and this deployment's for an admin", async () => {
+    const net = stubFetch({
+      [USERS]: listed([{ ...member(1), state: "TX" }, { ...member(2), state: "" }]),
+      "POST /user-management/users": json({ username: "u9" }, 201),
+    });
+    const { user: ui } = renderTab({ canAssignDeveloper: true });
+    await screen.findByText("p001@example.org");
+    const names = (label: string) => within(screen.getByLabelText(label)).getAllByRole("option").map((o) => o.textContent);
+
+    expect(screen.getByLabelText("State for p001@example.org")).toHaveValue("TX");
+    expect(names("State for p001@example.org")).toContain("Texas");
+    expect(screen.getByLabelText("Role for p002@example.org")).toHaveAccessibleDescription("No state. Choose one.");
+    await ui.selectOptions(screen.getByLabelText("Role for p001@example.org"), "admin");
+    expect(screen.getByLabelText("State for p001@example.org")).toHaveValue("");
+    expect(names("State for p001@example.org")).toEqual(["Choose a state", "Massachusetts", "New York"]);
+
+    await ui.click(screen.getByRole("button", { name: "Invite user" }));
+    const dialog = await screen.findByRole("dialog", { name: "Invite a user" });
+    await ui.type(within(dialog).getByLabelText("Email address"), "new@example.org");
+    await ui.click(within(dialog).getByRole("button", { name: "Invite user" }));
+    expect(within(dialog).getByText("Choose a state for this user.")).toBeInTheDocument();
+    expect(net.to("POST /user-management/users")).toHaveLength(0);
+
+    await ui.selectOptions(within(dialog).getByLabelText("Role"), "developer");
+    expect(within(dialog).getByLabelText("State (optional)")).toHaveValue("");
+    await ui.click(within(dialog).getByRole("button", { name: "Invite user" }));
+    await waitFor(() => expect(net.to("POST /user-management/users")).toHaveLength(1));
+    expect(net.last("POST /user-management/users").body).toEqual({ email: "new@example.org", rolePreset: "developer" });
+  });
+
   it("won't let anyone make a stateless admin", async () => {
     const net = stubFetch({
       [USERS]: listed([{ ...member(1), state: "" }, member(2)]),
@@ -330,7 +361,7 @@ describe("UserManagementTab", () => {
     await screen.findByText("p001@example.org");
 
     await ui.selectOptions(screen.getByLabelText("Role for p002@example.org"), "admin");
-    expect(within(screen.getByLabelText("State for p002@example.org")).getByRole("option", { name: "Not assigned" })).toBeDisabled();
+    expect(within(screen.getByLabelText("State for p002@example.org")).getByRole("option", { name: "Choose a state" })).toBeDisabled();
 
     await ui.selectOptions(screen.getByLabelText("Role for p001@example.org"), "admin");
     await ui.click(screen.getByRole("button", { name: /^Save ?changes for p001@example\.org$/ }));
@@ -379,6 +410,7 @@ describe("UserManagementTab", () => {
     await ui.click(screen.getByRole("button", { name: "Invite user" }));
     const dialog = await screen.findByRole("dialog", { name: "Invite a user" });
     await ui.type(within(dialog).getByLabelText("Email address"), "p0025@example.org");
+    await ui.selectOptions(within(dialog).getByLabelText("State"), "MA");
     await ui.click(within(dialog).getByRole("button", { name: "Invite user" }));
     expect(await screen.findByText("p0025@example.org")).toBeInTheDocument();
 
@@ -523,6 +555,7 @@ describe("UserManagementTab", () => {
     await ui.click(screen.getByRole("button", { name: "Invite user" }));
     const dialog = await screen.findByRole("dialog", { name: "Invite a user" });
     await ui.type(within(dialog).getByLabelText("Email address"), "new@example.org");
+    await ui.selectOptions(within(dialog).getByLabelText("State"), "MA");
     const status = within(dialog).getByRole("status");
     expect(status).toBeEmptyDOMElement();
     await ui.click(within(dialog).getByRole("button", { name: "Invite user" }));

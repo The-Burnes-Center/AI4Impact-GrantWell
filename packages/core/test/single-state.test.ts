@@ -50,6 +50,7 @@ describe("auth.turnstile: false", () => {
 describe("tenancy: single", () => {
   it("puts SINGLE_STATE on every function that reads a user's or a grant's state", () => {
     expect(functionsWith(variantOut, "SINGLE_STATE").sort()).toEqual([
+      ["AccountStateCheckFunction", "MA"],
       ["ApplicationDocxGeneratorFunction", "MA"],
       ["ApplicationPdfGeneratorFunction", "MA"],
       ["AuthorizationSignUpTriggerFunction", "MA"],

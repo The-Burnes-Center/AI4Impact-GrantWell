@@ -37,6 +37,7 @@ import {
   getTurnstileValidationError,
   getUnsupportedChallengeMessage,
   getVerificationCodeValidationError,
+  getStateValidationError,
   getVerifySignUpValidationError,
   mapAuthError,
   normalizeEmail,
@@ -67,7 +68,8 @@ type AuthErrorField =
   | "password"
   | "confirmPassword"
   | "newPassword"
-  | "verificationCode";
+  | "verificationCode"
+  | "state";
 
 function authErrorFields(
   code: string,
@@ -624,9 +626,10 @@ export default function AuthPanel({
     if (loading) return;
 
     const fieldError = getSignUpValidationError(email, password, confirmPassword);
-    const validationError = fieldError ?? getTurnstileValidationError(turnstileToken);
+    const stateError = fieldError ? null : getStateValidationError(signupState);
+    const validationError = fieldError ?? stateError ?? getTurnstileValidationError(turnstileToken);
     if (validationError) {
-      setStepError(validationError, fieldError ? signUpValidationFields(email, password) : []);
+      setStepError(validationError, fieldError ? signUpValidationFields(email, password) : stateError ? ["state"] : []);
       setSuccess(null);
       return;
     }
@@ -668,13 +671,15 @@ export default function AuthPanel({
 
     // The token here is for the auto sign-in below, not for confirmSignUp itself — so it is only
     // required when a password is still in hand to sign in with.
+    const pendingState = signupState || readPendingSignupState(normalizedEmail);
     const fieldError = getVerifySignUpValidationError(email, verificationCode);
+    const stateError = fieldError ? null : getStateValidationError(pendingState);
     const validationError =
-      fieldError ?? (password ? getTurnstileValidationError(turnstileToken) : null);
+      fieldError ?? stateError ?? (password ? getTurnstileValidationError(turnstileToken) : null);
     if (validationError) {
       setStepError(
         validationError,
-        fieldError && !getEmailValidationError(email) ? ["verificationCode"] : [],
+        fieldError && !getEmailValidationError(email) ? ["verificationCode"] : stateError ? ["state"] : [],
       );
       setSuccess(null);
       return;
@@ -684,7 +689,6 @@ export default function AuthPanel({
     clearMessages();
 
     try {
-      const pendingState = signupState || readPendingSignupState(normalizedEmail);
       await confirmSignUp({
         username: normalizedEmail,
         confirmationCode: verificationCode.trim(),
@@ -870,6 +874,7 @@ export default function AuthPanel({
             emailErrorId={fieldErrorId("email")}
             passwordErrorId={fieldErrorId("password")}
             confirmPasswordErrorId={fieldErrorId("confirmPassword")}
+            stateErrorId={fieldErrorId("state")}
           />
         );
       case "forgot-password":
@@ -912,6 +917,11 @@ export default function AuthPanel({
             onBackToSignUp={switchToSignUp}
             verificationCodeErrorId={fieldErrorId("verificationCode")}
             turnstile={password ? turnstileSlot("verify-sign-up") : null}
+            stateField={
+              SINGLE_STATE || readPendingSignupState(normalizedEmail)
+                ? undefined
+                : { value: signupState, onChange: setSignupState, errorId: fieldErrorId("state") }
+            }
           />
         );
       case "mfa-challenge":

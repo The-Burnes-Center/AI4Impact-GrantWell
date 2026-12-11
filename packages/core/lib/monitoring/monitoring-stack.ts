@@ -30,7 +30,9 @@ import * as sqs from "aws-cdk-lib/aws-sqs";
 import * as apigwv2 from "aws-cdk-lib/aws-apigatewayv2";
 import * as cf from "aws-cdk-lib/aws-cloudfront";
 import * as cr from "aws-cdk-lib/custom-resources";
-import { InstanceConfig, monitoringPrefix, sesEmail, turnstileEnabled } from "../config/instance-config";
+import * as cognito from "aws-cdk-lib/aws-cognito";
+import { InstanceConfig, monitoringPrefix, sesEmail, singleState, supportedStatesEnv, turnstileEnabled } from "../config/instance-config";
+import { usStatesEnv } from "../config/us-states";
 import type { BedrockModelUse } from "../chatbot-api/functions/functions";
 
 /**
@@ -60,6 +62,7 @@ export const LOG_MARKERS = {
   chatCapReached: ["Daily chat message limit reached"],
   applicationCapReached: ["Daily application limit reached"],
   docRelevance: ["DOC_RELEVANCE"],
+  accountStateBroken: ["Account state check failed for"],
 } as const;
 
 /** Cognito's fixed, non-adjustable budget for a synchronous trigger. */
@@ -101,6 +104,9 @@ export interface MonitoringStackProps extends cdk.NestedStackProps {
   readonly processingQueueEmailFunction?: lambda.IFunction;
   readonly autoArchiveFunction: lambda.IFunction;
   readonly bedrockModels: readonly BedrockModelUse[];
+  readonly userPool: cognito.IUserPool;
+  /** The account state check runs the users API's own rule from it. */
+  readonly jsSharedLayer: lambda.ILayerVersion;
 }
 
 interface BriefComponent {
@@ -179,6 +185,7 @@ export class MonitoringStack extends cdk.NestedStack {
     this.addScheduledJobAlarms(props, config);
     this.addInitErrorScan(config.aws.stackName);
     this.modelCanaryFunctionName = this.addModelCanary(props.bedrockModels);
+    this.addAccountStateCheck(props);
 
     if (config.monitoring.dailyBrief) {
       this.addDailyBrief(props.chatFunction, [
@@ -814,6 +821,58 @@ export class MonitoringStack extends cdk.NestedStack {
       ...this.dailyHeartbeat(),
     });
     return functionName;
+  }
+
+  private addAccountStateCheck(props: MonitoringStackProps): void {
+    const check = new lambda.Function(this, "AccountStateCheckFunction", {
+      runtime: lambda.Runtime.NODEJS_24_X,
+      handler: "index.handler",
+      code: lambda.Code.fromAsset(path.join(__dirname, "functions/account-state-check")),
+      layers: [props.jsSharedLayer],
+      timeout: cdk.Duration.minutes(2),
+      retryAttempts: 0,
+      environment: {
+        USER_POOL_ID: props.userPool.userPoolId,
+        SUPPORTED_STATES: supportedStatesEnv(props.config),
+        US_STATES: usStatesEnv(),
+        ...(singleState(props.config) && { SINGLE_STATE: singleState(props.config)!.code }),
+      },
+      description: "Checks every account has the state its role needs",
+    });
+    check.addToRolePolicy(new iam.PolicyStatement({ actions: ["cognito-idp:ListUsers"], resources: [props.userPool.userPoolArn] }));
+
+    // Before the 13:00 UTC daily brief, so the brief shows the result.
+    new events.Rule(this, "AccountStateCheckSchedule", {
+      schedule: events.Schedule.cron({ minute: "35", hour: "12" }),
+      description: "Triggers the daily GrantWell account state check",
+      targets: [new targets.LambdaFunction(check)],
+    });
+
+    // IGNORE holds the state between runs: the next run is what clears it.
+    this.alarm("AccountStateBrokenAlarm", {
+      severity: "medium",
+      name: "accounts without the state their role needs",
+      description: "An admin has no state of this deployment's, a user has no US state, or a moderator has a state. Usually an edit in the AWS console or a state removed from the config. The check's log names each account by its sub.",
+      metric: new cloudwatch.MathExpression({
+        expression: "IF(errors >= 1 OR broken >= 1, 1, 0)",
+        usingMetrics: {
+          errors: check.metricErrors({ statistic: "Sum" }),
+          broken: this.markerMetric("AccountStateBroken", check, LOG_MARKERS.accountStateBroken, cdk.Duration.minutes(5)),
+        },
+        label: "account state check failed",
+        period: cdk.Duration.minutes(5),
+      }),
+      threshold: 1,
+      treatMissingData: cloudwatch.TreatMissingData.IGNORE,
+    });
+
+    this.alarm("AccountStateCheckStoppedAlarm", {
+      severity: "medium",
+      name: "the daily account state check has stopped",
+      description: "The daily check that every account has the state its role needs hasn't run for 24 hours.",
+      metric: check.metricInvocations({ period: cdk.Duration.hours(1), statistic: "Sum" }),
+      ...this.dailyHeartbeat(),
+    });
   }
 
   /** Every empty hour breaches, so this fires 24 hours after the last run rather than at a fixed day boundary. */

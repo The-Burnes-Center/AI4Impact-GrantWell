@@ -1,3 +1,5 @@
+import { US_STATES } from "./us-states";
+
 export interface Link {
   label: string;
   href: string;
@@ -308,6 +310,9 @@ export function validateInstanceConfig(config: InstanceConfig): void {
   const reserved = Object.keys(config.tags).filter((k) => k in coreTags(config));
   if (reserved.length) problems.push(`tags must not set ${reserved.join(", ")} (core sets them)`);
   if (config.states.length === 0) problems.push("states is empty");
+  const usCodes = new Set<string>(US_STATES.map((s) => s.code));
+  const unknown = config.states.filter((s) => !usCodes.has(s.code)).map((s) => s.code);
+  if (unknown.length) problems.push(`states must use two-letter US state codes, not ${unknown.join(", ")}`);
   if (config.tenancy === "single" && config.states.length !== 1) {
     problems.push(`tenancy "single" needs exactly one state, got ${config.states.length}`);
   }

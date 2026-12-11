@@ -13,6 +13,7 @@ import { ChatBotApi } from "../chatbot-api";
 import { Website } from "./generate-app"
 import { NagSuppressions } from "cdk-nag";
 import { Utils } from "../shared/utils"
+import { US_STATES } from "../config/us-states";
 import { InstanceConfig, profileForm, regions, sesEmail, singleState, stateSites, turnstileEnabled } from "../config/instance-config";
 import { applyChromeOverlay, applyPublicOverlay, checkBrandingImages } from "./public-overlay";
 import { resolveSeo, writeSeoFiles } from "./seo-files";
@@ -122,6 +123,7 @@ export class UserInterface extends Construct {
           seo: resolveSeo(props.config),
           branding: props.config.branding,
           states: props.config.states,
+          usStates: US_STATES,
           ...(props.config.auth.mfaDeadline && { mfaDeadline: props.config.auth.mfaDeadline }),
           ...(props.config.auth.mfaRequired && { mfaRequired: true }),
           ...(!sesEmail(props.config) && { emailDigest: false }),

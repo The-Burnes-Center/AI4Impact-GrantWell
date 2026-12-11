@@ -2,7 +2,8 @@ import type { FormEvent, ReactNode } from "react";
 import { Button, Form, Spinner } from "react-bootstrap";
 import PasswordRequirementsList from "../PasswordRequirementsList";
 import { PasswordRequirements } from "../auth-types";
-import { SINGLE_STATE, SUPPORTED_STATES, stateNameFromCode } from "../../../common/states";
+import { SINGLE_STATE, stateNameFromCode } from "../../../common/states";
+import StateField from "./StateField";
 import { signUpHandoffUrl, stateSiteFor } from "../../../common/state-sites";
 
 interface SignUpStepProps {
@@ -23,6 +24,7 @@ interface SignUpStepProps {
   emailErrorId?: string;
   passwordErrorId?: string;
   confirmPasswordErrorId?: string;
+  stateErrorId?: string;
   turnstile?: ReactNode;
 }
 
@@ -44,6 +46,7 @@ export default function SignUpStep({
   emailErrorId,
   passwordErrorId,
   confirmPasswordErrorId,
+  stateErrorId,
   turnstile,
 }: SignUpStepProps) {
   const stateSite = stateSiteFor(stateCode);
@@ -122,35 +125,15 @@ export default function SignUpStep({
           />
         </Form.Group>
         {!SINGLE_STATE && (
-        <Form.Group className="mb-3">
-          <Form.Label className="form-label" htmlFor="signup-state-select">
-            State <span className="text-muted">(optional)</span>
-          </Form.Label>
-          <Form.Select
-            id="signup-state-select"
-            value={stateCode}
-            onChange={(event) => onStateChange(event.target.value)}
-            disabled={loading}
-            autoComplete="address-level1"
-            className="gw-input form-input"
-            aria-describedby="signup-state-help"
-          >
-            <option value="">Other</option>
-            {SUPPORTED_STATES.map((s) => (
-              <option key={s.code} value={s.code}>{s.name}</option>
-            ))}
-          </Form.Select>
-          <Form.Text id="signup-state-help" muted>
-            Pick your state to see federal grants plus state-specific grants for that state.
-          </Form.Text>
-          <div aria-live="polite">
-            {stateSite && (
-              <p className="auth-state-site-note" id="signup-state-site-note">
-                {stateNameFromCode(stateSite.state)} has its own GrantWell site. Create your account there.
-              </p>
-            )}
-          </div>
-        </Form.Group>
+          <StateField id="signup-state-select" value={stateCode} disabled={loading} onChange={onStateChange} errorId={stateErrorId}>
+            <div aria-live="polite">
+              {stateSite && (
+                <p className="auth-state-site-note" id="signup-state-site-note">
+                  {stateNameFromCode(stateSite.state)} has its own GrantWell site. Create your account there.
+                </p>
+              )}
+            </div>
+          </StateField>
         )}
         <div className="login-form-options">
           <Form.Check

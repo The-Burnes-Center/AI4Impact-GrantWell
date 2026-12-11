@@ -184,7 +184,8 @@ describe("an admin always has a state", () => {
       const handler = await load();
       servePool(TARGETS.statelessAdmin);
       expect((await patch(handler, "moderator", { state: "MA" })).status).toBe(200);
-      expect((await patch(handler, "moderator", { rolePreset: "user" })).status).toBe(200);
+      expect((await patch(handler, "moderator", { rolePreset: "user" })).status).toBe(400);
+      expect((await patch(handler, "moderator", { rolePreset: "user", state: "MA" })).status).toBe(200);
       expect((await remove(handler, "moderator")).status).toBe(200);
       expect(cognito.commandCalls(AdminDeleteUserCommand)).toHaveLength(1);
     });
@@ -239,7 +240,7 @@ describe("last developer and moderator guard", () => {
   it("refuses removing the last moderator, not counting stateless admins", async () => {
     const handler = await load();
     servePool(TARGETS.moderator, [TARGETS.developer, TARGETS.statelessAdmin]);
-    expect((await patch(handler, "developer", { rolePreset: "user" })).status).toBe(409);
+    expect((await patch(handler, "developer", { rolePreset: "user", state: "MA" })).status).toBe(409);
     expect((await remove(handler, "developer")).status).toBe(409);
     expect(written()).toBeNull();
   });
@@ -247,7 +248,8 @@ describe("last developer and moderator guard", () => {
   it("allows it while another moderator remains", async () => {
     const handler = await load();
     servePool(TARGETS.moderator, [TARGETS.developer, TARGETS.moderator]);
-    expect((await patch(handler, "developer", { rolePreset: "user" })).status).toBe(200);
+    expect((await patch(handler, "developer", { rolePreset: "user" })).status).toBe(400);
+    expect((await patch(handler, "developer", { rolePreset: "user", state: "MA" })).status).toBe(200);
   });
 
   it("refuses removing the last developer", async () => {

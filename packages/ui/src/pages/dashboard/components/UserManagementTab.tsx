@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { LuKeyRound, LuTrash, LuUserPlus } from "react-icons/lu";
 import type { ApiClient } from "../../../common/api-client/api-client";
 import type { ManagedUser, UserRolePreset } from "../../../common/types/user-management";
-import { SUPPORTED_STATES } from "../../../common/types/user-management";
+import { SUPPORTED_STATES, US_STATES } from "../../../common/types/user-management";
 import { MFA_ENABLED, PROFILE_FORM, REGIONS, SINGLE_STATE } from "../../../common/instance";
 import { LiveStatus } from "../../../components/common/LiveStatus";
 import { Modal } from "../../../components/common/Modal";
@@ -60,10 +60,19 @@ function statusTag(user: ManagedUser): { label: string; tone: "success" | "info"
 
 const nameOf = (user: ManagedUser) => user.email || user.username;
 
-// An admin's authority is one state; with none they have no admin access. A single-state deployment implies the state.
-const isStatelessAdmin = (role: UserRolePreset, state: string) => !SINGLE_STATE && role === "admin" && !state;
+const ADMIN_STATE_ERROR = "Choose a state for an admin.";
+const USER_STATE_ERROR = "Choose a state for this user.";
 
-const STATELESS_ADMIN_ERROR = "Choose a state for an admin.";
+// Mirrors accountStateProblem in grantwell-shared: an admin has one of this deployment's states, a user
+// any US state, a developer any or none; a moderator has none, which the server clears itself.
+function stateProblem(role: UserRolePreset, state: string): string | null {
+  if (SINGLE_STATE || role === "developer" || role === "moderator") return null;
+  if (role === "admin") return SUPPORTED_STATES.some((s) => s.code === state) ? null : ADMIN_STATE_ERROR;
+  return state ? null : USER_STATE_ERROR;
+}
+
+const stateChoices = (role: UserRolePreset) => (role === "admin" ? SUPPORTED_STATES : US_STATES);
+const stateIsOptional = (role: UserRolePreset) => role === "developer" || role === "moderator";
 
 function compareUsers(a: ManagedUser, b: ManagedUser) {
   if (Boolean(a.email) !== Boolean(b.email)) return a.email ? -1 : 1;
@@ -248,8 +257,9 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
       if (!roleChanged && !stateChanged) {
         return;
       }
-      if (isStatelessAdmin(nextRole ?? currentRole, nextState)) {
-        setRowErrors((current) => ({ ...current, [user.username]: STATELESS_ADMIN_ERROR }));
+      const problem = stateProblem(nextRole ?? currentRole, nextState);
+      if (problem) {
+        setRowErrors((current) => ({ ...current, [user.username]: problem }));
         return;
       }
 
@@ -378,8 +388,9 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
   const addEmailInvalid = (addEmailAttempted || addEmail.length > 0) && !addEmailValid;
   const inviteRoleOptions = allRoleOptions.filter((option) => !option.requiresDeveloper || canAssignDeveloper);
   const addStateFixed = isStateAdmin || addRole === "moderator";
-  const addStateRequired = !SINGLE_STATE && !isStateAdmin && addRole === "admin";
-  const addStateMissing = addStateRequired && !addState;
+  const addStateRequired = !SINGLE_STATE && !isStateAdmin && !stateIsOptional(addRole);
+  const addStateProblem = isStateAdmin ? null : stateProblem(addRole, addState);
+  const addStateMissing = Boolean(addStateProblem);
   const addStateInvalid = addEmailAttempted && addStateMissing;
   const addStateHint = isStateAdmin
     ? `New users are added to your state (${userState}) and cannot be changed.`
@@ -501,7 +512,7 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
                 const isSaving = savingUsername === user.username;
                 const hasChanges = draftRole !== currentRole || draftState !== currentState;
                 const isSelf = user.username === currentUsername;
-                const statelessAdmin = isStatelessAdmin(currentRole, currentState);
+                const missingState = stateProblem(currentRole, currentState);
                 const developerOnly = !canAssignDeveloper && (currentRole === "developer" || currentRole === "moderator");
                 // Confirming sign-up sets the state the person asks for, so roles wait until then.
                 const unconfirmed = user.status === "UNCONFIRMED";
@@ -509,9 +520,11 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
                   ? "Role and state can be changed once they confirm their email."
                   : developerOnly
                     ? "Only a developer can change this account."
-                    : statelessAdmin
+                    : missingState === ADMIN_STATE_ERROR
                       ? "No state, so this admin has no admin access. Choose a state."
-                      : "";
+                      : missingState
+                        ? "No state. Choose one."
+                        : "";
                 const roleNoteId = `role-note-${user.username}`;
 
                 return (
@@ -534,12 +547,13 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
                         className="gw-input user-management-role-select"
                         aria-describedby={rowNote ? roleNoteId : undefined}
                         value={draftRole}
-                        onChange={(event) =>
-                          setDraftRoles((current) => ({
-                            ...current,
-                            [user.username]: event.target.value as UserRolePreset,
-                          }))
-                        }
+                        onChange={(event) => {
+                          const role = event.target.value as UserRolePreset;
+                          setDraftRoles((current) => ({ ...current, [user.username]: role }));
+                          if (!stateChoices(role).some((s) => s.code === draftState)) {
+                            setDraftStates((current) => ({ ...current, [user.username]: "" }));
+                          }
+                        }}
                         disabled={isSaving || developerOnly || unconfirmed}
                       >
                         {allRoleOptions.map((option) => (
@@ -573,10 +587,12 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
                             [user.username]: event.target.value,
                           }))
                         }
-                        disabled={isSaving || isStateAdmin || developerOnly || unconfirmed}
+                        disabled={isSaving || isStateAdmin || developerOnly || unconfirmed || draftRole === "moderator"}
                       >
-                        <option value="" disabled={draftRole === "admin"}>Not assigned</option>
-                        {SUPPORTED_STATES.map((s) => (
+                        <option value="" disabled={!stateIsOptional(draftRole)}>
+                          {stateIsOptional(draftRole) ? "Not assigned" : "Choose a state"}
+                        </option>
+                        {(draftRole === "moderator" ? [] : stateChoices(draftRole)).map((s) => (
                           <option key={s.code} value={s.code}>
                             {s.name}
                           </option>
@@ -683,7 +699,7 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
               onChange={(e) => {
                 const role = e.target.value as UserRolePreset;
                 setAddRole(role);
-                if (role === "moderator") setAddState("");
+                if (role === "moderator" || !stateChoices(role).some((s) => s.code === addState)) setAddState("");
               }}
             >
               {inviteRoleOptions.map((option) => (
@@ -707,8 +723,12 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
               aria-invalid={addStateInvalid || undefined}
               aria-describedby={addStateInvalid ? "add-user-state-error" : addStateHint ? "add-user-state-hint" : undefined}
             >
-              {!isStateAdmin && <option value="">Not assigned</option>}
-              {SUPPORTED_STATES.map((s) => (
+              {!isStateAdmin && (
+                <option value="" disabled={addStateRequired}>
+                  {addStateRequired ? "Choose a state" : "Not assigned"}
+                </option>
+              )}
+              {(isStateAdmin ? SUPPORTED_STATES : addRole === "moderator" ? [] : stateChoices(addRole)).map((s) => (
                 <option key={s.code} value={s.code}>
                   {s.name}
                 </option>
@@ -716,7 +736,7 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
             </select>
             {addStateInvalid ? (
               <p id="add-user-state-error" className="gw-field__message user-management-field-error">
-                {STATELESS_ADMIN_ERROR}
+                {addStateProblem}
               </p>
             ) : addStateHint ? (
               <p id="add-user-state-hint" className="modal-description">{addStateHint}</p>

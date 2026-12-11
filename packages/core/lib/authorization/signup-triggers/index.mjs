@@ -14,7 +14,10 @@ const cognitoClient = new CognitoIdentityProviderClient({
 });
 
 const SUPPORTED_STATES = JSON.parse(process.env.SUPPORTED_STATES || "[]");
-const SUPPORTED_STATE_CODES = new Set(SUPPORTED_STATES.map((s) => String(s.code).toUpperCase()));
+// A user's state may be any US state (accountStateProblem in grantwell-shared, which this stack doesn't attach).
+const US_STATE_CODES = new Set(
+  [...JSON.parse(process.env.US_STATES || "[]"), ...SUPPORTED_STATES].map((s) => String(s.code).toUpperCase())
+);
 
 // States with their own GrantWell site: sign-up for them happens there, not here.
 const STATE_SITES = new Map(
@@ -33,14 +36,7 @@ function normalizeState(clientMetadata) {
   const raw = clientMetadata?.state;
   if (typeof raw !== "string") return "";
   const upper = raw.trim().toUpperCase();
-  return SUPPORTED_STATE_CODES.has(upper) ? upper : "";
-}
-
-function rejectsUnsupportedState(clientMetadata) {
-  const raw = clientMetadata?.state;
-  if (typeof raw !== "string") return false;
-  const trimmed = raw.trim();
-  return trimmed !== "" && !SUPPORTED_STATE_CODES.has(trimmed.toUpperCase());
+  return US_STATE_CODES.has(upper) ? upper : "";
 }
 
 export const handler = async (event) => {
@@ -52,10 +48,15 @@ export const handler = async (event) => {
       );
     }
 
-    if (rejectsUnsupportedState(event.request.clientMetadata)) {
-      throw new Error("Select a supported state.");
+    const requested = normalizeState(event.request.clientMetadata);
+    if (SINGLE_STATE) {
+      if (String(event.request.clientMetadata?.state ?? "").trim() && requested !== SINGLE_STATE) {
+        throw new Error("Select a supported state.");
+      }
+    } else if (!requested) {
+      throw new Error("Select your state.");
     }
-    const site = STATE_SITES.get(normalizeState(event.request.clientMetadata));
+    const site = STATE_SITES.get(requested);
     if (site) throw new Error(`${site.name} has its own GrantWell site. Create your account at ${site.url}.`);
     return event;
   }
@@ -80,7 +81,10 @@ export const handler = async (event) => {
     }
     const requested = normalizeState(event.request.clientMetadata);
     const state = SINGLE_STATE || (STATE_SITES.has(requested) ? "" : requested);
-    if (!state) return event;
+    if (!state) {
+      console.error("Failed to set custom:state at confirmation", { username: event.userName, error: "no usable state was sent" });
+      return event;
+    }
 
     try {
       await cognitoClient.send(

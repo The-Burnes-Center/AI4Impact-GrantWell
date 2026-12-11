@@ -8,6 +8,7 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import * as ses from 'aws-cdk-lib/aws-ses';
 import * as path from 'path';
 import { InstanceConfig, e2eBypassParameter, sesEmail, singleState, stateSites, supportedStatesEnv } from '../config/instance-config';
+import { usStatesEnv } from '../config/us-states';
 
 export interface AuthorizationStackProps {
   readonly config: InstanceConfig;
@@ -129,6 +130,7 @@ export class AuthorizationStack extends Construct {
       handler: 'index.handler',
       environment: {
         SUPPORTED_STATES: supportedStatesEnv(config),
+        US_STATES: usStatesEnv(),
         ...(props.turnstileSecretKey ? { TURNSTILE_SECRET_KEY: props.turnstileSecretKey } : { TURNSTILE_DISABLED: 'true' }),
         ...(singleState(config) && { SINGLE_STATE: singleState(config)!.code }),
         ...(stateSites(config).length && { STATE_SITES: JSON.stringify(stateSites(config)) }),

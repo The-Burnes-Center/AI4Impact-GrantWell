@@ -9,7 +9,7 @@ import {
 } from "@aws-sdk/client-cognito-identity-provider";
 import { BatchGetItemCommand, DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
-import { getSupportedStateCodes, scopeFromRoles, supportedStateCode, viewerRoles } from "grantwell-shared";
+import { ACCOUNT_STATE_MESSAGES, accountStateProblem, scopeFromRoles, supportedStateCode, usStateCode, viewerRoles } from "grantwell-shared";
 import { deleteUserData } from "./user-data.mjs";
 
 const cognitoClient = new CognitoIdentityProviderClient({
@@ -35,13 +35,6 @@ function isDeveloperManaged(roles) {
   return hasRole(roles, "Developer") || hasRole(roles, "Moderator");
 }
 
-// An Admin's authority is one state. With none (or an unknown one) on a multi-state deployment
-// it would have no authority at all, so no write may leave an Admin like that.
-function isStatelessAdmin(roles, state) {
-  return !SINGLE_STATE && hasRole(roles, "Admin") && !hasRole(roles, "Moderator") && !hasRole(roles, "Developer") && !state;
-}
-
-const SUPPORTED_STATE_CODES = getSupportedStateCodes();
 
 // A single-state deployment: every user belongs to this state, and there is no Moderator.
 const SINGLE_STATE = String(process.env.SINGLE_STATE || "").toUpperCase();
@@ -52,12 +45,10 @@ const SINGLE_STATE = String(process.env.SINGLE_STATE || "").toUpperCase();
 const MAX_LIST_PAGES = 50;
 const SCAN_TIME_RESERVE_MS = 8000;
 
-const STATELESS_ADMIN_MESSAGE = "Choose a state for an admin.";
 const UNCONFIRMED_MESSAGE =
   "This person hasn't confirmed their email yet. You can change their role or state once they have.";
 const ROLE_PRESET_MESSAGE = "rolePreset must be one of: user, admin, moderator, developer";
-const NO_MODERATOR_MESSAGE = "Moderator isn't available on a single-state deployment";
-const MODERATOR_STATE_MESSAGE = "Moderators cannot be scoped to a state";
+const STATE_CODE_MESSAGE = "state must be a two-letter US state code";
 
 const headers = {
   "Access-Control-Allow-Origin": "*",
@@ -128,16 +119,17 @@ async function handleCreate(scope, body) {
     return respond(400, { message: ROLE_PRESET_MESSAGE });
   }
   if (SINGLE_STATE && rolePreset === "moderator") {
-    return respond(400, { message: NO_MODERATOR_MESSAGE });
+    return respond(400, { message: ACCOUNT_STATE_MESSAGES.noModerator });
   }
   requireRoleAssignmentPermission(scope, rolePreset);
 
   const stateCode = resolveCreateState(scope, body.state);
   if (rolePreset === "moderator" && stateCode) {
-    return respond(400, { message: MODERATOR_STATE_MESSAGE });
+    return respond(400, { message: ACCOUNT_STATE_MESSAGES.moderatorState });
   }
-  if (isStatelessAdmin(roles, stateCode)) {
-    return respond(400, { message: STATELESS_ADMIN_MESSAGE });
+  const createProblem = accountStateProblem(roles, stateCode);
+  if (createProblem) {
+    return respond(400, { message: createProblem });
   }
 
   const userAttributes = [
@@ -214,7 +206,7 @@ async function handleUpdate(scope, actor, event, context) {
       return respond(400, { message: ROLE_PRESET_MESSAGE });
     }
     if (SINGLE_STATE && rolePreset === "moderator") {
-      return respond(400, { message: NO_MODERATOR_MESSAGE });
+      return respond(400, { message: ACCOUNT_STATE_MESSAGES.noModerator });
     }
     requireRoleAssignmentPermission(scope, rolePreset);
     userAttributes.push({ Name: "custom:role", Value: JSON.stringify(nextRoles) });
@@ -232,8 +224,8 @@ async function handleUpdate(scope, actor, event, context) {
 
   if (hasState && !SINGLE_STATE) {
     const requested = String(body.state == null ? "" : body.state).trim().toUpperCase();
-    if (requested && !SUPPORTED_STATE_CODES.has(requested)) {
-      return respond(400, { message: "state must be a supported state code or empty" });
+    if (requested && !usStateCode(requested)) {
+      return respond(400, { message: STATE_CODE_MESSAGE });
     }
     if (scope.kind === "stateAdmin" && requested !== scope.state) {
       return respond(403, { message: "State admins cannot change a user's state" });
@@ -250,7 +242,7 @@ async function handleUpdate(scope, actor, event, context) {
 
   // A moderator has no state; a leftover one would only mislead.
   if (nextRoles?.includes("Moderator") && nextState) {
-    return respond(400, { message: MODERATOR_STATE_MESSAGE });
+    return respond(400, { message: ACCOUNT_STATE_MESSAGES.moderatorState });
   }
   if (nextRoles?.includes("Moderator") && nextState === undefined && target.state) {
     nextState = "";
@@ -259,8 +251,9 @@ async function handleUpdate(scope, actor, event, context) {
 
   const finalRoles = nextRoles ?? target.roles;
   const finalState = nextState ?? target.state;
-  if (isStatelessAdmin(finalRoles, finalState)) {
-    return respond(400, { message: STATELESS_ADMIN_MESSAGE });
+  const updateProblem = accountStateProblem(finalRoles, finalState);
+  if (updateProblem) {
+    return respond(400, { message: updateProblem });
   }
 
   await assertNotLastPrivilegedUser(target, finalRoles, context);
@@ -501,8 +494,8 @@ function resolveCreateState(scope, rawState) {
   }
 
   const next = String(rawState == null ? "" : rawState).trim().toUpperCase();
-  if (next && !SUPPORTED_STATE_CODES.has(next)) {
-    const error = new Error("state must be a supported state code or empty");
+  if (next && !usStateCode(next)) {
+    const error = new Error(STATE_CODE_MESSAGE);
     error.statusCode = 400;
     throw error;
   }
@@ -644,7 +637,7 @@ function mapAttributes(username, status, enabled, rawAttributes) {
     status: status || "UNKNOWN",
     enabled: enabled !== false,
     roles: viewerRoles(attributes["custom:role"]),
-    state: supportedStateCode(attributes["custom:state"]),
+    state: usStateCode(attributes["custom:state"]),
   };
 }
 

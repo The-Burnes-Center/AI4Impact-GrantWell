@@ -42,6 +42,7 @@ interface StagedInstance {
   seo: Seo;
   branding: Branding;
   states: UsState[];
+  usStates?: UsState[];
   mfaDeadline?: string;
   mfaRequired?: true;
   emailDigest?: false;
@@ -63,6 +64,8 @@ const staged = Object.values(
 
 export const activeBranding: Branding = staged?.branding ?? defaultBranding;
 export const SUPPORTED_STATES: readonly UsState[] = staged?.states ?? [];
+/** Every state, DC and territory: what a user's state may be (core's lib/config/us-states.ts). */
+export const US_STATES: readonly UsState[] = staged?.usStates ?? SUPPORTED_STATES;
 /** Analytics runs on prod deployments only. */
 export const IS_PROD: boolean = staged?.stage === "prod";
 export const SEO_TITLE: string = staged?.seo?.title ?? activeBranding.appName;

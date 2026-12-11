@@ -1,5 +1,6 @@
 import { PasswordRequirements } from "./auth-types";
 import { TURNSTILE_SITE_KEY } from "./turnstile-config";
+import { SINGLE_STATE } from "../../common/states";
 
 export type AuthErrorContext =
   | "sign-in"
@@ -145,6 +146,11 @@ export function getResetPasswordValidationError(
   if (codeError) return codeError;
 
   return getPasswordValidationError(newPassword);
+}
+
+/** Matches the sign-up trigger's own message for a missing state. */
+export function getStateValidationError(state: string) {
+  return SINGLE_STATE || state ? null : "Select your state.";
 }
 
 export function getVerifySignUpValidationError(

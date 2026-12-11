@@ -22,6 +22,7 @@ process.env.SUPPORTED_STATES = JSON.stringify([
   { code: "CO", name: "Colorado" },
   { code: "MA", name: "Massachusetts" },
 ]);
+process.env.US_STATES = JSON.stringify([{ code: "CO" }, { code: "MA" }, { code: "TX" }]);
 process.env.STATE_SITES = JSON.stringify([{ state: "CO", url: "https://colorado.grantwell.us" }]);
 const { handler } = await import("../lib/authorization/signup-triggers/index.mjs");
 
@@ -49,12 +50,15 @@ describe("a state with its own site", () => {
     await expect(handler(event)).resolves.toBe(event);
   });
 
-  it("isn't set on an account when the confirmation asks for it", async () => {
+  it("isn't set on an account when the confirmation asks for it, and the alarm hears of it", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     for (const state of ["CO", " co "]) {
       const event = confirm(state);
       await expect(handler(event)).resolves.toBe(event);
     }
     expect(sent).toEqual([]);
+    expect(errors).toHaveBeenCalledWith("Failed to set custom:state at confirmation", expect.anything());
+    errors.mockRestore();
   });
 
   it("leaves the other states' confirmation alone", async () => {
@@ -84,5 +88,29 @@ describe("confirming an account that already has a state or role", () => {
       await expect(handler(event)).resolves.toBe(event);
     }
     expect(sent).toHaveLength(0);
+  });
+});
+
+describe("every new account's state", () => {
+  it("is required at sign-up, and any US state will do", async () => {
+    for (const state of ["", " ", "Massachusetts", "XX"]) {
+      await expect(handler(signUp(state))).rejects.toThrow("Select your state.");
+    }
+    await expect(handler({ triggerSource: "PreSignUp_SignUp", request: {} })).rejects.toThrow("Select your state.");
+    const event = signUp(" tx ");
+    await expect(handler(event)).resolves.toBe(event);
+  });
+
+  it("is saved at confirmation, whichever US state it is", async () => {
+    await handler(confirm("TX"));
+    expect(sent.map((c) => c.input.UserAttributes)).toEqual([[{ Name: "custom:state", Value: "TX" }]]);
+  });
+
+  it("raises the alarm when a confirmation brings none", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    await handler({ ...confirm(""), request: { userAttributes: { email: "a@x.org" } } });
+    expect(sent).toEqual([]);
+    expect(errors).toHaveBeenCalledWith("Failed to set custom:state at confirmation", expect.objectContaining({ username: "u1" }));
+    errors.mockRestore();
   });
 });

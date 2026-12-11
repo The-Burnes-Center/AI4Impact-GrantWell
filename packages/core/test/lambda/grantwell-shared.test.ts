@@ -7,6 +7,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 let shared: any;
 beforeAll(async () => {
   vi.stubEnv("SUPPORTED_STATES", JSON.stringify([{ code: "MA", name: "Massachusetts" }, { code: "RI", name: "Rhode Island" }]));
+  vi.stubEnv("US_STATES", JSON.stringify([{ code: "MA", name: "Massachusetts" }, { code: "RI", name: "Rhode Island" }, { code: "TX", name: "Texas" }]));
   vi.resetModules();
   shared = await import("grantwell-shared");
 });
@@ -130,6 +131,33 @@ describe("assertCanEditNofoOr403", () => {
   });
 });
 
+describe("accountStateProblem", () => {
+  it("needs a US state for a user, one of this deployment's for an admin, none for a moderator", () => {
+    const problem = (r: string[], state?: string) => shared.accountStateProblem(r, state);
+    expect(problem([], "TX")).toBeNull();
+    expect(problem(["User"], "ri")).toBeNull();
+    expect(problem([], undefined)).toBe("Choose a state for this user.");
+    expect(problem(["User"], "Massachusetts")).toBe("Choose a state for this user.");
+    expect(problem(["Admin"], "MA")).toBeNull();
+    expect(problem(["Admin"], "TX")).toBe("Choose a state for an admin.");
+    expect(problem(["Admin"], "")).toBe("Choose a state for an admin.");
+    expect(problem(["Moderator"], "")).toBeNull();
+    expect(problem(["Moderator", "PlatformAdmin"], undefined)).toBeNull();
+    expect(problem(["Moderator"], "MA")).toBe("Moderators cannot be scoped to a state");
+    expect(problem(["Developer"], "")).toBeNull();
+    expect(problem(["Developer"], "TX")).toBeNull();
+    expect(problem(["Developer"], "Texas")).toBe("Choose a state for this user.");
+  });
+
+  it("names any US state, and gives no scope for one this deployment doesn't serve", () => {
+    expect(shared.usStateCode(" tx ")).toBe("TX");
+    expect(shared.usStateCode("Texas")).toBe("");
+    expect(shared.stateNameFromCode("TX")).toBe("Texas");
+    expect(shared.stateCodeOf("TX")).toBe("");
+    expect(shared.resolveCallerScope(http({ "custom:role": roles("User"), "custom:state": "TX" }))).toEqual({ role: "user", state: "" });
+  });
+});
+
 describe("single-state deployment", () => {
   const ddb = mockClient(DynamoDBClient);
   const deps = () => ({ client: new DynamoDBClient({}), GetItemCommand, marshall, unmarshall });
@@ -154,6 +182,12 @@ describe("single-state deployment", () => {
   it("still denies users, and changes nothing on a multi-state deployment", () => {
     expect(single.canEditAnyNofo({ role: "user", state: "MA" })).toBe(false);
     expect(shared.canEditAnyNofo({ role: "stateAdmin", state: "MA" })).toBe(false);
+  });
+
+  it("needs no stored state, and allows no moderator", () => {
+    expect(single.accountStateProblem([], "")).toBeNull();
+    expect(single.accountStateProblem(["Admin"], undefined)).toBeNull();
+    expect(single.accountStateProblem(["Moderator"], "")).toBe("Moderator isn't available on a single-state deployment");
   });
 
   it("puts everyone in the state, whatever their stored state says", () => {
