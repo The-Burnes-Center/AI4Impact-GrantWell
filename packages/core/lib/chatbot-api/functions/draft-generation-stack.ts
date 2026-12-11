@@ -45,7 +45,7 @@ export interface DraftGenerationStackProps extends cdk.NestedStackProps {
   readonly userDocumentTable: Table;
   readonly haikuDocCheckProfileArn: string;
   readonly supportedStatesEnv: string;
-  readonly legacyStatelessAdminIsPlatform: string;
+  readonly singleStateEnv: Record<string, string>;
   /** Haiku profile for the plan step's check of which sections have material. */
   readonly haikuDraftPlanProfileArn: string;
   /** Assemble gives back the day's application when a draft had nothing to write from. */
@@ -110,7 +110,7 @@ export class DraftGenerationStack extends cdk.NestedStack {
           USER_DOCUMENT_TABLE_NAME: props.userDocumentTable.tableName,
           DOC_CHECK_MODEL_ID: props.haikuDocCheckProfileArn,
           SUPPORTED_STATES: props.supportedStatesEnv,
-          LEGACY_STATELESS_ADMIN_IS_PLATFORM: props.legacyStatelessAdminIsPlatform,
+          ...props.singleStateEnv,
           MATCH_MODEL_ID: props.haikuDraftPlanProfileArn,
           DRAFT_TABLE_NAME: props.draftTable.tableName,
         },

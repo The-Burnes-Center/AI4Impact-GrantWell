@@ -10,9 +10,9 @@
  *
  * Auth differs by field because the two serve opposite scopes:
  *   - note: overlays a federal NOFO. `state` is stamped from the caller's JWT (state admins write
- *     only their own); developers/stateless admins may target any state via `?state=`.
+ *     only their own); developers and moderators may target any state via `?state=`.
  *   - customQuestions: overlays a *state* NOFO, so `state` is derived from the NOFO itself and edit
- *     authority is enforced with assertCanEditNofo — dev/regularAdmin edit any, a state admin only
+ *     authority is enforced with assertCanEditNofo — dev/moderator edit any, a state admin only
  *     its own state's NOFO.
  *
  *   GET    /nofo-overlay?nofoName=...                    -> the relevant overlay row
@@ -62,7 +62,7 @@ export const handler = async (event) => {
     const { scope, state: nofoState } = await readNofoScope(scopeDeps, METADATA_TABLE, nofoName);
 
     // A PUT carrying customQuestions targets a *state* NOFO's row: the state is the NOFO's own, and
-    // edit authority is enforced with assertCanEditNofo (dev/regularAdmin any; state admin own only).
+    // edit authority is enforced with assertCanEditNofo (dev/moderator any; state admin own only).
     const body = method === "PUT" ? parseBody(event.body) : {};
     if (method === "PUT" && Array.isArray(body.customQuestions)) {
       return await handleCustomQuestionsPut(nofoName, scope, nofoState, callerScope, body);
@@ -77,7 +77,7 @@ export const handler = async (event) => {
     }
 
     // note-overlay path: applies only to federal NOFOs. `state` is the caller's (or ?state= for
-    // developers/stateless admins), never the NOFO's.
+    // developers and moderators), never the NOFO's.
     const targetState = resolveTargetState(event, callerScope);
     if (!targetState) {
       return jsonResponse(400, {
@@ -160,7 +160,7 @@ function readNofoName(event, method) {
 
 function resolveTargetState(event, callerScope) {
   if (callerScope.role === "stateAdmin") return callerScope.state;
-  // developer / regularAdmin may target any state explicitly.
+  // developer / moderator may target any state explicitly.
   const requested = String(event.queryStringParameters?.state || "").trim().toUpperCase();
   return requested || "";
 }

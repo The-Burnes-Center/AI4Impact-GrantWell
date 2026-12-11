@@ -1,4 +1,4 @@
-export type UserRolePreset = "user" | "admin" | "platformadmin" | "developer";
+export type UserRolePreset = "user" | "admin" | "moderator" | "developer";
 
 export {
   SUPPORTED_STATES,

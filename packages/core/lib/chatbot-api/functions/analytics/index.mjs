@@ -13,6 +13,7 @@ import {
   resolveCallerScope,
   getSupportedStateCodes,
   stateNameFromCode,
+  stateCodeOf,
 } from "grantwell-shared";
 
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || "us-east-1" });
@@ -58,7 +59,7 @@ export const handler = async (event) => {
   try {
     const scope = resolveCallerScope(event);
     const windowDays = normalizeWindow(event.queryStringParameters?.window);
-    // A state admin is always locked to their own state. Developers/regular admins default to all
+    // A state admin is always locked to their own state. Developers and moderators default to all
     // states, but may narrow to one via ?state=XX (ignored if not a supported code).
     const supported = getSupportedStateCodes();
     const requestedState = String(event.queryStringParameters?.state || "").trim().toUpperCase();
@@ -242,7 +243,7 @@ async function countRegisteredByState() {
       const attrs = Object.fromEntries(
         (user.Attributes || []).map((a) => [a.Name, a.Value || ""])
       );
-      const state = String(attrs["custom:state"] || "").trim().toUpperCase();
+      const state = stateCodeOf(attrs["custom:state"]);
       const key = state || "UNASSIGNED";
       counts[key] = (counts[key] || 0) + 1;
     }

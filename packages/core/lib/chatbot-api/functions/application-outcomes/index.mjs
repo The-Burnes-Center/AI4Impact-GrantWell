@@ -23,6 +23,7 @@ import {
   jsonResponse,
   requireAdmin,
   resolveCallerScope,
+  stateCodeOf,
 } from "grantwell-shared";
 
 const region = process.env.AWS_REGION || "us-east-1";
@@ -103,7 +104,7 @@ function parseBody(body) {
 
 // Single-state deployments give every user the state at sign-in, so the claim is enough there too.
 function callerState(event) {
-  const state = String(event.requestContext?.authorizer?.jwt?.claims?.["custom:state"] || "").trim().toUpperCase();
+  const state = stateCodeOf(event.requestContext?.authorizer?.jwt?.claims?.["custom:state"]);
   return getSupportedStateCodes().has(state) ? state : "";
 }
 
@@ -366,7 +367,6 @@ async function adminList(event) {
   const forbidden = requireAdmin(event);
   if (forbidden) return forbidden;
   const scope = resolveCallerScope(event);
-  if (scope.role === "unscopedAdmin") return jsonResponse(403, { error: "Forbidden: no state assigned" });
   const requested = String(event.queryStringParameters?.state || "").trim().toUpperCase();
   const stateFilter =
     scope.role === "stateAdmin" ? scope.state : getSupportedStateCodes().has(requested) ? requested : null;

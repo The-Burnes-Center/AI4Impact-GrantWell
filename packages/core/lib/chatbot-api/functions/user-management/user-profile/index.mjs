@@ -4,7 +4,7 @@ import {
   UpdateItemCommand,
 } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
-import { touchLastActive } from "grantwell-shared";
+import { touchLastActive, stateCodeOf } from "grantwell-shared";
 
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || "us-east-1" });
 
@@ -88,7 +88,7 @@ function getUserContext(event) {
   }
   return {
     userId: String(userId),
-    state: String(claims["custom:state"] || "").trim().toUpperCase(),
+    state: stateCodeOf(claims["custom:state"]),
   };
 }
 

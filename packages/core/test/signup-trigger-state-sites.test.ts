@@ -62,3 +62,27 @@ describe("a state with its own site", () => {
     expect(sent.map((c) => c.input.UserAttributes)).toEqual([[{ Name: "custom:state", Value: "MA" }]]);
   });
 });
+
+describe("confirming an account that already has a state or role", () => {
+  const confirmWith = (state: string, userAttributes: Record<string, string>) => ({
+    ...confirm(state),
+    request: { clientMetadata: { state }, userAttributes },
+  });
+
+  it("sets the requested state on a fresh sign-up", async () => {
+    await handler(confirmWith("MA", { email: "a@x.org" }));
+    expect(sent.map((c) => c.input.UserAttributes)).toEqual([[{ Name: "custom:state", Value: "MA" }]]);
+  });
+
+  it("keeps the state and role an admin gave it before confirmation", async () => {
+    for (const attributes of [
+      { "custom:role": '["Admin"]', "custom:state": "CO" },
+      { "custom:role": '["Admin"]' },
+      { "custom:state": "CO" },
+    ]) {
+      const event = confirmWith("MA", attributes);
+      await expect(handler(event)).resolves.toBe(event);
+    }
+    expect(sent).toHaveLength(0);
+  });
+});

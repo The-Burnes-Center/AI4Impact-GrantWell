@@ -53,7 +53,7 @@ const STATE_NAMES = Object.fromEntries(SUPPORTED_STATES.map((s) => [s.code, s.na
 
 const APPLICATIONS_PER_DAY = Number(process.env.APPLICATIONS_PER_DAY) || 10;
 
-const CAP_EXEMPT_ROLES = ["Admin", "PlatformAdmin", "Developer"];
+const CAP_EXEMPT_ROLES = ["Admin", "Moderator", "Developer"];
 
 const MAX_INPUT_CHARS = 10000;
 
@@ -64,11 +64,11 @@ const GRANT_IN_REVIEW_MESSAGE = "This grant is being reviewed and will be back s
 const SINGLE_STATE = String(process.env.SINGLE_STATE || "").trim().toUpperCase();
 
 /**
- * Developers, platform admins, and a state admin for their own state's grant open held grants, as
+ * Developers, moderators, and a state admin for their own state's grant open held grants, as
  * does any admin of a single-state site.
  */
 function opensGrantInReview(callerScope, row) {
-  if (callerScope.role === "developer" || callerScope.role === "regularAdmin") return true;
+  if (callerScope.role === "developer" || callerScope.role === "moderator") return true;
   if (callerScope.role !== "stateAdmin") return false;
   if (SINGLE_STATE !== "" && callerScope.state === SINGLE_STATE) return true;
   return row?.scope === "state" && Boolean(row.state) && row.state === callerScope.state;
@@ -124,30 +124,24 @@ function parseRoles(raw) {
   }
 }
 
-// Platform authority comes from the explicit PlatformAdmin role; this flag keeps pre-migration
-// stateless admins working and must stay on until every pool is migrated.
-const LEGACY_STATELESS_ADMIN_IS_PLATFORM =
-  String(process.env.LEGACY_STATELESS_ADMIN_IS_PLATFORM ?? "true").toLowerCase() !== "false";
-
 function resolveCallerScope(event) {
   const claims = event?.requestContext?.authorizer?.jwt?.claims || {};
   const roles = parseRoles(claims["custom:role"]);
   const stateRaw = String(claims["custom:state"] || "").trim().toUpperCase();
-  const state = SUPPORTED_STATE_CODES.has(stateRaw) ? stateRaw : "";
+  const state = SINGLE_STATE || (SUPPORTED_STATE_CODES.has(stateRaw) ? stateRaw : "");
 
+  // Same rule as scopeFromRoles in grantwell-shared, which this function doesn't attach.
   if (roles.includes("Developer")) return { role: "developer", state };
-  if (roles.includes("PlatformAdmin")) return { role: "regularAdmin", state: "" };
+  if (roles.includes("Moderator")) return { role: "moderator", state: "" };
   if (roles.includes("Admin")) {
+    if (SINGLE_STATE) return { role: "stateAdmin", state: SINGLE_STATE };
     if (state) return { role: "stateAdmin", state };
-    return LEGACY_STATELESS_ADMIN_IS_PLATFORM
-      ? { role: "regularAdmin", state: "" }
-      : { role: "unscopedAdmin", state: "" };
   }
   return { role: "user", state };
 }
 
 function assertUserCanAccessNofo(callerScope, nofoScope, nofoState) {
-  if (callerScope.role === "developer" || callerScope.role === "regularAdmin") return;
+  if (callerScope.role === "developer" || callerScope.role === "moderator") return;
   if (nofoScope === "federal") return;
   if (nofoScope === "state" && nofoState && nofoState === callerScope.state) return;
 
@@ -340,8 +334,8 @@ export const handler = async (event) => {
           body: JSON.stringify({
             error: "ACCESS_DENIED_STATE",
             message: nofoScopeRow
-              ? `This grant is specific to ${stateName}. Please contact a platform administrator to request access.`
-              : "We couldn't confirm your access to this grant. Please contact a platform administrator to request access.",
+              ? `This grant is specific to ${stateName}. Please contact an administrator to request access.`
+              : "We couldn't confirm your access to this grant. Please contact an administrator to request access.",
             userState: authError.userState,
             nofoState: authError.nofoState,
             cta: { label: "Go back to home", target: "/home" },

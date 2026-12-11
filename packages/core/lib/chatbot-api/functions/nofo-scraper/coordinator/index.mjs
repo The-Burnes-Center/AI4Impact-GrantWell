@@ -148,7 +148,7 @@ export const handler = async (event) => {
   const forbidden = requireAdmin(event);
   if (forbidden) return forbidden;
   if (event?.requestContext && !canEditAnyNofo(resolveCallerScope(event))) {
-    return jsonResponse(403, { error: "Forbidden: only a developer or platform admin can run the scraper" });
+    return jsonResponse(403, { error: "Forbidden: only a developer or moderator can run the scraper" });
   }
 
   if (!API_KEY) throw new Error('GRANTS_GOV_API_KEY not set');

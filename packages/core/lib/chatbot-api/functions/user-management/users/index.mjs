@@ -25,26 +25,19 @@ const PROFILE_FORM_ENABLED = process.env.PROFILE_FORM_ENABLED === "true";
 const ALLOWED_ROLE_PRESETS = new Map([
   ["user", ["User"]],
   ["admin", ["Admin"]],
-  ["platformadmin", ["PlatformAdmin"]],
+  ["moderator", ["Moderator"]],
   ["developer", ["Developer"]],
 ]);
 
-// Platform authority is the explicit PlatformAdmin role. Pre-migration accounts (Admin with
-// no state) still count while this flag is on; it must stay on until every pool is migrated.
-const LEGACY_STATELESS_ADMIN_IS_PLATFORM =
-  String(process.env.LEGACY_STATELESS_ADMIN_IS_PLATFORM ?? "true").toLowerCase() !== "false";
-
-function isPlatformAdmin(roles, state) {
-  if (hasRole(roles, "PlatformAdmin")) return true;
-  return LEGACY_STATELESS_ADMIN_IS_PLATFORM && hasRole(roles, "Admin") && !state;
+// Who only a developer may create, change or delete.
+function isDeveloperManaged(roles) {
+  return hasRole(roles, "Developer") || hasRole(roles, "Moderator");
 }
 
-// Who only a developer may create, change or delete. A stateless Admin counts whatever the legacy
-// flag says, so no flag setting lets a non-developer mint or remove one. On a single-state
-// deployment the state is implied, so a stateless Admin there is an ordinary admin.
-function isDeveloperManaged(roles, state) {
-  if (hasRole(roles, "Developer") || hasRole(roles, "PlatformAdmin")) return true;
-  return !SINGLE_STATE && hasRole(roles, "Admin") && !state;
+// An Admin's authority is one state. With none (or an unknown one) on a multi-state deployment
+// it would have no authority at all, so no write may leave an Admin like that.
+function isStatelessAdmin(roles, state) {
+  return !SINGLE_STATE && hasRole(roles, "Admin") && !hasRole(roles, "Moderator") && !hasRole(roles, "Developer") && !state;
 }
 
 // SUPPORTED_STATES is serialized as [{code,name},...]; extract the codes.
@@ -54,15 +47,8 @@ const SUPPORTED_STATE_CODES = new Set(
   )
 );
 
-// A single-state deployment: every user belongs to this state, and there is no Platform Admin.
+// A single-state deployment: every user belongs to this state, and there is no Moderator.
 const SINGLE_STATE = String(process.env.SINGLE_STATE || "").toUpperCase();
-
-const LEGACY_NAME_TO_CODE = {
-  "california": "CA",
-  "colorado": "CO",
-  "massachusetts": "MA",
-  "rhode island": "RI",
-};
 
 // ListUsers returns users in no defined order, can't filter by custom attributes and can't match
 // substrings, so the list is built from every page, then filtered and sorted in memory.
@@ -70,16 +56,18 @@ const LEGACY_NAME_TO_CODE = {
 const MAX_LIST_PAGES = 50;
 const SCAN_TIME_RESERVE_MS = 8000;
 
+// Same check as stateCodeOf in grantwell-shared, which this function doesn't attach.
 function normalizeStoredStateCode(raw) {
-  const trimmed = String(raw || "").trim();
-  if (!trimmed) return "";
-  const upper = trimmed.toUpperCase();
-  if (SUPPORTED_STATE_CODES.has(upper)) return upper;
-  return LEGACY_NAME_TO_CODE[trimmed.toLowerCase()] || "";
+  const code = String(raw || "").trim().toUpperCase();
+  return SUPPORTED_STATE_CODES.has(code) ? code : "";
 }
 
-const STATELESS_ADMIN_MESSAGE =
-  "Choose a state for an admin. An admin with no state has platform access, which only a developer can grant.";
+const STATELESS_ADMIN_MESSAGE = "Choose a state for an admin.";
+const UNCONFIRMED_MESSAGE =
+  "This person hasn't confirmed their email yet. You can change their role or state once they have.";
+const ROLE_PRESET_MESSAGE = "rolePreset must be one of: user, admin, moderator, developer";
+const NO_MODERATOR_MESSAGE = "Moderator isn't available on a single-state deployment";
+const MODERATOR_STATE_MESSAGE = "Moderators cannot be scoped to a state";
 
 const headers = {
   "Access-Control-Allow-Origin": "*",
@@ -132,7 +120,7 @@ export const handler = async (event, context) => {
 async function handleList(scope, event, context) {
   const query = normalizeSearchQuery(event.queryStringParameters?.query);
   const { users, truncated } = await scanUsers(
-    (user) => (scope.kind !== "stateAdmin" || user.state === scope.state) && matchesSearchQuery(user, query),
+    (user) => (scope.kind !== "stateAdmin" || (SINGLE_STATE || user.state) === scope.state) && matchesSearchQuery(user, query),
     context
   );
   return respond(200, { users, nextPaginationToken: null, pageSize: users.length, truncated });
@@ -147,19 +135,19 @@ async function handleCreate(scope, body) {
   const rolePreset = String(body.rolePreset ?? "user").trim().toLowerCase();
   const roles = ALLOWED_ROLE_PRESETS.get(rolePreset);
   if (!roles) {
-    return respond(400, { message: "rolePreset must be one of: user, admin, platformadmin, developer" });
+    return respond(400, { message: ROLE_PRESET_MESSAGE });
   }
-  if (SINGLE_STATE && rolePreset === "platformadmin") {
-    return respond(400, { message: "Platform Admin isn't available on a single-state deployment" });
+  if (SINGLE_STATE && rolePreset === "moderator") {
+    return respond(400, { message: NO_MODERATOR_MESSAGE });
   }
   requireRoleAssignmentPermission(scope, rolePreset);
 
   const stateCode = resolveCreateState(scope, body.state);
-  if (rolePreset === "platformadmin" && stateCode) {
-    return respond(400, { message: "Platform administrators cannot be scoped to a state" });
+  if (rolePreset === "moderator" && stateCode) {
+    return respond(400, { message: MODERATOR_STATE_MESSAGE });
   }
-  if (scope.kind !== "developer" && isDeveloperManaged(roles, stateCode)) {
-    return respond(403, { message: STATELESS_ADMIN_MESSAGE });
+  if (isStatelessAdmin(roles, stateCode)) {
+    return respond(400, { message: STATELESS_ADMIN_MESSAGE });
   }
 
   const userAttributes = [
@@ -212,14 +200,18 @@ async function handleUpdate(scope, actor, event, context) {
   if (!target) {
     return respond(404, { message: "User not found" });
   }
-  // Changing your own role/state through this API is never allowed: it would let
-  // a state admin clear their own state and become a platform admin.
+  // Changing your own role or state is never allowed: an admin could move into another state.
   if (isSelf(actor, target)) {
     return respond(403, {
       message: "You cannot change your own role or state. Ask another administrator.",
     });
   }
   assertCanManageTarget(scope, target);
+  // Confirming sign-up sets the state the client asks for, so a role given before then could be
+  // carried into another state.
+  if (target.status === "UNCONFIRMED") {
+    return respond(409, { message: UNCONFIRMED_MESSAGE });
+  }
 
   const userAttributes = [];
   let nextRoles;
@@ -229,12 +221,10 @@ async function handleUpdate(scope, actor, event, context) {
     const rolePreset = String(body.rolePreset || "").trim().toLowerCase();
     nextRoles = ALLOWED_ROLE_PRESETS.get(rolePreset);
     if (!nextRoles) {
-      return respond(400, {
-        message: "rolePreset must be one of: user, admin, platformadmin, developer",
-      });
+      return respond(400, { message: ROLE_PRESET_MESSAGE });
     }
-    if (SINGLE_STATE && rolePreset === "platformadmin") {
-      return respond(400, { message: "Platform Admin isn't available on a single-state deployment" });
+    if (SINGLE_STATE && rolePreset === "moderator") {
+      return respond(400, { message: NO_MODERATOR_MESSAGE });
     }
     requireRoleAssignmentPermission(scope, rolePreset);
     userAttributes.push({ Name: "custom:role", Value: JSON.stringify(nextRoles) });
@@ -262,32 +252,28 @@ async function handleUpdate(scope, actor, event, context) {
     userAttributes.push({ Name: "custom:state", Value: nextState });
   }
 
-  // A state admin's writes always pin the user to their state, even on a role-only
-  // change, so a stateless user can't be promoted into a platform admin.
+  // A state admin's writes always pin the user to their own state, even on a role-only change.
   if (scope.kind === "stateAdmin" && nextState === undefined) {
     nextState = scope.state;
     userAttributes.push({ Name: "custom:state", Value: nextState });
   }
 
-  // PlatformAdmin is inherently stateless; a leftover state claim would otherwise resolve
-  // the account to stateAdmin and silently narrow its authority.
-  if (nextRoles?.includes("PlatformAdmin") && nextState) {
-    return respond(400, {
-      message: "Platform administrators cannot be scoped to a state",
-    });
+  // A moderator has no state; a leftover one would only mislead.
+  if (nextRoles?.includes("Moderator") && nextState) {
+    return respond(400, { message: MODERATOR_STATE_MESSAGE });
   }
-  if (nextRoles?.includes("PlatformAdmin") && nextState === undefined && target.state) {
+  if (nextRoles?.includes("Moderator") && nextState === undefined && target.state) {
     nextState = "";
     userAttributes.push({ Name: "custom:state", Value: "" });
   }
 
   const finalRoles = nextRoles ?? target.roles;
   const finalState = nextState ?? target.state;
-  if (scope.kind !== "developer" && isDeveloperManaged(finalRoles, finalState)) {
-    return respond(403, { message: STATELESS_ADMIN_MESSAGE });
+  if (isStatelessAdmin(finalRoles, finalState)) {
+    return respond(400, { message: STATELESS_ADMIN_MESSAGE });
   }
 
-  await assertNotLastPrivilegedUser(target, finalRoles, finalState, context);
+  await assertNotLastPrivilegedUser(target, finalRoles, context);
 
   await cognitoClient.send(
     new AdminUpdateUserAttributesCommand({
@@ -317,7 +303,7 @@ async function handleDelete(scope, actor, event, context) {
     return respond(403, { message: "You cannot delete your own account" });
   }
   assertCanManageTarget(scope, target);
-  await assertNotLastPrivilegedUser(target, [], "", context);
+  await assertNotLastPrivilegedUser(target, [], context);
 
   // Data first: once the account is gone, its sub can no longer be looked up for a retry.
   const removed = await deleteUserData({ sub: target.sub, username: target.username });
@@ -405,18 +391,17 @@ function getActorContext(event) {
   };
 }
 
-// Developer wins over a state claim; an Admin with a state is scoped to it.
+// Developer wins over a state claim; an Admin is scoped to their state and has no authority without one.
 function getActorScope(actor) {
   if (hasRole(actor.roles, "Developer")) {
     return { kind: "developer", state: "" };
   }
-  if (isPlatformAdmin(actor.roles, actor.state)) {
-    return { kind: "platformAdmin", state: "" };
+  if (hasRole(actor.roles, "Moderator")) {
+    return { kind: "moderator", state: "" };
   }
   if (hasRole(actor.roles, "Admin")) {
-    return actor.state
-      ? { kind: "stateAdmin", state: actor.state }
-      : { kind: "none", state: "" };
+    const state = SINGLE_STATE || actor.state;
+    if (state) return { kind: "stateAdmin", state };
   }
   return { kind: "none", state: "" };
 }
@@ -446,19 +431,19 @@ function assertCanManageTarget(scope, target) {
     return;
   }
 
-  // Only a developer may manage another developer or a platform admin.
+  // Only a developer may manage another developer or a moderator.
   if (hasRole(target.roles, "Developer")) {
     const error = new Error("Only developers can manage developer accounts");
     error.statusCode = 403;
     throw error;
   }
-  if (isDeveloperManaged(target.roles, target.state)) {
-    const error = new Error("Only developers can manage platform administrator accounts");
+  if (isDeveloperManaged(target.roles)) {
+    const error = new Error("Only developers can manage moderator accounts");
     error.statusCode = 403;
     throw error;
   }
 
-  if (scope.kind === "stateAdmin" && target.state !== scope.state) {
+  if (scope.kind === "stateAdmin" && (SINGLE_STATE || target.state) !== scope.state) {
     const error = new Error("You can only manage users in your state");
     error.statusCode = 403;
     throw error;
@@ -471,37 +456,33 @@ function requireRoleAssignmentPermission(scope, rolePreset) {
     error.statusCode = 403;
     throw error;
   }
-  // Platform admin is unrestricted cross-state authority, so it is developer-grantable only:
-  // a state admin must not be able to mint one and escape their own scoping.
-  if (rolePreset === "platformadmin" && scope.kind !== "developer") {
-    const error = new Error("Only developers can assign platform administrator access");
+  // A moderator has authority over every state, so only a developer may grant it.
+  if (rolePreset === "moderator" && scope.kind !== "developer") {
+    const error = new Error("Only developers can assign moderator access");
     error.statusCode = 403;
     throw error;
   }
 }
 
-// Guards against locking the org out by removing its last developer or last platform admin.
-// nextRoles/nextState describe the account after the change; [] and "" for a delete.
-async function assertNotLastPrivilegedUser(target, nextRoles, nextState, context) {
+// Guards against locking the org out by removing its last developer or last moderator.
+// nextRoles describes the account after the change; [] for a delete.
+async function assertNotLastPrivilegedUser(target, nextRoles, context) {
   const losesDeveloper = hasRole(target.roles, "Developer") && !hasRole(nextRoles, "Developer");
-  // A single-state write pins the state, which is implied there anyway; only a role change counts.
-  const losesPlatformAdmin =
-    isPlatformAdmin(target.roles, target.state) &&
-    !isPlatformAdmin(nextRoles, SINGLE_STATE ? target.state : nextState);
+  const losesModerator = hasRole(target.roles, "Moderator") && !hasRole(nextRoles, "Moderator");
 
-  if (!losesDeveloper && !losesPlatformAdmin) {
+  if (!losesDeveloper && !losesModerator) {
     return;
   }
 
-  const { developers, platformAdmins } = await countPrivilegedUsers(context);
+  const { developers, moderators } = await countPrivilegedUsers(context);
 
   if (losesDeveloper && developers <= 1) {
     const error = new Error("Cannot remove the last developer");
     error.statusCode = 409;
     throw error;
   }
-  if (losesPlatformAdmin && platformAdmins <= 1) {
-    const error = new Error("Cannot remove the last platform administrator");
+  if (losesModerator && moderators <= 1) {
+    const error = new Error("Cannot remove the last moderator");
     error.statusCode = 409;
     throw error;
   }
@@ -511,13 +492,13 @@ async function assertNotLastPrivilegedUser(target, nextRoles, nextState, context
 // change is refused rather than risk removing the last one.
 async function countPrivilegedUsers(context) {
   let developers = 0;
-  let platformAdmins = 0;
+  let moderators = 0;
   let paginationToken;
 
   do {
     if (outOfTime(context)) {
       const error = new Error(
-        "Couldn't check that another developer or platform administrator remains. Try again."
+        "Couldn't check that another developer or moderator remains. Try again."
       );
       error.statusCode = 503;
       throw error;
@@ -533,14 +514,14 @@ async function countPrivilegedUsers(context) {
       const mapped = mapCognitoUser(user);
       if (hasRole(mapped.roles, "Developer")) {
         developers += 1;
-      } else if (isPlatformAdmin(mapped.roles, mapped.state)) {
-        platformAdmins += 1;
+      } else if (hasRole(mapped.roles, "Moderator")) {
+        moderators += 1;
       }
     }
     paginationToken = response.PaginationToken;
   } while (paginationToken);
 
-  return { developers, platformAdmins };
+  return { developers, moderators };
 }
 
 function outOfTime(context) {

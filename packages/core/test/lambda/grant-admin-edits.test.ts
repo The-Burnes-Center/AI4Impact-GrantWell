@@ -71,10 +71,10 @@ describe("changing a grant's status", () => {
     expect((await setStatus(as(["Admin"], "MA"), "MA Grant")).statusCode).toBe(200);
   });
 
-  it("still lets a Developer or platform admin change a grant that records no scope", async () => {
+  it("still lets a Developer or moderator change a grant that records no scope", async () => {
     rows["Old Grant"] = { nofo_name: "Old Grant", status: "active" };
     expect((await setStatus(as(["Developer"]), "Old Grant")).statusCode).toBe(200);
-    expect((await setStatus(as(["PlatformAdmin"]), "Old Grant")).statusCode).toBe(200);
+    expect((await setStatus(as(["Moderator"]), "Old Grant")).statusCode).toBe(200);
   });
 });
 

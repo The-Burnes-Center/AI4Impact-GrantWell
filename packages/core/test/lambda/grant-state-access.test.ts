@@ -260,10 +260,10 @@ describe("grants held for review", () => {
     expect(ws.commandCalls(DeleteConnectionCommand)).toHaveLength(2);
   });
 
-  it("chat still answers a Developer and a platform admin on a grant in review", async () => {
+  it("chat still answers a Developer and a moderator on a grant in review", async () => {
     signedInAs("Developer", "MA");
     await chat("Held Grant/");
-    signedInAs("PlatformAdmin", "");
+    signedInAs("Moderator", "");
     await chat("Held Grant/");
     expect(posted()).not.toContain(IN_REVIEW);
     expect(answered()).toHaveLength(2);
@@ -400,9 +400,9 @@ describe("grants held for review", () => {
     expect(body.data.ProjectNarrativeSections).toEqual([{ item: "Need", id: "need" }]);
   });
 
-  it("the summary still opens a grant in review for a Developer and a platform admin", async () => {
+  it("the summary still opens a grant in review for a Developer and a moderator", async () => {
     expect((await landing(summaryHandler, signedInAs("Developer", "MA"), "Held Grant/summary.json")).statusCode).toBe(200);
-    expect((await landing(summaryHandler, signedInAs("PlatformAdmin", ""), "Held Grant/summary.json")).statusCode).toBe(200);
+    expect((await landing(summaryHandler, signedInAs("Moderator", ""), "Held Grant/summary.json")).statusCode).toBe(200);
   });
 
   const HELD_QUESTIONS = { questions: [{ id: 1, question: "Who will you serve?", helpText: "Unconfirmed guidance." }] };
@@ -435,7 +435,7 @@ describe("grants held for review", () => {
     serveQuestions();
     for (const [role, state, grant] of [
       ["Developer", "MA", "Held Grant"],
-      ["PlatformAdmin", "", "Held Grant"],
+      ["Moderator", "", "Held Grant"],
       ["Admin", "MA", "New Grant"],
     ]) {
       const res = await landing(questionsHandler, signedInAs(role, state), `${grant}/questions.json`);

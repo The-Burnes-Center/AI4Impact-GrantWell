@@ -67,8 +67,8 @@ describe("parseRoleClaim", () => {
     expect(parseRoleClaim("{}")).toEqual([]);
   });
 
-  it("labels PlatformAdmin for people and passes unknown roles through", () => {
-    expect(roleLabel("PlatformAdmin")).toBe("Platform admin");
+  it("labels Moderator for people and passes unknown roles through", () => {
+    expect(roleLabel("Moderator")).toBe("Moderator");
     expect(roleLabel("Auditor")).toBe("Auditor");
   });
 });

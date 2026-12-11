@@ -24,19 +24,19 @@ const EMAIL_PATTERN = /\S+@\S+\.\S+/;
 
 type RoleOption = { value: UserRolePreset; label: string; requiresDeveloper?: boolean };
 
-// Platform admin spans states, so a single-state deployment has none.
+// A moderator spans states, so a single-state deployment has none.
 const allRoleOptions: RoleOption[] = ([
   { value: "user", label: "User" },
   { value: "admin", label: "Admin" },
-  { value: "platformadmin", label: "Platform admin", requiresDeveloper: true },
+  { value: "moderator", label: "Moderator", requiresDeveloper: true },
   { value: "developer", label: "Developer", requiresDeveloper: true },
-] as RoleOption[]).filter((option) => !(SINGLE_STATE && option.value === "platformadmin"));
+] as RoleOption[]).filter((option) => !(SINGLE_STATE && option.value === "moderator"));
 
 const ROLE_DEFINITIONS: Record<UserRolePreset, string> = {
   user: "Browse grants, view requirements, and draft applications. No admin access.",
   admin: "Everything a user can do, plus the Admin dashboard: manage grants, review processing, and manage user roles (User or Admin only). Scoped to their assigned state.",
-  platformadmin: "An admin with no state restriction: manages grants and users across every state. Cannot be scoped to a state.",
-  developer: "Everything a platform admin can do, plus manage feature rollouts and assign any role, including Developer.",
+  moderator: "For the team that runs GrantWell: manages grants and users in every state. Not tied to a state.",
+  developer: "Everything a moderator can do, plus manage feature rollouts and assign any role, including Developer.",
 };
 
 const PAGE_SIZE_OPTIONS = [25, 50, 100];
@@ -60,12 +60,10 @@ function statusTag(user: ManagedUser): { label: string; tone: "success" | "info"
 
 const nameOf = (user: ManagedUser) => user.email || user.username;
 
-// An admin with no state has platform access, so only a developer may make, change or remove one.
-// A single-state deployment implies the state.
+// An admin's authority is one state; with none they have no admin access. A single-state deployment implies the state.
 const isStatelessAdmin = (role: UserRolePreset, state: string) => !SINGLE_STATE && role === "admin" && !state;
 
-const STATELESS_ADMIN_ERROR =
-  "Choose a state for an admin. An admin with no state has platform access, which only a developer can grant.";
+const STATELESS_ADMIN_ERROR = "Choose a state for an admin.";
 
 function compareUsers(a: ManagedUser, b: ManagedUser) {
   if (Boolean(a.email) !== Boolean(b.email)) return a.email ? -1 : 1;
@@ -75,14 +73,14 @@ function compareUsers(a: ManagedUser, b: ManagedUser) {
 function getRolePreset(roles: string[]): UserRolePreset {
   const normalizedRoles = roles.map((role) => role.toLowerCase());
   const isAdmin = normalizedRoles.includes("admin");
-  const isPlatformAdmin = normalizedRoles.includes("platformadmin");
+  const isModerator = normalizedRoles.includes("moderator");
   const isDeveloper = normalizedRoles.includes("developer");
 
   if (isDeveloper) {
     return "developer";
   }
-  if (isPlatformAdmin) {
-    return "platformadmin";
+  if (isModerator) {
+    return "moderator";
   }
   if (isAdmin) {
     return "admin";
@@ -250,7 +248,7 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
       if (!roleChanged && !stateChanged) {
         return;
       }
-      if (!canAssignDeveloper && isStatelessAdmin(nextRole ?? currentRole, nextState)) {
+      if (isStatelessAdmin(nextRole ?? currentRole, nextState)) {
         setRowErrors((current) => ({ ...current, [user.username]: STATELESS_ADMIN_ERROR }));
         return;
       }
@@ -290,7 +288,7 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
         setSavingUsername(null);
       }
     },
-    [apiClient, addNotification, canAssignDeveloper, draftRoles, draftStates]
+    [apiClient, addNotification, draftRoles, draftStates]
   );
 
   const handleCreateUser = useCallback(async () => {
@@ -304,7 +302,7 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
       setIsCreating(true);
       await apiClient.userManagement.createUser({
         email,
-        state: isStateAdmin || addRole === "platformadmin" ? undefined : addState || undefined,
+        state: isStateAdmin || addRole === "moderator" ? undefined : addState || undefined,
         rolePreset: addRole,
       });
       addNotification("success", `Invitation sent to ${email}.`);
@@ -379,17 +377,15 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
   const addEmailValid = addEmail.trim().length > 0 && EMAIL_PATTERN.test(addEmail);
   const addEmailInvalid = (addEmailAttempted || addEmail.length > 0) && !addEmailValid;
   const inviteRoleOptions = allRoleOptions.filter((option) => !option.requiresDeveloper || canAssignDeveloper);
-  const addStateFixed = isStateAdmin || addRole === "platformadmin";
-  const addStateRequired = !SINGLE_STATE && !isStateAdmin && !canAssignDeveloper && addRole === "admin";
+  const addStateFixed = isStateAdmin || addRole === "moderator";
+  const addStateRequired = !SINGLE_STATE && !isStateAdmin && addRole === "admin";
   const addStateMissing = addStateRequired && !addState;
   const addStateInvalid = addEmailAttempted && addStateMissing;
   const addStateHint = isStateAdmin
     ? `New users are added to your state (${userState}) and cannot be changed.`
-    : addRole === "platformadmin"
-      ? "Platform admins aren't tied to a state."
-      : isStatelessAdmin(addRole, addState)
-        ? "With no state, this admin has platform admin access."
-        : "";
+    : addRole === "moderator"
+      ? "Moderators aren't tied to a state."
+      : "";
   const savingUser = savingUsername ? users.find((user) => user.username === savingUsername) : undefined;
   const savingEmail = savingUser ? nameOf(savingUser) : undefined;
 
@@ -506,8 +502,16 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
                 const hasChanges = draftRole !== currentRole || draftState !== currentState;
                 const isSelf = user.username === currentUsername;
                 const statelessAdmin = isStatelessAdmin(currentRole, currentState);
-                const developerOnly =
-                  !canAssignDeveloper && (currentRole === "developer" || currentRole === "platformadmin" || statelessAdmin);
+                const developerOnly = !canAssignDeveloper && (currentRole === "developer" || currentRole === "moderator");
+                // Confirming sign-up sets the state the person asks for, so roles wait until then.
+                const unconfirmed = user.status === "UNCONFIRMED";
+                const rowNote = unconfirmed
+                  ? "Role and state can be changed once they confirm their email."
+                  : developerOnly
+                    ? "Only a developer can change this account."
+                    : statelessAdmin
+                      ? "No state, so this admin has no admin access. Choose a state."
+                      : "";
                 const roleNoteId = `role-note-${user.username}`;
 
                 return (
@@ -528,7 +532,7 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
                       <select
                         id={`role-select-${user.username}`}
                         className="gw-input user-management-role-select"
-                        aria-describedby={developerOnly || statelessAdmin ? roleNoteId : undefined}
+                        aria-describedby={rowNote ? roleNoteId : undefined}
                         value={draftRole}
                         onChange={(event) =>
                           setDraftRoles((current) => ({
@@ -536,7 +540,7 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
                             [user.username]: event.target.value as UserRolePreset,
                           }))
                         }
-                        disabled={isSaving || developerOnly}
+                        disabled={isSaving || developerOnly || unconfirmed}
                       >
                         {allRoleOptions.map((option) => (
                           <option
@@ -548,10 +552,9 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
                           </option>
                         ))}
                       </select>
-                      {developerOnly || statelessAdmin ? (
+                      {rowNote ? (
                         <p id={roleNoteId} className="user-management-row-note">
-                          {statelessAdmin && "No state, so this admin has platform admin access. "}
-                          {developerOnly && (statelessAdmin ? "Only a developer can change it." : "Only a developer can change this account.")}
+                          {rowNote}
                         </p>
                       ) : null}
                     </td>
@@ -570,9 +573,9 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
                             [user.username]: event.target.value,
                           }))
                         }
-                        disabled={isSaving || isStateAdmin || developerOnly}
+                        disabled={isSaving || isStateAdmin || developerOnly || unconfirmed}
                       >
-                        <option value="" disabled={!canAssignDeveloper && draftRole === "admin"}>Not assigned</option>
+                        <option value="" disabled={draftRole === "admin"}>Not assigned</option>
                         {SUPPORTED_STATES.map((s) => (
                           <option key={s.code} value={s.code}>
                             {s.name}
@@ -680,7 +683,7 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
               onChange={(e) => {
                 const role = e.target.value as UserRolePreset;
                 setAddRole(role);
-                if (role === "platformadmin") setAddState("");
+                if (role === "moderator") setAddState("");
               }}
             >
               {inviteRoleOptions.map((option) => (

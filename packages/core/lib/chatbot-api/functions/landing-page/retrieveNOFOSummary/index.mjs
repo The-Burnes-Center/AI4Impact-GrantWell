@@ -74,8 +74,8 @@ export const handler = async (event) => {
         body: JSON.stringify({
           error: "ACCESS_DENIED_STATE",
           message: existingScope
-            ? `This grant is specific to ${stateName}. Please contact a platform administrator to request access.`
-            : "We couldn't confirm your access to this grant. Please contact a platform administrator to request access.",
+            ? `This grant is specific to ${stateName}. Please contact an administrator to request access.`
+            : "We couldn't confirm your access to this grant. Please contact an administrator to request access.",
           userState: callerScope.state || null,
           nofoState: effectiveState,
           cta: { label: "Go back to home", target: "/home" },

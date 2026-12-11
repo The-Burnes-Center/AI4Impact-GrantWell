@@ -72,7 +72,12 @@ export const handler = async (event) => {
   }
 
   if (event.triggerSource === "PostConfirmation_ConfirmSignUp") {
-    // ConfirmSignUp's client metadata is the client's to choose, not what PreSignUp checked.
+    // An account that was given a state or role before confirming keeps it: the client picks
+    // ConfirmSignUp's metadata, so taking it then would let an admin choose their own state.
+    const attributes = event.request.userAttributes || {};
+    if (String(attributes["custom:state"] || "").trim() || String(attributes["custom:role"] || "").trim()) {
+      return event;
+    }
     const requested = normalizeState(event.request.clientMetadata);
     const state = SINGLE_STATE || (STATE_SITES.has(requested) ? "" : requested);
     if (!state) return event;
@@ -116,8 +121,8 @@ export const handler = async (event) => {
   return event;
 };
 
-// Users from before a deployment became single-state, or made in the console, get the state on
-// their next sign-in. Fails open: the backfill script covers anyone this misses.
+// Keeps the stored state tidy for users from before a deployment became single-state; access
+// never depends on it, since every handler reads the deployment's state there.
 async function fillInSingleState(event) {
   if (!SINGLE_STATE) return;
   const current = String(event.request.userAttributes?.["custom:state"] || "").trim().toUpperCase();

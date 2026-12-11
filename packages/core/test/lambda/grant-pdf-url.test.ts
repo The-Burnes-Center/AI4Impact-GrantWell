@@ -104,9 +104,9 @@ describe("grant PDF URLs", () => {
     expect((await pdf("NY Grant", "Admin", "MA")).statusCode).toBe(404);
   });
 
-  it("lets a Developer and a platform admin open any state's grant", async () => {
+  it("lets a Developer and a moderator open any state's grant", async () => {
     expect((await pdf("NY Grant", "Developer", "MA")).statusCode).toBe(200);
-    expect((await pdf("NY Grant", "PlatformAdmin", "")).statusCode).toBe(200);
+    expect((await pdf("NY Grant", "Moderator", "")).statusCode).toBe(200);
   });
 
   it("answers 404 for a grant with no metadata row, except to a Developer", async () => {

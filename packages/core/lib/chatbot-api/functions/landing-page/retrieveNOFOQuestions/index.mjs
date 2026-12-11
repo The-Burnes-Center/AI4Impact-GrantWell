@@ -13,6 +13,7 @@ import {
   GRANT_IN_REVIEW_MESSAGE,
   IN_REVIEW_STATUSES,
   opensGrantInReview,
+  grantViewerScope as resolveCallerScope,
 } from "grantwell-shared";
 
 // SUPPORTED_STATES injected as [{code,name}] (from config.states via supportedStatesEnv in lib/config/instance-config.ts).
@@ -24,45 +25,11 @@ const SUPPORTED_STATES = (() => {
     return [];
   }
 })();
-const SUPPORTED_STATE_CODES = new Set(SUPPORTED_STATES.map((s) => s.code));
 const STATE_NAME_BY_CODE = Object.fromEntries(SUPPORTED_STATES.map((s) => [s.code, s.name]));
 const stateNameFromCode = (code) => STATE_NAME_BY_CODE[code] || code;
 
-function parseRoles(raw) {
-  if (Array.isArray(raw)) return raw.filter((r) => typeof r === "string");
-  if (typeof raw !== "string" || raw.trim() === "") return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((r) => typeof r === "string") : [];
-  } catch {
-    return [raw];
-  }
-}
-
-// Platform authority comes from the explicit PlatformAdmin role; this flag keeps pre-migration
-// stateless admins working and must stay on until every pool is migrated.
-const LEGACY_STATELESS_ADMIN_IS_PLATFORM =
-  String(process.env.LEGACY_STATELESS_ADMIN_IS_PLATFORM ?? "true").toLowerCase() !== "false";
-
-function resolveCallerScope(event) {
-  const claims = event?.requestContext?.authorizer?.jwt?.claims || {};
-  const roles = parseRoles(claims["custom:role"]);
-  const stateRaw = String(claims["custom:state"] || "").trim().toUpperCase();
-  const state = SUPPORTED_STATE_CODES.has(stateRaw) ? stateRaw : "";
-
-  if (roles.includes("Developer")) return { role: "developer", state };
-  if (roles.includes("PlatformAdmin")) return { role: "regularAdmin", state: "" };
-  if (roles.includes("Admin")) {
-    if (state) return { role: "stateAdmin", state };
-    return LEGACY_STATELESS_ADMIN_IS_PLATFORM
-      ? { role: "regularAdmin", state: "" }
-      : { role: "unscopedAdmin", state: "" };
-  }
-  return { role: "user", state };
-}
-
 function assertUserCanAccessNofo(callerScope, nofoScope, nofoState) {
-  if (callerScope.role === "developer" || callerScope.role === "regularAdmin") return;
+  if (callerScope.role === "developer" || callerScope.role === "moderator") return;
   if (nofoScope === "federal") return;
   if (nofoScope === "state" && nofoState && nofoState === callerScope.state) return;
 
@@ -156,8 +123,8 @@ export const handler = async (event) => {
           body: JSON.stringify({
             error: "ACCESS_DENIED_STATE",
             message: existingScope
-              ? `This grant is specific to ${stateName}. Please contact a platform administrator to request access.`
-              : "We couldn't confirm your access to this grant. Please contact a platform administrator to request access.",
+              ? `This grant is specific to ${stateName}. Please contact an administrator to request access.`
+              : "We couldn't confirm your access to this grant. Please contact an administrator to request access.",
             userState: authError.userState,
             nofoState: authError.nofoState,
             cta: { label: "Go back to home", target: "/home" },

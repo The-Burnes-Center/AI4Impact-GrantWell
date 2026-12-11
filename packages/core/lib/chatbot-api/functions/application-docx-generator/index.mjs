@@ -13,6 +13,7 @@ import {
   recordEvent,
   touchLastActive,
   orderedSections,
+  stateCodeOf,
 } from 'grantwell-shared';
 
 const SENSITIVE_HEADERS = new Set(['authorization', 'cookie', 'x-amz-security-token']);
@@ -284,7 +285,7 @@ export const handler = async (event) => {
     // Successful export = a download. Best-effort tracking; never blocks the response.
     const claims = event?.requestContext?.authorizer?.jwt?.claims || {};
     if (claims.sub) {
-      const state = String(claims["custom:state"] || "").trim().toUpperCase();
+      const state = stateCodeOf(claims["custom:state"]);
       await recordEvent({
         eventType: "draft_downloaded",
         userId: claims.sub,

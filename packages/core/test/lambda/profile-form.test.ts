@@ -20,7 +20,7 @@ const FORM = JSON.stringify({
 
 async function load(fn: "user-profile" | "users", env: Record<string, string>) {
   vi.unstubAllEnvs();
-  for (const [k, v] of Object.entries({ ANALYTICS_TABLE_NAME: "analytics", USER_POOL_ID: "pool", ...env })) vi.stubEnv(k, v);
+  for (const [k, v] of Object.entries({ ANALYTICS_TABLE_NAME: "analytics", USER_POOL_ID: "pool", SUPPORTED_STATES: JSON.stringify([{ code: "CO", name: "Colorado" }, { code: "MA", name: "Massachusetts" }]), ...env })) vi.stubEnv(k, v);
   vi.resetModules();
   return (await import(`../../lib/chatbot-api/functions/user-management/${fn}/index.mjs`)).handler;
 }

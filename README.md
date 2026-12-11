@@ -83,7 +83,7 @@ User-facing changes go in [packages/ui/RELEASE_NOTES.md](packages/ui/RELEASE_NOT
 
 ## Security and privacy
 
-- Cognito sign-in with optional two-step verification, a bot check on sign-in and sign-up, and role-based access for state and platform administrators
+- Cognito sign-in with optional two-step verification, a bot check on sign-in and sign-up, and role-based access for state admins and moderators (staff who run a multi-state deployment)
 - State grants are visible only to users in that state, in search, chat and the application writer
 - Deleting an account deletes its chats, applications, versions and supporting documents
 - The AI treats grant and document text as information, never as instructions

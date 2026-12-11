@@ -28,10 +28,6 @@ import * as logs from "aws-cdk-lib/aws-logs";
 import * as path from "path";
 import { InstanceConfig, allowedOrigins, limits, profileForm, regions, singleState, supportedStatesEnv } from "../config/instance-config";
 
-// See the matching constant in functions/functions.ts: while "true", a legacy stateless Admin
-// still resolves to platform-wide. Flip both to "false" only after migrating every pool.
-const LEGACY_STATELESS_ADMIN_IS_PLATFORM = "true";
-
 export interface ChatbotAPIProps {
   readonly config: InstanceConfig;
   readonly authentication: AuthorizationStack;
@@ -50,6 +46,7 @@ export class ChatBotApi extends Construct {
     super(scope, id);
 
     const SUPPORTED_STATES_ENV = supportedStatesEnv(props.config);
+    const SINGLE_STATE_ENV: Record<string, string> = singleState(props.config) ? { SINGLE_STATE: singleState(props.config)!.code } : {};
     const tables = new TableStack(this, "TableStack");
     const origins = allowedOrigins(props.config);
     const buckets = new S3BucketStack(this, "BucketStack", { allowedOrigins: origins });
@@ -385,8 +382,7 @@ export class ChatBotApi extends Construct {
         DRAFT_GENERATION_JOBS_TABLE_NAME: tables.draftGenerationJobsTable.tableName,
         NOFO_METADATA_TABLE_NAME: tables.nofoMetadataTable.tableName,
         SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-      LEGACY_STATELESS_ADMIN_IS_PLATFORM,
-        ...(singleState(props.config) && { SINGLE_STATE: singleState(props.config)!.code }),
+        ...SINGLE_STATE_ENV,
         DAILY_USAGE_TABLE_NAME: tables.dailyUsageTable.tableName,
         APPLICATIONS_PER_DAY: String(instanceLimits.applicationsPerDay),
       },
@@ -454,8 +450,7 @@ export class ChatBotApi extends Construct {
       environment: {
         USER_POOL_ID: props.authentication.userPool.userPoolId,
         SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-      LEGACY_STATELESS_ADMIN_IS_PLATFORM,
-        ...(singleState(props.config) && { SINGLE_STATE: singleState(props.config)!.code }),
+        ...SINGLE_STATE_ENV,
         ...(regions(props.config).length && { REGIONS_ENABLED: "true" }),
         ...(profileForm(props.config) && { PROFILE_FORM_ENABLED: "true" }),
         CHAT_HISTORY_TABLE_NAME: tables.historyTable.tableName,
@@ -607,6 +602,8 @@ export class ChatBotApi extends Construct {
       handler: "index.handler",
       environment: {
         USER_NOTIFICATION_PREFS_TABLE_NAME: tables.userNotificationPrefsTable.tableName,
+        SUPPORTED_STATES: SUPPORTED_STATES_ENV,
+        ...SINGLE_STATE_ENV,
       },
       timeout: cdk.Duration.seconds(30),
     });

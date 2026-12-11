@@ -44,7 +44,7 @@ export const AccessDeniedProvider = ({
       setPayload({
         message:
           detail.message ||
-          "This grant is not available for your state. Please contact a platform administrator to request access.",
+          "This grant is not available for your state. Please contact an administrator to request access.",
         userState: detail.userState,
         nofoState: detail.nofoState,
         cta: detail.cta,
@@ -75,7 +75,7 @@ export const AccessDeniedProvider = ({
         <div className="modal-form">
           <p className="modal-description" style={{ marginBottom: 16 }}>
             {payload?.message ||
-              "This grant is not available for your state. Please contact a platform administrator to request access."}
+              "This grant is not available for your state. Please contact an administrator to request access."}
           </p>
           <div className="modal-actions">
             <button

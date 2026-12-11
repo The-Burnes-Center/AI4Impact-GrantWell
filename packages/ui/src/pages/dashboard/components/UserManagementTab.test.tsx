@@ -172,7 +172,7 @@ describe("UserManagementTab", () => {
     await screen.findByText("p001@example.org");
     await dev.user.click(screen.getByRole("button", { name: "Invite user" }));
     dialog = await screen.findByRole("dialog", { name: "Invite a user" });
-    expect(options(dialog)).toEqual(["User", "Admin", "Platform admin", "Developer"]);
+    expect(options(dialog)).toEqual(["User", "Admin", "Moderator", "Developer"]);
   });
 
   it("needs a state for an invited admin, says so at the field, and sends the role", async () => {
@@ -191,7 +191,7 @@ describe("UserManagementTab", () => {
 
     await ui.click(within(dialog).getByRole("button", { name: "Invite user" }));
     expect(state).toHaveAttribute("aria-invalid", "true");
-    expect(state).toHaveAccessibleDescription(/^Choose a state for an admin\. An admin with no state has platform access/);
+    expect(state).toHaveAccessibleDescription("Choose a state for an admin.");
     expect(state).toHaveFocus();
     expect(net.to("POST /user-management/users")).toHaveLength(0);
 
@@ -202,7 +202,7 @@ describe("UserManagementTab", () => {
     expect(net.last("POST /user-management/users").body).toEqual({ email: "new@example.org", state: "MA", rolePreset: "admin" });
   });
 
-  it("invites a platform admin with no state", async () => {
+  it("invites a moderator with no state", async () => {
     const net = stubFetch({
       [USERS]: listed([member(1)]),
       "POST /user-management/users": json({ username: "u9" }, 201),
@@ -211,16 +211,16 @@ describe("UserManagementTab", () => {
     await screen.findByText("p001@example.org");
     await ui.click(screen.getByRole("button", { name: "Invite user" }));
     const dialog = await screen.findByRole("dialog", { name: "Invite a user" });
-    await ui.type(within(dialog).getByLabelText("Email address"), "pa@example.org");
+    await ui.type(within(dialog).getByLabelText("Email address"), "mod@example.org");
     await ui.selectOptions(within(dialog).getByLabelText("State (optional)"), "MA");
-    await ui.selectOptions(within(dialog).getByLabelText("Role"), "platformadmin");
+    await ui.selectOptions(within(dialog).getByLabelText("Role"), "moderator");
     const state = within(dialog).getByLabelText("State (optional)");
     expect(state).toBeDisabled();
     expect(state).toHaveValue("");
-    expect(state).toHaveAccessibleDescription("Platform admins aren't tied to a state.");
+    expect(state).toHaveAccessibleDescription("Moderators aren't tied to a state.");
     await ui.click(within(dialog).getByRole("button", { name: "Invite user" }));
     await waitFor(() => expect(net.to("POST /user-management/users")).toHaveLength(1));
-    expect(net.last("POST /user-management/users").body).toEqual({ email: "pa@example.org", rolePreset: "platformadmin" });
+    expect(net.last("POST /user-management/users").body).toEqual({ email: "mod@example.org", rolePreset: "moderator" });
   });
 
   it("lets a state admin invite an admin into their own state", async () => {
@@ -274,10 +274,10 @@ describe("UserManagementTab", () => {
     expect(screen.getByRole("button", { name: "More actions for ext-2" })).toBeInTheDocument();
   });
 
-  it("locks developer, platform admin and stateless admin rows for an admin who isn't a developer", async () => {
+  it("locks developer and moderator rows for an admin who isn't a developer, and flags a stateless admin", async () => {
     const accounts = [
       { ...member(1), roles: ["Developer"], state: "" },
-      { ...member(2), roles: ["PlatformAdmin"], state: "" },
+      { ...member(2), roles: ["Moderator"], state: "" },
       { ...member(3), roles: ["Admin"], state: "" },
       { ...member(4), roles: ["Admin"], state: "MA" },
     ];
@@ -285,14 +285,15 @@ describe("UserManagementTab", () => {
     const view = renderTab();
     await screen.findByText("p001@example.org");
 
-    for (const n of ["001", "002", "003"]) {
+    for (const n of ["001", "002"]) {
       expect(screen.getByLabelText(`Role for p${n}@example.org`)).toBeDisabled();
       expect(screen.getByLabelText(`State for p${n}@example.org`)).toBeDisabled();
+      expect(screen.getByLabelText(`Role for p${n}@example.org`)).toHaveAccessibleDescription("Only a developer can change this account.");
       expect(screen.queryByRole("button", { name: `More actions for p${n}@example.org` })).not.toBeInTheDocument();
     }
-    expect(screen.getByLabelText("Role for p001@example.org")).toHaveAccessibleDescription("Only a developer can change this account.");
+    expect(screen.getByLabelText("Role for p003@example.org")).toBeEnabled();
     expect(screen.getByLabelText("Role for p003@example.org")).toHaveAccessibleDescription(
-      "No state, so this admin has platform admin access. Only a developer can change it."
+      "No state, so this admin has no admin access. Choose a state."
     );
     expect(screen.getByLabelText("Role for p004@example.org")).toBeEnabled();
     expect(screen.getByLabelText("Role for p004@example.org")).not.toHaveAccessibleDescription();
@@ -303,15 +304,24 @@ describe("UserManagementTab", () => {
     renderTab({ canAssignDeveloper: true });
     await screen.findByText("p001@example.org");
     expect(screen.getByLabelText("Role for p001@example.org")).toBeEnabled();
-    expect(screen.getByLabelText("Role for p003@example.org")).toBeEnabled();
-    expect(screen.getByLabelText("Role for p003@example.org")).toHaveAccessibleDescription(
-      "No state, so this admin has platform admin access."
-    );
+    expect(screen.getByLabelText("Role for p002@example.org")).toBeEnabled();
     expect(screen.getByRole("button", { name: "More actions for p002@example.org" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "More actions for p003@example.org" })).toBeInTheDocument();
   });
 
-  it("won't let an admin who isn't a developer make a stateless admin", async () => {
+  it("keeps an unconfirmed account's role and state until they confirm", async () => {
+    stubFetch({ [USERS]: listed([{ ...member(1), status: "UNCONFIRMED" }, member(2)]) });
+    renderTab({ canAssignDeveloper: true });
+    await screen.findByText("p001@example.org");
+    expect(screen.getByLabelText("Role for p001@example.org")).toBeDisabled();
+    expect(screen.getByLabelText("State for p001@example.org")).toBeDisabled();
+    expect(screen.getByLabelText("Role for p001@example.org")).toHaveAccessibleDescription(
+      "Role and state can be changed once they confirm their email."
+    );
+    expect(screen.getByRole("button", { name: "More actions for p001@example.org" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Role for p002@example.org")).toBeEnabled();
+  });
+
+  it("won't let anyone make a stateless admin", async () => {
     const net = stubFetch({
       [USERS]: listed([{ ...member(1), state: "" }, member(2)]),
       "PATCH /user-management/users/u1/roles": json({ username: "u1", roles: ["Admin"], state: "NY" }),
@@ -337,22 +347,19 @@ describe("UserManagementTab", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("lets a developer invite an admin with no state, and says what that means", async () => {
-    const net = stubFetch({
-      [USERS]: listed([member(1)]),
-      "POST /user-management/users": json({ username: "u9" }, 201),
-    });
+  it("needs a state when a developer invites an admin too", async () => {
+    const net = stubFetch({ [USERS]: listed([member(1)]) });
     const { user: ui } = renderTab({ canAssignDeveloper: true });
     await screen.findByText("p001@example.org");
     await ui.click(screen.getByRole("button", { name: "Invite user" }));
     const dialog = await screen.findByRole("dialog", { name: "Invite a user" });
     await ui.type(within(dialog).getByLabelText("Email address"), "lead@example.org");
     await ui.selectOptions(within(dialog).getByLabelText("Role"), "admin");
-    const state = within(dialog).getByLabelText("State (optional)");
-    expect(state).toHaveAccessibleDescription("With no state, this admin has platform admin access.");
+    const state = within(dialog).getByLabelText("State");
+    expect(state).toHaveAttribute("aria-required", "true");
     await ui.click(within(dialog).getByRole("button", { name: "Invite user" }));
-    await waitFor(() => expect(net.to("POST /user-management/users")).toHaveLength(1));
-    expect(net.last("POST /user-management/users").body).toEqual({ email: "lead@example.org", rolePreset: "admin" });
+    expect(state).toHaveAccessibleDescription("Choose a state for an admin.");
+    expect(net.to("POST /user-management/users")).toHaveLength(0);
   });
 
   it("keeps unsaved changes in other rows when an invite reloads the list", async () => {
@@ -387,8 +394,8 @@ describe("UserManagementTab", () => {
     renderTab();
     await screen.findByText("p001@example.org");
     const legend = screen.getByLabelText("Role definitions");
-    expect(within(legend).getAllByRole("term").map((t) => t.textContent)).toEqual(["User", "Admin", "Platform admin", "Developer"]);
-    expect(within(screen.getByLabelText("Role for p001@example.org")).getByRole("option", { name: "Platform admin" })).toBeInTheDocument();
+    expect(within(legend).getAllByRole("term").map((t) => t.textContent)).toEqual(["User", "Admin", "Moderator", "Developer"]);
+    expect(within(screen.getByLabelText("Role for p001@example.org")).getByRole("option", { name: "Moderator" })).toBeInTheDocument();
   });
 
   it("shows Save only on a row you've changed, and no menu on your own row", async () => {

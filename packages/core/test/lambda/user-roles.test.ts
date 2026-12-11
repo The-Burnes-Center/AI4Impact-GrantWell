@@ -35,8 +35,8 @@ async function load(env: Record<string, string> = {}) {
 
 const ACTORS = {
   developer: { roles: ["Developer"], state: "" },
-  platformAdmin: { roles: ["PlatformAdmin"], state: "" },
-  legacyAdmin: { roles: ["Admin"], state: "" },
+  moderator: { roles: ["Moderator"], state: "" },
+  statelessAdmin: { roles: ["Admin"], state: "" },
   stateAdmin: { roles: ["Admin"], state: "MA" },
 } as const;
 type Actor = keyof typeof ACTORS;
@@ -47,13 +47,13 @@ const TARGETS: Record<string, Account> = {
   statelessUser: { roles: ["User"], state: "" },
   maAdmin: { roles: ["Admin"], state: "MA" },
   statelessAdmin: { roles: ["Admin"], state: "" },
-  platformAdmin: { roles: ["PlatformAdmin"], state: "" },
+  moderator: { roles: ["Moderator"], state: "" },
   developer: { roles: ["Developer"], state: "" },
 };
 
-const cognitoUser = (username: string, account: Account) => ({
+const cognitoUser = (username: string, account: Account, status = "CONFIRMED") => ({
   Username: username,
-  UserStatus: "CONFIRMED",
+  UserStatus: status,
   Enabled: true,
   Attributes: [
     { Name: "sub", Value: `sub-${username}` },
@@ -63,10 +63,14 @@ const cognitoUser = (username: string, account: Account) => ({
   ],
 });
 
-// The pool: the target plus enough other developers and platform admins that the last-admin guard
+// The pool: the target plus enough other developers and moderators that the last-admin guard
 // stays out of the way unless a test shrinks it.
-function servePool(target: Account, others: Account[] = [TARGETS.developer, TARGETS.developer, TARGETS.platformAdmin, TARGETS.platformAdmin]) {
-  const { Attributes, ...rest } = cognitoUser("target", target);
+function servePool(
+  target: Account,
+  others: Account[] = [TARGETS.developer, TARGETS.developer, TARGETS.moderator, TARGETS.moderator],
+  status = "CONFIRMED"
+) {
+  const { Attributes, ...rest } = cognitoUser("target", target, status);
   cognito.on(AdminGetUserCommand).resolves({ ...rest, UserAttributes: Attributes });
   const pool = [cognitoUser("target", target), ...others.map((a, i) => cognitoUser(`other${i}`, a))];
   cognito.on(ListUsersCommand).callsFake((input) => {
@@ -120,32 +124,33 @@ beforeEach(() => {
   s3.on(ListObjectVersionsCommand).resolves({});
 });
 
-describe("a stateless admin is a platform admin", () => {
-  describe("creating one through the role editor", () => {
+describe("an admin always has a state", () => {
+  describe("the role editor", () => {
     it.each<[Actor, string, Record<string, unknown>, number]>([
-      // Escalation paths: an admin role with no state, by role change, by clearing the state, or both.
-      ["platformAdmin", "statelessUser", { rolePreset: "admin" }, 403],
-      ["platformAdmin", "statelessUser", { rolePreset: "admin", state: "" }, 403],
-      ["platformAdmin", "maAdmin", { state: "" }, 403],
-      ["platformAdmin", "user", { rolePreset: "admin", state: "" }, 403],
-      ["legacyAdmin", "statelessUser", { rolePreset: "admin" }, 403],
-      ["legacyAdmin", "maAdmin", { state: "" }, 403],
+      // An admin with no state would have no authority, so nobody may make one.
+      ["moderator", "statelessUser", { rolePreset: "admin" }, 400],
+      ["moderator", "statelessUser", { rolePreset: "admin", state: "" }, 400],
+      ["moderator", "maAdmin", { state: "" }, 400],
+      ["moderator", "user", { rolePreset: "admin", state: "" }, 400],
+      ["developer", "statelessUser", { rolePreset: "admin" }, 400],
+      ["developer", "maAdmin", { state: "" }, 400],
       ["stateAdmin", "maAdmin", { state: "" }, 403],
       ["stateAdmin", "user", { rolePreset: "admin", state: "" }, 403],
       // The same changes with a state are fine.
-      ["platformAdmin", "statelessUser", { rolePreset: "admin", state: "RI" }, 200],
-      ["platformAdmin", "maAdmin", { state: "RI" }, 200],
-      ["legacyAdmin", "user", { rolePreset: "admin" }, 200],
+      ["moderator", "statelessUser", { rolePreset: "admin", state: "RI" }, 200],
+      ["moderator", "maAdmin", { state: "RI" }, 200],
+      ["developer", "statelessUser", { rolePreset: "admin", state: "MA" }, 200],
       ["stateAdmin", "user", { rolePreset: "admin" }, 200],
       ["stateAdmin", "statelessUser", { rolePreset: "admin" }, 403],
-      // A developer may make one.
-      ["developer", "statelessUser", { rolePreset: "admin" }, 200],
-      ["developer", "maAdmin", { state: "" }, 200],
+      // An admin with no state manages nobody.
+      ["statelessAdmin", "user", { rolePreset: "admin" }, 403],
+      ["statelessAdmin", "statelessUser", { rolePreset: "admin", state: "MA" }, 403],
     ])("%s on a %s with %j gets %i", async (actor, target, body, status) => {
       const handler = await load();
       servePool(TARGETS[target]);
       const res = await patch(handler, actor, body);
       expect(res.status).toBe(status);
+      if (status === 400) expect(res.body.message).toBe("Choose a state for an admin.");
       if (status !== 200) expect(written()).toBeNull();
     });
 
@@ -155,22 +160,15 @@ describe("a stateless admin is a platform admin", () => {
       expect((await patch(handler, "stateAdmin", { rolePreset: "admin" })).status).toBe(200);
       expect(written()).toEqual({ "custom:role": '["Admin"]', "custom:state": "MA" });
     });
-
-    it("refuses it with the legacy rule off too", async () => {
-      const handler = await load({ LEGACY_STATELESS_ADMIN_IS_PLATFORM: "false" });
-      servePool(TARGETS.statelessUser);
-      expect((await patch(handler, "platformAdmin", { rolePreset: "admin" })).status).toBe(403);
-      expect(written()).toBeNull();
-    });
   });
 
-  describe("changing or deleting an existing one", () => {
+  describe("managing accounts", () => {
     it.each<[Actor, string]>([
-      ["platformAdmin", "statelessAdmin"],
-      ["legacyAdmin", "statelessAdmin"],
-      ["platformAdmin", "platformAdmin"],
-      ["platformAdmin", "developer"],
+      ["moderator", "moderator"],
+      ["moderator", "developer"],
       ["stateAdmin", "statelessAdmin"],
+      ["statelessAdmin", "user"],
+      ["statelessAdmin", "statelessAdmin"],
     ])("refuses %s changing, deleting or resetting a %s", async (actor, target) => {
       const handler = await load();
       servePool(TARGETS[target]);
@@ -182,80 +180,98 @@ describe("a stateless admin is a platform admin", () => {
       expect(cognito.commandCalls(AdminDeleteUserCommand)).toHaveLength(0);
     });
 
-    it("lets a developer demote, scope or delete a stateless admin", async () => {
+    it("lets a moderator give a stateless admin a state, demote or delete them", async () => {
       const handler = await load();
       servePool(TARGETS.statelessAdmin);
-      expect((await patch(handler, "developer", { rolePreset: "user" })).status).toBe(200);
-      expect((await patch(handler, "developer", { state: "MA" })).status).toBe(200);
-      expect((await remove(handler, "developer")).status).toBe(200);
+      expect((await patch(handler, "moderator", { state: "MA" })).status).toBe(200);
+      expect((await patch(handler, "moderator", { rolePreset: "user" })).status).toBe(200);
+      expect((await remove(handler, "moderator")).status).toBe(200);
       expect(cognito.commandCalls(AdminDeleteUserCommand)).toHaveLength(1);
     });
 
-    it("still lets a platform admin manage a state-scoped admin", async () => {
+    it("still lets a moderator manage a state-scoped admin", async () => {
       const handler = await load();
       servePool(TARGETS.maAdmin);
-      expect((await patch(handler, "platformAdmin", { rolePreset: "user" })).status).toBe(200);
-      expect((await remove(handler, "platformAdmin")).status).toBe(200);
+      expect((await patch(handler, "moderator", { rolePreset: "user" })).status).toBe(200);
+      expect((await remove(handler, "moderator")).status).toBe(200);
     });
   });
 
   describe("on a single-state deployment", () => {
     const single = { SINGLE_STATE: "MA", SUPPORTED_STATES: JSON.stringify([{ code: "MA" }]) };
 
-    it("treats a stateless admin as an admin of the state", async () => {
+    it("treats an admin with no state as an admin of the state", async () => {
       const handler = await load(single);
       servePool(TARGETS.statelessUser);
-      expect((await patch(handler, "legacyAdmin", { rolePreset: "admin" })).status).toBe(200);
+      expect((await patch(handler, "statelessAdmin", { rolePreset: "admin" })).status).toBe(200);
       expect(written()).toEqual({ "custom:role": '["Admin"]', "custom:state": "MA" });
     });
 
-    it("lets a platform admin edit a stateless admin and pins them to the state", async () => {
+    it("lets a developer edit a stateless admin and pins them to the state", async () => {
       const handler = await load(single);
       servePool(TARGETS.statelessAdmin, [TARGETS.developer]);
-      expect((await patch(handler, "platformAdmin", { rolePreset: "admin" })).status).toBe(200);
+      expect((await patch(handler, "developer", { rolePreset: "admin" })).status).toBe(200);
       expect(written()).toEqual({ "custom:role": '["Admin"]', "custom:state": "MA" });
     });
   });
 });
 
-describe("last developer and platform admin guard", () => {
-  it("refuses removing the last platform admin, counting stateless admins", async () => {
+describe("an account that hasn't confirmed its email", () => {
+  it.each<Actor>(["developer", "moderator", "stateAdmin"])("keeps its role and state unchanged for a %s", async (actor) => {
     const handler = await load();
-    servePool(TARGETS.statelessAdmin, [TARGETS.developer]);
+    servePool(TARGETS.user, undefined, "UNCONFIRMED");
+    for (const body of [{ rolePreset: "admin" }, { state: "MA" }, { rolePreset: "admin", state: "MA" }]) {
+      const res = await patch(handler, actor, body);
+      expect(res.status).toBe(409);
+      expect(res.body.message).toMatch(/hasn't confirmed their email/);
+    }
+    expect(written()).toBeNull();
+  });
+
+  it("can still be deleted", async () => {
+    const handler = await load();
+    servePool(TARGETS.user, undefined, "UNCONFIRMED");
+    expect((await remove(handler, "moderator")).status).toBe(200);
+  });
+});
+
+describe("last developer and moderator guard", () => {
+  it("refuses removing the last moderator, not counting stateless admins", async () => {
+    const handler = await load();
+    servePool(TARGETS.moderator, [TARGETS.developer, TARGETS.statelessAdmin]);
     expect((await patch(handler, "developer", { rolePreset: "user" })).status).toBe(409);
-    expect((await patch(handler, "developer", { state: "MA" })).status).toBe(409);
     expect((await remove(handler, "developer")).status).toBe(409);
     expect(written()).toBeNull();
   });
 
-  it("allows it while another stateless admin remains", async () => {
+  it("allows it while another moderator remains", async () => {
     const handler = await load();
-    servePool(TARGETS.platformAdmin, [TARGETS.developer, TARGETS.statelessAdmin]);
+    servePool(TARGETS.moderator, [TARGETS.developer, TARGETS.moderator]);
     expect((await patch(handler, "developer", { rolePreset: "user" })).status).toBe(200);
   });
 
   it("refuses removing the last developer", async () => {
     const handler = await load();
-    servePool(TARGETS.developer, [TARGETS.platformAdmin]);
-    expect((await patch(handler, "developer", { rolePreset: "platformadmin" })).status).toBe(409);
+    servePool(TARGETS.developer, [TARGETS.moderator]);
+    expect((await patch(handler, "developer", { rolePreset: "moderator" })).status).toBe(409);
     expect((await remove(handler, "developer")).status).toBe(409);
   });
 
   it("counts past 50 pages", async () => {
     const handler = await load();
     const users = Array.from({ length: 3100 }, () => TARGETS.user);
-    servePool(TARGETS.platformAdmin, [...users, TARGETS.platformAdmin, TARGETS.developer]);
+    servePool(TARGETS.moderator, [...users, TARGETS.moderator, TARGETS.developer]);
     expect((await remove(handler, "developer")).status).toBe(200);
     expect(cognito.commandCalls(ListUsersCommand).length).toBeGreaterThan(50);
 
     cognito.reset();
-    servePool(TARGETS.platformAdmin, [...users, TARGETS.developer]);
+    servePool(TARGETS.moderator, [...users, TARGETS.developer]);
     expect((await remove(handler, "developer")).status).toBe(409);
   });
 
   it("refuses the change when time runs out before every account is counted", async () => {
     const handler = await load();
-    servePool(TARGETS.platformAdmin, [...Array.from({ length: 300 }, () => TARGETS.user), TARGETS.platformAdmin]);
+    servePool(TARGETS.moderator, [...Array.from({ length: 300 }, () => TARGETS.user), TARGETS.moderator]);
     let remaining = 30000;
     const context = { getRemainingTimeInMillis: () => (remaining -= 5000) };
     const res = await remove(handler, "developer", context);

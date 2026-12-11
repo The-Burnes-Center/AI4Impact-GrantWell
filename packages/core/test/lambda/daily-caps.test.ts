@@ -152,7 +152,7 @@ describe("daily chat message cap", () => {
     expect(warnings.mock.calls.some(([line]) => String(line).startsWith(`${LOG_MARKERS.chatCapReached[0]} for user-1`))).toBe(true);
   });
 
-  it.each(["Admin", "PlatformAdmin", "Developer"])("doesn't count or cap a %s", async (role) => {
+  it.each(["Admin", "Moderator", "Developer"])("doesn't count or cap a %s", async (role) => {
     withRoles([role]);
     ddb.on(UpdateItemCommand).rejects(capReached());
     await chat();
@@ -198,7 +198,7 @@ describe("daily generated application cap", () => {
     expect(warnings.mock.calls.some(([line]) => String(line).startsWith(`${LOG_MARKERS.applicationCapReached[0]} for user-1`))).toBe(true);
   });
 
-  it.each(["Admin", "PlatformAdmin", "Developer"])("doesn't count or cap a %s", async (role) => {
+  it.each(["Admin", "Moderator", "Developer"])("doesn't count or cap a %s", async (role) => {
     ddb.on(UpdateItemCommand).rejects(capReached());
     const res = await generate([role]);
 

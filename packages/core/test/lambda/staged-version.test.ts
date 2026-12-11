@@ -355,9 +355,9 @@ describe("an upload over a grant that already exists", () => {
     );
   });
 
-  it("still lets a Developer or platform admin move a grant to another scope", async () => {
+  it("still lets a Developer or moderator move a grant to another scope", async () => {
     metaRow = { nofo_name: "Grant", status: "active", scope: "federal" };
-    for (const role of ["Developer", "PlatformAdmin"]) {
+    for (const role of ["Developer", "Moderator"]) {
       expect((await upload(as({ "custom:role": JSON.stringify([role]) }), asMa)).statusCode).toBe(200);
     }
     expect(metaUpdates().map((u) => u.ConditionExpression)).toEqual([undefined, undefined]);

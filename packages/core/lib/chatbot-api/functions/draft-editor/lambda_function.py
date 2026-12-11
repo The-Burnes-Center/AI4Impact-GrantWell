@@ -27,6 +27,26 @@ dynamodb = boto3.resource("dynamodb", region_name=os.environ.get("AWS_REGION", "
 table = dynamodb.Table(DDB_TABLE_NAME)
 
 DRAFT_VERSION_TABLE_NAME = os.environ.get("DRAFT_VERSION_TABLE_NAME")
+
+
+def _supported_state_codes():
+    try:
+        states = json.loads(os.environ.get("SUPPORTED_STATES") or "[]")
+    except ValueError:
+        return set()
+    return {s if isinstance(s, str) else (s or {}).get("code") for s in states if s} - {None}
+
+
+SUPPORTED_STATE_CODES = _supported_state_codes()
+SINGLE_STATE = (os.environ.get("SINGLE_STATE") or "").strip().upper()
+
+
+def state_code_of(raw):
+    """Same check as stateCodeOf in grantwell-shared."""
+    if SINGLE_STATE:
+        return SINGLE_STATE
+    code = str(raw or "").strip().upper()
+    return code if code in SUPPORTED_STATE_CODES else ""
 _version_table = dynamodb.Table(DRAFT_VERSION_TABLE_NAME) if DRAFT_VERSION_TABLE_NAME else None
 
 
@@ -1133,7 +1153,7 @@ def lambda_handler(event, context):
             try:
                 claims = request_context['authorizer']['jwt']['claims']
                 authenticated_user_id = claims['sub']
-                caller_state = str(claims.get('custom:state') or '').strip().upper()
+                caller_state = state_code_of(claims.get('custom:state'))
                 document_owner = claims.get('cognito:username') or claims.get('username') or authenticated_user_id
             except (KeyError, TypeError):
                 return {

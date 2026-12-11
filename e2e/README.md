@@ -32,7 +32,7 @@ The smoke spec never calls a route that writes, sends mail or starts work; the l
 Each run picks a random NOFO that is active, federal, open for at least 7 more days, and has narrative sections. The login journey logs the pick. To re-run with the same NOFO, set `E2E_NOFO_NAME`.
 
 ## The test account
-`e2e-dev@grantwell.invalid` has the Admin role (`custom:role` `["Admin"]`, so the admin journey can open User Management) but not Developer (the smoke spec expects 403 on Developer-only routes), no state and no digest subscription. `.invalid` is reserved (RFC 2606), so no email can reach anyone. The account has a completed profile and TOTP enrolled, and it persists across runs.
+`e2e-dev@grantwell.invalid` is the Admin of Massachusetts (`custom:role` `["Admin"]`, `custom:state` `MA`), so the admin journey can open User Management with one state's reach. It is not a Developer or Moderator (the smoke spec expects 403 on Developer-only routes and on the site-wide processing metrics), and it has no digest subscription. `.invalid` is reserved (RFC 2606), so no email can reach anyone. The account has a completed profile and TOTP enrolled, and it persists across runs.
 
 To create it, run:
 
@@ -47,11 +47,11 @@ Then finish the setup in an ordinary browser on the dev site:
 1. Sign in and set the permanent password.
 2. Fill in the profile.
 3. Turn on two-step verification from Profile, and keep the "Setup key".
-4. Give it the Admin role:
+4. Make it the Admin of Massachusetts:
 
    ```bash
    aws cognito-idp admin-update-user-attributes --user-pool-id <dev pool> --username e2e-dev@grantwell.invalid \
-     --user-attributes '[{"Name":"custom:role","Value":"[\"Admin\"]"}]'
+     --user-attributes '[{"Name":"custom:role","Value":"[\"Admin\"]"},{"Name":"custom:state","Value":"MA"}]'
    ```
 
 ## The Turnstile bypass

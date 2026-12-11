@@ -42,7 +42,7 @@ const STATE_NAME_BY_CODE = Object.fromEntries(SUPPORTED_STATES.map((s) => [s.cod
 
 const CHAT_MESSAGES_PER_DAY = Number(process.env.CHAT_MESSAGES_PER_DAY) || 100;
 
-const CAP_EXEMPT_ROLES = ["Admin", "PlatformAdmin", "Developer"];
+const CAP_EXEMPT_ROLES = ["Admin", "Moderator", "Developer"];
 
 /** Pinned by LOG_MARKERS.chatCapReached. */
 const CHAT_CAP_MARKER = "Daily chat message limit reached";
@@ -50,7 +50,7 @@ const CHAT_CAP_MARKER = "Daily chat message limit reached";
 const REFUSAL_MESSAGE = "I can't help with that request.";
 
 const NO_GRANT_RECORD_MESSAGE =
-  "We couldn't confirm your access to this grant. Please contact a platform administrator to request access.";
+  "We couldn't confirm your access to this grant. Please contact an administrator to request access.";
 
 const CUT_OFF_NOTICE = "This answer was cut off. Ask me to continue.";
 
@@ -86,11 +86,6 @@ const IN_REVIEW_STATUSES = new Set(["quarantined", "processing"]);
 const GRANT_UNAVAILABLE_MESSAGE =
   "I can't read this grant's text yet. It may still be processing, so please try again later.";
 
-// Platform authority comes from the explicit PlatformAdmin role; this flag keeps pre-migration
-// stateless admins working and must stay on until every pool is migrated.
-const LEGACY_STATELESS_ADMIN_IS_PLATFORM =
-  String(process.env.LEGACY_STATELESS_ADMIN_IS_PLATFORM ?? "true").toLowerCase() !== "false";
-
 // WebSocket message events don't carry JWT claims (only $connect does), so
 // we resolve state + roles via AdminGetUser per message. Latency is acceptable
 // (~50-150ms) since chat responses already take seconds.
@@ -105,7 +100,7 @@ async function resolveUserAttributes(userId) {
     );
     const attrs = result.UserAttributes || [];
     const stateRaw = ((attrs.find(a => a.Name === "custom:state")?.Value) || "").trim().toUpperCase();
-    const state = SUPPORTED_STATE_CODES.has(stateRaw) ? stateRaw : "";
+    const state = SINGLE_STATE || (SUPPORTED_STATE_CODES.has(stateRaw) ? stateRaw : "");
     const roleRaw = (attrs.find(a => a.Name === "custom:role")?.Value) || "";
     let roles = [];
     if (roleRaw) {
@@ -149,14 +144,8 @@ async function readNofoScope(nofoName) {
 
 // Returns null when allowed, else a payload for the client. `row` is readNofoScope's result (the
 // grant's scope/state from DynamoDB), read alongside the user's attributes.
-function seesEveryGrant(userRoles, userState) {
-  // Platform authority is the explicit PlatformAdmin role; a stateless Admin only counts
-  // pre-migration (see LEGACY_STATELESS_ADMIN_IS_PLATFORM in grantwell-shared).
-  return (
-    userRoles.includes("Developer") ||
-    userRoles.includes("PlatformAdmin") ||
-    (userRoles.includes("Admin") && !userState && LEGACY_STATELESS_ADMIN_IS_PLATFORM)
-  );
+function seesEveryGrant(userRoles) {
+  return userRoles.includes("Developer") || userRoles.includes("Moderator");
 }
 
 // As in canEditAnyNofo (grantwell-shared): a single-state site's admins may edit any grant.
@@ -164,19 +153,19 @@ const SINGLE_STATE = String(process.env.SINGLE_STATE || "").trim().toUpperCase()
 
 /**
  * True when the grant is held for review and this user isn't one who may still open it: a
- * developer, a platform admin, a state admin for their own state's grant, or any admin of a
+ * developer, a moderator, a state admin for their own state's grant, or any admin of a
  * single-state site.
  */
 function grantInReviewFor(userRoles, userState, row) {
-  if (!IN_REVIEW_STATUSES.has(row?.status) || seesEveryGrant(userRoles, userState)) return false;
-  if (!userRoles.includes("Admin") || !userState) return true;
-  if (SINGLE_STATE !== "" && userState === SINGLE_STATE) return false;
-  return !(row.scope === "state" && row.state === userState);
+  if (!IN_REVIEW_STATUSES.has(row?.status) || seesEveryGrant(userRoles)) return false;
+  if (!userRoles.includes("Admin")) return true;
+  if (SINGLE_STATE !== "") return false;
+  return !(userState && row.scope === "state" && row.state === userState);
 }
 
 function checkPerNofoAccess(userRoles, userState, nofoName, row) {
   if (!nofoName) return null;
-  if (seesEveryGrant(userRoles, userState)) return null;
+  if (seesEveryGrant(userRoles)) return null;
 
   const nofoState = row?.state || null;
   const effectiveScope = row ? row.scope || "federal" : null;
@@ -187,7 +176,7 @@ function checkPerNofoAccess(userRoles, userState, nofoName, row) {
   return {
     error: "ACCESS_DENIED_STATE",
     message: row
-      ? `This grant is specific to ${stateLabel}. Please contact a platform administrator to request access.`
+      ? `This grant is specific to ${stateLabel}. Please contact an administrator to request access.`
       : NO_GRANT_RECORD_MESSAGE,
     userState: userState || null,
     nofoState: nofoState || null,

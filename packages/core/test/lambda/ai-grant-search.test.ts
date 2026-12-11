@@ -283,14 +283,20 @@ describe("AI grant search", () => {
 
     it.each([
       ["a developer", { "custom:role": '["Developer"]', "custom:state": "MA" }],
-      ["a platform admin", { "custom:role": '["PlatformAdmin"]' }],
-      ["a legacy stateless admin", { "custom:role": '["Admin"]' }],
+      ["a moderator", { "custom:role": '["Moderator"]' }],
     ])("shows %s every grant", async (_label, extra) => {
       await stateFixture();
       const res = await search({ query: "bridge repair transportation" }, { email: "ana@example.org", sub: "u1", ...extra });
       expect(names(res).sort()).toEqual([
         "Bridge Repair NY", "Bridge Repair Program", "Coastal Resilience MA", "Coastal Resilience NY", "Highway Safety NY", "Orphan Grant",
       ]);
+    });
+
+    it("scopes an Admin with no state like a regular user", async () => {
+      await stateFixture();
+      const res = await search({ query: "bridge repair transportation" }, { email: "ana@example.org", sub: "u1", "custom:role": '["Admin"]' });
+      expect(names(res)).not.toContain("Coastal Resilience MA");
+      expect(names(res)).not.toContain("Bridge Repair NY");
     });
 
     it("hides a grant held for review or being processed from regular users", async () => {

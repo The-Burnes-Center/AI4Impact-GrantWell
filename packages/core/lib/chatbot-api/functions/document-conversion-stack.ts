@@ -28,6 +28,9 @@ export interface DocumentConversionStackProps extends cdk.NestedStackProps {
   readonly jsSharedLayer: lambda.ILayerVersion;
   readonly nofoProcessingReviewTable: Table;
   readonly draftGenerationJobsTable: Table;
+  /** Read by the exports' analytics events, so they record only a supported state. */
+  readonly supportedStatesEnv: string;
+  readonly singleStateEnv: Record<string, string>;
 }
 
 export class DocumentConversionStack extends cdk.NestedStack {
@@ -138,6 +141,8 @@ export class DocumentConversionStack extends cdk.NestedStack {
         layers: [puppeteerCoreLayer, props.jsSharedLayer],
         environment: {
           ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
+          SUPPORTED_STATES: props.supportedStatesEnv,
+          ...props.singleStateEnv,
           EXPORTS_BUCKET: applicationExportsBucket.bucketName,
           EXPORT_JOBS_TABLE_NAME: props.draftGenerationJobsTable.tableName,
         },
@@ -248,6 +253,8 @@ export class DocumentConversionStack extends cdk.NestedStack {
         layers: [htmlToDocxLayer, props.jsSharedLayer],
         environment: {
           ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
+          SUPPORTED_STATES: props.supportedStatesEnv,
+          ...props.singleStateEnv,
         },
         timeout: cdk.Duration.minutes(2),
         memorySize: 512,

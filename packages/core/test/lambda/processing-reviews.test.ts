@@ -88,7 +88,7 @@ const event = (
     authorizer: {
       jwt: {
         claims: {
-          "custom:role": JSON.stringify(opts.roles ?? ["Admin"]),
+          "custom:role": JSON.stringify(opts.roles ?? (opts.state ? ["Admin"] : ["Moderator"])),
           ...(opts.state ? { "custom:state": opts.state } : {}),
           email: "admin@example.org",
         },
@@ -188,9 +188,9 @@ describe("GET /admin/processing-reviews", () => {
     expect(body.expiredOpenCount).toBe(1);
   });
 
-  it("shows a single-state deployment's admin every review, as a platform admin sees them", async () => {
+  it("shows a single-state deployment's admin every review, as a moderator sees them", async () => {
     serve();
-    const everything = await list(await load(), { roles: ["PlatformAdmin"] });
+    const everything = await list(await load(), { roles: ["Moderator"] });
     const single = await list(await load({ SINGLE_STATE: "MA" }), { state: "MA" });
     expect(single).toEqual(everything);
   });
@@ -277,9 +277,9 @@ describe("POST /admin/processing-reviews/close-expired", () => {
     expect(JSON.parse(res.body)).toEqual({ closed: 2 });
   });
 
-  it("refuses an admin with no edit authority over grants", async () => {
+  it("refuses an admin with no state", async () => {
     serve();
-    const res = await closeExpired(await load({ LEGACY_STATELESS_ADMIN_IS_PLATFORM: "false" }));
+    const res = await closeExpired(await load(), { roles: ["Admin"] });
     expect(res.statusCode).toBe(403);
     expect(updates()).toHaveLength(0);
   });
@@ -302,11 +302,11 @@ describe("GET /admin/processing-metrics", () => {
     expect(ddb.calls()).toHaveLength(0);
   });
 
-  it("counts for a Developer, a platform admin, and a single-state site's admin", async () => {
+  it("counts for a Developer, a moderator, and a single-state site's admin", async () => {
     serve();
     const callers: [Record<string, string>, { roles?: string[]; state?: string }][] = [
       [{}, { roles: ["Developer"] }],
-      [{}, { roles: ["PlatformAdmin"] }],
+      [{}, { roles: ["Moderator"] }],
       [{ SINGLE_STATE: "MA" }, { state: "MA" }],
     ];
     for (const [env, opts] of callers) {

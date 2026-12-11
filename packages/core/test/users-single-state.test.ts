@@ -1,5 +1,4 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { planBackfill } from "../scripts/backfill-single-state.mjs";
 
 const aws = vi.hoisted(() => {
   class Command {
@@ -83,8 +82,8 @@ describe("users on a single-state deployment", () => {
     expect(stateWrites()).toEqual(["MA"]);
   });
 
-  it("refuses Platform Admin", async () => {
-    const res = await call("PATCH", { rolePreset: "platformadmin" }, "ma-user");
+  it("refuses Moderator", async () => {
+    const res = await call("PATCH", { rolePreset: "moderator" }, "ma-user");
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body).message).toMatch(/single-state/);
   });
@@ -106,17 +105,5 @@ describe("users on a single-state deployment", () => {
   it("doesn't rewrite the state when it's already set", async () => {
     expect((await call("PATCH", { rolePreset: "admin" }, "ma-user")).statusCode).toBe(200);
     expect(stateWrites()).toEqual([]);
-  });
-});
-
-describe("backfill plan", () => {
-  const u = (name: string, state?: string) => ({
-    Username: name,
-    Attributes: [{ Name: "email", Value: `${name}@mass.gov` }, ...(state !== undefined ? [{ Name: "custom:state", Value: state }] : [])],
-  });
-
-  it("picks everyone without the state, whatever their role, and skips those who have it", () => {
-    const plan = planBackfill([u("a"), u("b", ""), u("c", "MA"), u("d", "ma"), u("e", "Massachusetts"), u("f", "RI")], "MA");
-    expect(plan.map((p) => p.username)).toEqual(["a", "b", "e", "f"]);
   });
 });

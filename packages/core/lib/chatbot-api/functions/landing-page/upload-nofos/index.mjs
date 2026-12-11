@@ -8,6 +8,7 @@ import {
   canSeeEveryState,
   pendingDir,
   stagesNewVersion,
+  grantViewerScope as resolveCallerScope,
 } from "grantwell-shared";
 
 const URL_EXPIRATION_SECONDS = 300;
@@ -109,46 +110,11 @@ function respond(statusCode, body) {
   };
 }
 
-function parseRoles(raw) {
-  if (Array.isArray(raw)) return raw.filter((r) => typeof r === "string");
-  if (typeof raw !== "string" || raw.trim() === "") return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed)
-      ? parsed.filter((r) => typeof r === "string")
-      : [];
-  } catch {
-    return [raw];
-  }
-}
-
-// Platform authority comes from the explicit PlatformAdmin role; this flag keeps pre-migration
-// stateless admins working and must stay on until every pool is migrated.
-const LEGACY_STATELESS_ADMIN_IS_PLATFORM =
-  String(process.env.LEGACY_STATELESS_ADMIN_IS_PLATFORM ?? "true").toLowerCase() !== "false";
-
-function resolveCallerScope(event) {
-  const claims = event?.requestContext?.authorizer?.jwt?.claims || {};
-  const roles = parseRoles(claims["custom:role"]);
-  const stateRaw = String(claims["custom:state"] || "").trim().toUpperCase();
-  const state = SUPPORTED_STATE_CODES.has(stateRaw) ? stateRaw : "";
-
-  if (roles.includes("Developer")) return { role: "developer", state };
-  if (roles.includes("PlatformAdmin")) return { role: "regularAdmin", state: "" };
-  if (roles.includes("Admin")) {
-    if (state) return { role: "stateAdmin", state };
-    return LEGACY_STATELESS_ADMIN_IS_PLATFORM
-      ? { role: "regularAdmin", state: "" }
-      : { role: "unscopedAdmin", state: "" };
-  }
-  return { role: "user", state };
-}
-
 // A single-state deployment's admins may upload any grant, as in canEditAnyNofo (grantwell-shared).
 const SINGLE_STATE = String(process.env.SINGLE_STATE || "").trim().toUpperCase();
 
 function assertCanUpload(callerScope, scope, state) {
-  if (callerScope.role === "developer" || callerScope.role === "regularAdmin") {
+  if (callerScope.role === "developer" || callerScope.role === "moderator") {
     return;
   }
   if (callerScope.role === "stateAdmin" && SINGLE_STATE !== "" && callerScope.state === SINGLE_STATE) {

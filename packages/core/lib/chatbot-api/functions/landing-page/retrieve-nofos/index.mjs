@@ -6,54 +6,10 @@
 import { DynamoDBClient, QueryCommand, ScanCommand } from '@aws-sdk/client-dynamodb';
 import { S3Client, ListObjectsV2Command, GetObjectCommand } from '@aws-sdk/client-s3';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { artifactsBucket } from 'grantwell-shared';
-
-// SUPPORTED_STATES injected as [{code,name}] (from config.states via supportedStatesEnv in lib/config/instance-config.ts).
-const SUPPORTED_STATE_CODES = (() => {
-  try {
-    const parsed = JSON.parse(process.env.SUPPORTED_STATES || "[]");
-    if (!Array.isArray(parsed)) return new Set();
-    return new Set(parsed.filter((s) => s && typeof s.code === "string").map((s) => s.code));
-  } catch {
-    return new Set();
-  }
-})();
-
-function parseRoles(raw) {
-  if (Array.isArray(raw)) return raw.filter((r) => typeof r === "string");
-  if (typeof raw !== "string" || raw.trim() === "") return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((r) => typeof r === "string") : [];
-  } catch {
-    return [raw];
-  }
-}
-
-// Platform authority comes from the explicit PlatformAdmin role; this flag keeps pre-migration
-// stateless admins working and must stay on until every pool is migrated.
-const LEGACY_STATELESS_ADMIN_IS_PLATFORM =
-  String(process.env.LEGACY_STATELESS_ADMIN_IS_PLATFORM ?? "true").toLowerCase() !== "false";
-
-function resolveCallerScope(event) {
-  const claims = event?.requestContext?.authorizer?.jwt?.claims || {};
-  const roles = parseRoles(claims["custom:role"]);
-  const stateRaw = String(claims["custom:state"] || "").trim().toUpperCase();
-  const state = SUPPORTED_STATE_CODES.has(stateRaw) ? stateRaw : "";
-
-  if (roles.includes("Developer")) return { role: "developer", state };
-  if (roles.includes("PlatformAdmin")) return { role: "regularAdmin", state: "" };
-  if (roles.includes("Admin")) {
-    if (state) return { role: "stateAdmin", state };
-    return LEGACY_STATELESS_ADMIN_IS_PLATFORM
-      ? { role: "regularAdmin", state: "" }
-      : { role: "unscopedAdmin", state: "" };
-  }
-  return { role: "user", state };
-}
+import { artifactsBucket, grantViewerScope as resolveCallerScope } from 'grantwell-shared';
 
 function callerCanSeeNofo(callerScope, nofo) {
-  if (callerScope.role === "developer" || callerScope.role === "regularAdmin") return true;
+  if (callerScope.role === "developer" || callerScope.role === "moderator") return true;
   const scope = nofo.scope || "federal";
   if (scope === "federal") return true;
   return scope === "state" && nofo.state && nofo.state === callerScope.state;
@@ -280,7 +236,7 @@ export const handler = async (event) => {
   const enableDynamoDBCache = process.env.ENABLE_DYNAMODB_CACHE === 'true';
 
   const callerScope = resolveCallerScope(event);
-  const isPrivileged = callerScope.role === 'developer' || callerScope.role === 'regularAdmin';
+  const isPrivileged = callerScope.role === 'developer' || callerScope.role === 'moderator';
 
   try {
     let nofoData = [];

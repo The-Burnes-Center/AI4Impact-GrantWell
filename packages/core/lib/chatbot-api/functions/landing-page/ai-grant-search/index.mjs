@@ -11,7 +11,7 @@ import { BedrockRuntimeClient, InvokeModelCommand } from '@aws-sdk/client-bedroc
 import { DynamoDBClient, GetItemCommand, ScanCommand } from '@aws-sdk/client-dynamodb';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
-import { canEditAnyNofo, recordEvent, touchLastActive } from 'grantwell-shared';
+import { canEditAnyNofo, grantViewerScope as resolveCallerScope, recordEvent, touchLastActive, stateCodeOf } from 'grantwell-shared';
 import { EMBEDDING_DIM, POINTER_KEY, decodeIndex, rankHybrid } from './search-core.mjs';
 
 const REGION = process.env.AWS_REGION || 'us-east-1';
@@ -123,22 +123,6 @@ const CATEGORY_SYNONYMS = new Map([
   ['consumer',   ['Consumer Protection']],
 ]);
 
-// SUPPORTED_STATES injected as [{code,name}] (from config.states via supportedStatesEnv in lib/config/instance-config.ts).
-const SUPPORTED_STATE_CODES = (() => {
-  try {
-    const parsed = JSON.parse(process.env.SUPPORTED_STATES || '[]');
-    if (!Array.isArray(parsed)) return new Set();
-    return new Set(parsed.filter((s) => s && typeof s.code === 'string').map((s) => s.code));
-  } catch {
-    return new Set();
-  }
-})();
-
-// Platform authority comes from the explicit PlatformAdmin role; this flag keeps pre-migration
-// stateless admins working and must stay on until every pool is migrated.
-const LEGACY_STATELESS_ADMIN_IS_PLATFORM =
-  String(process.env.LEGACY_STATELESS_ADMIN_IS_PLATFORM ?? 'true').toLowerCase() !== 'false';
-
 const bedrockClient = new BedrockRuntimeClient({ region: REGION });
 const dynamoClient = new DynamoDBClient({ region: REGION });
 const s3Client = new S3Client({ region: REGION });
@@ -182,7 +166,7 @@ export const handler = async (event) => {
     // search; debounced-as-you-type calls omit it. Best-effort; never affects search results.
     const analytics = claims.sub && committed === true
       ? (async () => {
-        const state = String(claims['custom:state'] || '').trim().toUpperCase();
+        const state = stateCodeOf(claims['custom:state']);
         await recordEvent({ eventType: 'search', userId: claims.sub, state, queryText: trimmedQuery });
         await touchLastActive(claims.sub, state);
       })()
@@ -301,36 +285,8 @@ export const handler = async (event) => {
 
 // ── Caller scope — same rule as the grant list (retrieve-nofos) ──
 
-function parseRoles(raw) {
-  if (Array.isArray(raw)) return raw.filter((r) => typeof r === 'string');
-  if (typeof raw !== 'string' || raw.trim() === '') return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((r) => typeof r === 'string') : [];
-  } catch {
-    return [raw];
-  }
-}
-
-function resolveCallerScope(event) {
-  const claims = event?.requestContext?.authorizer?.jwt?.claims || {};
-  const roles = parseRoles(claims['custom:role']);
-  const stateRaw = String(claims['custom:state'] || '').trim().toUpperCase();
-  const state = SUPPORTED_STATE_CODES.has(stateRaw) ? stateRaw : '';
-
-  if (roles.includes('Developer')) return { role: 'developer', state };
-  if (roles.includes('PlatformAdmin')) return { role: 'regularAdmin', state: '' };
-  if (roles.includes('Admin')) {
-    if (state) return { role: 'stateAdmin', state };
-    return LEGACY_STATELESS_ADMIN_IS_PLATFORM
-      ? { role: 'regularAdmin', state: '' }
-      : { role: 'unscopedAdmin', state: '' };
-  }
-  return { role: 'user', state };
-}
-
 function callerCanSeeGrant(callerScope, meta) {
-  if (callerScope.role === 'developer' || callerScope.role === 'regularAdmin') return true;
+  if (callerScope.role === 'developer' || callerScope.role === 'moderator') return true;
   if (!meta) return false;
   const scope = meta.scope || 'federal';
   const ownState = scope === 'state' && Boolean(meta.state) && meta.state === callerScope.state;
@@ -409,7 +365,6 @@ function fuzzyMatchCategory(word, lookup) {
   }
   return bestDist <= maxDist ? best : null;
 }
-
 
 function matchCategory(query) {
   const words = query.toLowerCase().split(/\s+/).filter((w) => !STOP_WORDS.has(w) && w.length > 1);

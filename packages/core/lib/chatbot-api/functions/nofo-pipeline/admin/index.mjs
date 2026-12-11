@@ -233,7 +233,7 @@ function approverOf(event) {
  */
 async function closeExpiredReviews(event) {
   const callerScope = resolveCallerScope(event);
-  if (callerScope.role !== "developer" && callerScope.role !== "regularAdmin" && callerScope.role !== "stateAdmin") {
+  if (callerScope.role !== "developer" && callerScope.role !== "moderator" && callerScope.role !== "stateAdmin") {
     return httpResponse(403, { message: "Not authorized to modify NOFOs." });
   }
   const now = new Date();

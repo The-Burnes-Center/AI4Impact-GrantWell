@@ -1,12 +1,13 @@
 import { useState, useEffect } from "react";
 import { fetchAuthSession } from "aws-amplify/auth";
 import { hasRole, parseRoleClaim } from "../common/helpers/auth-roles";
+import { SINGLE_STATE, SUPPORTED_STATES } from "../common/states";
 
 export function useAdminCheck(): {
   isAdmin: boolean;
   isDeveloper: boolean;
   isStateAdmin: boolean;
-  isRegularAdmin: boolean;
+  isModerator: boolean;
   userState: string;
   username: string;
   roles: string[];
@@ -15,7 +16,7 @@ export function useAdminCheck(): {
   const [isAdmin, setIsAdmin] = useState(false);
   const [isDeveloper, setIsDeveloper] = useState(false);
   const [isStateAdmin, setIsStateAdmin] = useState(false);
-  const [isRegularAdmin, setIsRegularAdmin] = useState(false);
+  const [isModerator, setIsModerator] = useState(false);
   const [userState, setUserState] = useState("");
   const [username, setUsername] = useState("");
   const [roles, setRoles] = useState<string[]>([]);
@@ -29,29 +30,30 @@ export function useAdminCheck(): {
         const session = await fetchAuthSession();
         const payload = session.tokens?.idToken?.payload ?? {};
         const parsedRoles = parseRoleClaim(payload["custom:role"]);
-        const stateClaim = String(payload["custom:state"] || "").trim().toUpperCase();
+        const claimedState = String(payload["custom:state"] || "").trim().toUpperCase();
+        // An old full name or a state this deployment dropped counts as no state, as on the server.
+        const stateClaim = SINGLE_STATE?.code || (SUPPORTED_STATES.some((s) => s.code === claimedState) ? claimedState : "");
         const usernameClaim = String(payload["cognito:username"] || "").trim();
         const hasDeveloperRole = hasRole(parsedRoles, "Developer");
         const hasAdminRole = hasRole(parsedRoles, "Admin");
-        // Platform authority is the explicit PlatformAdmin role; a stateless Admin is the
-        // pre-migration form and still counts until every pool is migrated.
-        const hasPlatformAdminRole =
-          hasRole(parsedRoles, "PlatformAdmin") || (hasAdminRole && !stateClaim);
+        const hasModeratorRole = hasRole(parsedRoles, "Moderator");
+        // An admin's authority is their state; with none they have no admin access.
+        const hasStateAdminRole = hasAdminRole && !!stateClaim;
         if (!cancelled) {
           setRoles(parsedRoles);
           setUserState(stateClaim);
           setUsername(usernameClaim);
-          setIsAdmin(hasAdminRole || hasDeveloperRole || hasPlatformAdminRole);
+          setIsAdmin(hasStateAdminRole || hasDeveloperRole || hasModeratorRole);
           setIsDeveloper(hasDeveloperRole);
-          setIsStateAdmin(hasAdminRole && !hasDeveloperRole && !!stateClaim);
-          setIsRegularAdmin(hasPlatformAdminRole && !hasDeveloperRole);
+          setIsStateAdmin(hasStateAdminRole && !hasDeveloperRole && !hasModeratorRole);
+          setIsModerator(hasModeratorRole && !hasDeveloperRole);
         }
       } catch {
         if (!cancelled) {
           setIsAdmin(false);
           setIsDeveloper(false);
           setIsStateAdmin(false);
-          setIsRegularAdmin(false);
+          setIsModerator(false);
           setUserState("");
           setUsername("");
           setRoles([]);
@@ -70,7 +72,7 @@ export function useAdminCheck(): {
     };
   }, []);
 
-  return { isAdmin, isDeveloper, isStateAdmin, isRegularAdmin, userState, username, roles, loading };
+  return { isAdmin, isDeveloper, isStateAdmin, isModerator, userState, username, roles, loading };
 }
 
 export default useAdminCheck;

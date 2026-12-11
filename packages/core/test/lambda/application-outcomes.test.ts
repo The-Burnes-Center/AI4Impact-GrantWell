@@ -274,7 +274,7 @@ describe("GET /admin/application-outcomes", () => {
     serve({ outcomes });
     const stateAdmin = await call(handler, event("GET /admin/application-outcomes", { ...admin("Admin", "CO"), query: { state: "MA" } }));
     expect(stateAdmin.body.outcomes.map((o: any) => o.grant)).toEqual(["G1", "G3"]);
-    const platform = await call(handler, event("GET /admin/application-outcomes", { ...admin("PlatformAdmin"), query: { state: "MA" } }));
+    const platform = await call(handler, event("GET /admin/application-outcomes", { ...admin("Moderator"), query: { state: "MA" } }));
     expect(platform.body.outcomes.map((o: any) => o.grant)).toEqual(["G2"]);
   });
 });

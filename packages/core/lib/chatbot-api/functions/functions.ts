@@ -51,12 +51,6 @@ import {
   s3ReadWritePolicy,
 } from "./shared-policies";
 
-// Platform authority is the explicit PlatformAdmin role. While this is "true", a legacy
-// stateless Admin still resolves to platform-wide — the pre-migration form. Flip to "false"
-// only after every stateless admin in the pool has been migrated to PlatformAdmin, or they
-// lose cross-state access. See scripts/migrate-platform-admins.mjs.
-const LEGACY_STATELESS_ADMIN_IS_PLATFORM = "true";
-
 /** A Bedrock model or inference profile the app calls, as the model canary checks it. */
 export interface BedrockModelUse {
   readonly label: string;
@@ -283,6 +277,8 @@ export class LambdaFunctionStack extends cdk.Stack {
           DRAFT_TABLE_NAME: props.draftTable.tableName,
           DRAFT_VERSION_TABLE_NAME: props.draftVersionTable.tableName,
           ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
+          SUPPORTED_STATES: SUPPORTED_STATES_ENV,
+          ...SINGLE_STATE_ENV,
         },
         timeout: cdk.Duration.seconds(30),
         logGroup: new logs.LogGroup(scope, "DraftHandlerFunctionLogGroup", {
@@ -404,7 +400,6 @@ export class LambdaFunctionStack extends cdk.Stack {
           NEXT_QUESTIONS_MODEL_ID: haikuNofoProfile.attrInferenceProfileArn,
           USER_POOL_ID: props.userPool.userPoolId,
           SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-          LEGACY_STATELESS_ADMIN_IS_PLATFORM,
           ...SINGLE_STATE_ENV,
           DAILY_USAGE_TABLE_NAME: props.dailyUsageTable.tableName,
           CHAT_MESSAGES_PER_DAY: String(limits(config).chatMessagesPerDay),
@@ -564,7 +559,7 @@ export class LambdaFunctionStack extends cdk.Stack {
           NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
           ENABLE_DYNAMODB_CACHE: "true",
           SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-        LEGACY_STATELESS_ADMIN_IS_PLATFORM,
+          ...SINGLE_STATE_ENV,
         },
         timeout: cdk.Duration.minutes(3),
       }
@@ -644,7 +639,6 @@ export class LambdaFunctionStack extends cdk.Stack {
       scraperDownloadDlqArn: scraperDownloadDLQ.queueArn,
       scraperDownloadDlqUrl: scraperDownloadDLQ.queueUrl,
       supportedStatesEnv: SUPPORTED_STATES_ENV,
-      legacyStatelessAdminIsPlatform: LEGACY_STATELESS_ADMIN_IS_PLATFORM,
       singleStateEnv: SINGLE_STATE_ENV,
     });
 
@@ -693,7 +687,6 @@ export class LambdaFunctionStack extends cdk.Stack {
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
         REVIEW_TABLE_NAME: props.nofoProcessingReviewTable.tableName,
         SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-      LEGACY_STATELESS_ADMIN_IS_PLATFORM,
       ...SINGLE_STATE_ENV,
       },
       timeout: cdk.Duration.seconds(30),
@@ -729,7 +722,6 @@ export class LambdaFunctionStack extends cdk.Stack {
           NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
           NOFO_STATE_OVERLAY_TABLE_NAME: props.nofoStateOverlayTable.tableName,
           SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-          LEGACY_STATELESS_ADMIN_IS_PLATFORM,
           ...SINGLE_STATE_ENV,
           ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
         },
@@ -760,7 +752,6 @@ export class LambdaFunctionStack extends cdk.Stack {
           NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
           NOFO_STATE_OVERLAY_TABLE_NAME: props.nofoStateOverlayTable.tableName,
           SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-        LEGACY_STATELESS_ADMIN_IS_PLATFORM,
           ...SINGLE_STATE_ENV,
         },
         timeout: cdk.Duration.minutes(2),
@@ -786,7 +777,6 @@ export class LambdaFunctionStack extends cdk.Stack {
         environment: {
           BUCKET: props.ffioNofosBucket.bucketName,
           SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-          LEGACY_STATELESS_ADMIN_IS_PLATFORM,
           ...SINGLE_STATE_ENV,
           NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
           ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
@@ -833,7 +823,6 @@ export class LambdaFunctionStack extends cdk.Stack {
           NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
           ENABLE_DYNAMODB_CACHE: "true",
           SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-        LEGACY_STATELESS_ADMIN_IS_PLATFORM,
         ...SINGLE_STATE_ENV,
         },
         timeout: cdk.Duration.seconds(30),
@@ -881,7 +870,6 @@ export class LambdaFunctionStack extends cdk.Stack {
           NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
           ENABLE_DYNAMODB_CACHE: "true",
           SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-        LEGACY_STATELESS_ADMIN_IS_PLATFORM,
         ...SINGLE_STATE_ENV,
           CITE_REQUIREMENTS_FUNCTION_NAME: `${stackName}-citeRequirementsFunction`,
         },
@@ -932,7 +920,7 @@ export class LambdaFunctionStack extends cdk.Stack {
         NOFO_STATE_OVERLAY_TABLE_NAME: props.nofoStateOverlayTable.tableName,
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
         SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-      LEGACY_STATELESS_ADMIN_IS_PLATFORM,
+        ...SINGLE_STATE_ENV,
       },
       timeout: cdk.Duration.seconds(30),
     });
@@ -951,7 +939,7 @@ export class LambdaFunctionStack extends cdk.Stack {
         ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
         SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-      LEGACY_STATELESS_ADMIN_IS_PLATFORM,
+        ...SINGLE_STATE_ENV,
       },
       timeout: cdk.Duration.seconds(60),
     });
@@ -980,7 +968,6 @@ export class LambdaFunctionStack extends cdk.Stack {
           NOFO_STATE_OVERLAY_TABLE_NAME: props.nofoStateOverlayTable.tableName,
           ENABLE_DYNAMODB_CACHE: "true",
           SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-        LEGACY_STATELESS_ADMIN_IS_PLATFORM,
         ...SINGLE_STATE_ENV,
         },
         timeout: cdk.Duration.seconds(60),
@@ -1038,7 +1025,6 @@ export class LambdaFunctionStack extends cdk.Stack {
           NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
           ENABLE_DYNAMODB_CACHE: "true",
           SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-        LEGACY_STATELESS_ADMIN_IS_PLATFORM,
         ...SINGLE_STATE_ENV,
         },
         timeout: cdk.Duration.seconds(60),
@@ -1118,7 +1104,6 @@ export class LambdaFunctionStack extends cdk.Stack {
           NOFO_BUCKET: props.ffioNofosBucket.bucketName,
           NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
           SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-          LEGACY_STATELESS_ADMIN_IS_PLATFORM,
           ...SINGLE_STATE_ENV,
         },
         timeout: cdk.Duration.seconds(30),
@@ -1157,7 +1142,7 @@ export class LambdaFunctionStack extends cdk.Stack {
         ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
         BUCKET: props.ffioNofosBucket.bucketName,
         SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-        LEGACY_STATELESS_ADMIN_IS_PLATFORM,
+        ...SINGLE_STATE_ENV,
         ...DOC_CHECK_ENV,
       },
       // HTTP API integrations time out at 30 s; each check gives up at 20 s.
@@ -1188,7 +1173,7 @@ export class LambdaFunctionStack extends cdk.Stack {
       userDocumentTable: props.userDocumentTable,
       haikuDocCheckProfileArn: haikuNofo.modelId,
       supportedStatesEnv: SUPPORTED_STATES_ENV,
-      legacyStatelessAdminIsPlatform: LEGACY_STATELESS_ADMIN_IS_PLATFORM,
+      singleStateEnv: SINGLE_STATE_ENV,
       // Shares the NOFO pipeline's Haiku profile (and its cost tag).
       haikuDraftPlanProfileArn: haikuNofoProfile.attrInferenceProfileArn,
       dailyUsageTable: props.dailyUsageTable,
@@ -1212,7 +1197,6 @@ export class LambdaFunctionStack extends cdk.Stack {
       scraperDownloadQueueArn: scraperDownloadQueue.queueArn,
       scraperDownloadQueueUrl: scraperDownloadQueue.queueUrl,
       supportedStatesEnv: SUPPORTED_STATES_ENV,
-      legacyStatelessAdminIsPlatform: LEGACY_STATELESS_ADMIN_IS_PLATFORM,
       singleStateEnv: SINGLE_STATE_ENV,
     });
 
@@ -1233,6 +1217,8 @@ export class LambdaFunctionStack extends cdk.Stack {
         jsSharedLayer: jsSharedLayer,
         nofoProcessingReviewTable: props.nofoProcessingReviewTable,
         draftGenerationJobsTable: props.draftGenerationJobsTable,
+        supportedStatesEnv: SUPPORTED_STATES_ENV,
+        singleStateEnv: SINGLE_STATE_ENV,
       }
     );
 
@@ -1342,6 +1328,7 @@ export class LambdaFunctionStack extends cdk.Stack {
       unsubscribeSecret: unsubscribeSecret,
       notificationSender: notificationSender,
       supportedStatesEnv: SUPPORTED_STATES_ENV,
+      singleStateEnv: SINGLE_STATE_ENV,
       nofoProcessingReviewTable: props.nofoProcessingReviewTable,
       processingQueueEmail: processingQueueEmailEnabled(config)
         ? { recipientsParameter: queueEmailRecipientsParameter(config), deploymentId: config.id }
@@ -1390,7 +1377,6 @@ export class LambdaFunctionStack extends cdk.Stack {
           TITAN_MODEL_ID: titanSearchProfile.attrInferenceProfileArn,
           ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
           SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-          LEGACY_STATELESS_ADMIN_IS_PLATFORM,
           ...SINGLE_STATE_ENV,
         },
         timeout: cdk.Duration.seconds(30),
@@ -1557,6 +1543,8 @@ export class LambdaFunctionStack extends cdk.Stack {
       layers: [jsSharedLayer],
       environment: {
         ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
+        SUPPORTED_STATES: SUPPORTED_STATES_ENV,
+        ...SINGLE_STATE_ENV,
         ...(regions(config).length && { REGIONS: JSON.stringify(regions(config)) }),
         ...(profileForm(config) && { PROFILE_FORM: profileFormEnv(config) }),
       },
@@ -1578,7 +1566,7 @@ export class LambdaFunctionStack extends cdk.Stack {
         DRAFT_TABLE_NAME: props.draftTable.tableName,
         USER_POOL_ID: props.userPool.userPoolId,
         SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-      LEGACY_STATELESS_ADMIN_IS_PLATFORM,
+        ...SINGLE_STATE_ENV,
       },
       timeout: cdk.Duration.seconds(60),
       memorySize: 512,
@@ -1601,7 +1589,7 @@ export class LambdaFunctionStack extends cdk.Stack {
         ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
         USER_POOL_ID: props.userPool.userPoolId,
         SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-        LEGACY_STATELESS_ADMIN_IS_PLATFORM,
+        ...SINGLE_STATE_ENV,
       },
       timeout: cdk.Duration.seconds(30),
       memorySize: 512,

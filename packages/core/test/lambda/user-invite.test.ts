@@ -18,8 +18,8 @@ async function load(env: Record<string, string> = {}) {
 
 const ACTORS = {
   developer: { roles: ["Developer"], state: "" },
-  platformAdmin: { roles: ["PlatformAdmin"], state: "" },
-  legacyAdmin: { roles: ["Admin"], state: "" },
+  moderator: { roles: ["Moderator"], state: "" },
+  statelessAdmin: { roles: ["Admin"], state: "" },
   stateAdmin: { roles: ["Admin"], state: "MA" },
 } as const;
 
@@ -58,7 +58,7 @@ beforeEach(() => {
 describe("inviting a user with a role", () => {
   it("defaults to User when no role is given", async () => {
     const handler = await load();
-    const res = await invite(handler, "platformAdmin", { state: "RI" });
+    const res = await invite(handler, "moderator", { state: "RI" });
     expect(res.status).toBe(201);
     expect(res.body).toMatchObject({ username: "new-uuid", email: "new@example.org", roles: ["User"], state: "RI" });
     expect(created()).toEqual({ role: ["User"], state: "RI", email: "new@example.org" });
@@ -67,18 +67,17 @@ describe("inviting a user with a role", () => {
   it.each<[Actor, string, string, number, { role: string[]; state: string } | null]>([
     ["developer", "user", "", 201, { role: ["User"], state: "" }],
     ["developer", "admin", "RI", 201, { role: ["Admin"], state: "RI" }],
-    ["developer", "platformadmin", "", 201, { role: ["PlatformAdmin"], state: "" }],
+    ["developer", "moderator", "", 201, { role: ["Moderator"], state: "" }],
     ["developer", "developer", "", 201, { role: ["Developer"], state: "" }],
-    ["platformAdmin", "user", "", 201, { role: ["User"], state: "" }],
-    ["platformAdmin", "admin", "MA", 201, { role: ["Admin"], state: "MA" }],
-    ["platformAdmin", "platformadmin", "", 403, null],
-    ["platformAdmin", "developer", "", 403, null],
-    ["legacyAdmin", "admin", "RI", 201, { role: ["Admin"], state: "RI" }],
-    ["legacyAdmin", "platformadmin", "", 403, null],
-    ["legacyAdmin", "developer", "", 403, null],
+    ["moderator", "user", "", 201, { role: ["User"], state: "" }],
+    ["moderator", "admin", "MA", 201, { role: ["Admin"], state: "MA" }],
+    ["moderator", "moderator", "", 403, null],
+    ["moderator", "developer", "", 403, null],
+    ["statelessAdmin", "user", "MA", 403, null],
+    ["statelessAdmin", "admin", "RI", 403, null],
     ["stateAdmin", "user", "", 201, { role: ["User"], state: "MA" }],
     ["stateAdmin", "admin", "RI", 201, { role: ["Admin"], state: "MA" }],
-    ["stateAdmin", "platformadmin", "", 403, null],
+    ["stateAdmin", "moderator", "", 403, null],
     ["stateAdmin", "developer", "MA", 403, null],
   ])("%s inviting %s (state %j) gets %i", async (actor, rolePreset, state, status, expected) => {
     const handler = await load();
@@ -87,36 +86,21 @@ describe("inviting a user with a role", () => {
     expect(created()).toEqual(expected && { ...expected, email: "new@example.org" });
   });
 
-  it("refuses a platform admin with a state", async () => {
+  it("refuses a moderator with a state", async () => {
     const handler = await load();
-    const res = await invite(handler, "developer", { rolePreset: "platformadmin", state: "MA" });
+    const res = await invite(handler, "developer", { rolePreset: "moderator", state: "MA" });
     expect(res.status).toBe(400);
     expect(created()).toBeNull();
   });
 
-  it.each(["platformAdmin", "legacyAdmin"] as const)(
-    "refuses %s inviting an admin with no state, which would be a platform admin",
-    async (actor) => {
-      const handler = await load();
-      for (const state of [undefined, ""]) {
-        const res = await invite(handler, actor, { rolePreset: "admin", ...(state === undefined ? {} : { state }) });
-        expect(res.status).toBe(403);
-        expect(res.body.message).toMatch(/^Choose a state for an admin/);
-      }
-      expect(created()).toBeNull();
-    }
-  );
-
-  it("refuses the stateless admin even with the legacy rule off", async () => {
-    const handler = await load({ LEGACY_STATELESS_ADMIN_IS_PLATFORM: "false" });
-    expect((await invite(handler, "platformAdmin", { rolePreset: "admin" })).status).toBe(403);
-    expect(created()).toBeNull();
-  });
-
-  it("lets a developer invite an admin with no state", async () => {
+  it.each(["developer", "moderator"] as const)("refuses %s inviting an admin with no state", async (actor) => {
     const handler = await load();
-    expect((await invite(handler, "developer", { rolePreset: "admin" })).status).toBe(201);
-    expect(created()).toEqual({ role: ["Admin"], state: "", email: "new@example.org" });
+    for (const state of [undefined, ""]) {
+      const res = await invite(handler, actor, { rolePreset: "admin", ...(state === undefined ? {} : { state }) });
+      expect(res.status).toBe(400);
+      expect(res.body.message).toBe("Choose a state for an admin.");
+    }
+    expect(created()).toBeNull();
   });
 
   it("refuses an unknown role", async () => {
@@ -126,9 +110,9 @@ describe("inviting a user with a role", () => {
   });
 
   describe("on a single-state deployment", () => {
-    it("pins every invite to the state and has no platform admin", async () => {
+    it("pins every invite to the state and has no moderator", async () => {
       const handler = await load({ SINGLE_STATE: "MA", SUPPORTED_STATES: JSON.stringify([{ code: "MA" }]) });
-      expect((await invite(handler, "developer", { rolePreset: "platformadmin" })).status).toBe(400);
+      expect((await invite(handler, "developer", { rolePreset: "moderator" })).status).toBe(400);
       expect(created()).toBeNull();
 
       const res = await invite(handler, "developer", { rolePreset: "admin" });

@@ -15,9 +15,15 @@ const http = (claims: Record<string, unknown>) => ({ requestContext: { authorize
 const roles = (...r: string[]) => JSON.stringify(r);
 
 describe("requireAdmin", () => {
-  it("lets Admin, Developer and PlatformAdmin through", () => {
-    for (const role of ["Admin", "Developer", "PlatformAdmin"]) {
-      expect(shared.requireAdmin(http({ "custom:role": roles("User", role) })), role).toBeNull();
+  it("lets a state's Admin, a Developer and a Moderator through", () => {
+    for (const role of ["Admin", "Developer", "Moderator"]) {
+      expect(shared.requireAdmin(http({ "custom:role": roles("User", role), "custom:state": "MA" })), role).toBeNull();
+    }
+  });
+
+  it("answers 403 for an Admin with no state or an unknown one", () => {
+    for (const state of [undefined, "", "TX", "Massachusetts"]) {
+      expect(shared.requireAdmin(http({ "custom:role": roles("Admin"), "custom:state": state }))?.statusCode, String(state)).toBe(403);
     }
   });
 
@@ -49,22 +55,17 @@ describe("resolveCallerScope", () => {
     });
   });
 
-  it("gives platform authority to PlatformAdmin even with a state", () => {
-    expect(shared.resolveCallerScope(http({ "custom:role": roles("PlatformAdmin"), "custom:state": "MA" }))).toEqual({
-      role: "regularAdmin",
+  it("gives a Moderator every state, even with a state claim", () => {
+    expect(shared.resolveCallerScope(http({ "custom:role": roles("Moderator"), "custom:state": "MA" }))).toEqual({
+      role: "moderator",
       state: "",
     });
   });
 
-  it("keeps a stateless Admin platform-wide only while the legacy flag is on", async () => {
-    const statelessAdmin = http({ "custom:role": roles("Admin") });
-    expect(shared.resolveCallerScope(statelessAdmin).role).toBe("regularAdmin");
-
-    vi.stubEnv("LEGACY_STATELESS_ADMIN_IS_PLATFORM", "false");
-    vi.resetModules();
-    const migrated = await import("grantwell-shared");
-    expect(migrated.resolveCallerScope(statelessAdmin)).toEqual({ role: "unscopedAdmin", state: "" });
-    vi.unstubAllEnvs();
+  it("gives an Admin with no state, or an unknown one, no authority", () => {
+    for (const state of [undefined, "", "TX"]) {
+      expect(shared.resolveCallerScope(http({ "custom:role": roles("Admin"), "custom:state": state }))).toEqual({ role: "user", state: "" });
+    }
   });
 });
 
@@ -77,8 +78,8 @@ describe("assertCanEditNofo", () => {
     expect(() => shared.assertCanEditNofo(stateAdmin, "federal", null)).toThrow(/federal/);
   });
 
-  it("denies users and unscoped admins with a 403", () => {
-    for (const role of ["user", "unscopedAdmin"]) {
+  it("denies users with a 403", () => {
+    for (const role of ["user"]) {
       try {
         shared.assertCanEditNofo({ role, state: "" }, "federal", null);
         expect.unreachable(role);
@@ -152,8 +153,14 @@ describe("single-state deployment", () => {
 
   it("still denies users, and changes nothing on a multi-state deployment", () => {
     expect(single.canEditAnyNofo({ role: "user", state: "MA" })).toBe(false);
-    expect(single.canEditAnyNofo({ role: "unscopedAdmin", state: "" })).toBe(false);
     expect(shared.canEditAnyNofo({ role: "stateAdmin", state: "MA" })).toBe(false);
+  });
+
+  it("puts everyone in the state, whatever their stored state says", () => {
+    for (const stored of [undefined, "", "Massachusetts", "RI"]) expect(single.stateCodeOf(stored)).toBe("MA");
+    expect(single.resolveCallerScope(http({ "custom:role": roles("Admin") }))).toEqual({ role: "stateAdmin", state: "MA" });
+    expect(single.resolveCallerScope(http({ "custom:role": roles("User") }))).toEqual({ role: "user", state: "MA" });
+    expect(shared.stateCodeOf("Massachusetts")).toBe("");
   });
 });
 

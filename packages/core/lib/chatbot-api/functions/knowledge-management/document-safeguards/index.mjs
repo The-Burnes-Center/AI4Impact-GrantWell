@@ -7,7 +7,7 @@
  *   GET  /admin/document-reviews           ?status=pending|decided
  *   POST /admin/document-reviews           { action: approve|reject|open, userId, key, grant, note? }
  *
- * Admins: Developers and platform admins see every request, a state admin only their own state's users'.
+ * Admins: Developers and moderators see every request, a state admin only their own state's users'.
  *
  * Env: USER_DOCUMENTS_BUCKET, USER_DOCUMENT_TABLE_NAME, DOC_CHECK_MODEL_ID, ARTIFACTS_BUCKET, BUCKET
  */
@@ -17,7 +17,7 @@ import { DynamoDBClient, GetItemCommand, PutItemCommand, QueryCommand, UpdateIte
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { canSeeEveryState, resolveCallerScope } from 'grantwell-shared';
+import { canSeeEveryState, resolveCallerScope, stateCodeOf } from 'grantwell-shared';
 import { extractUserId } from '../shared/auth.mjs';
 import { isOwnKey } from '../shared/keys.mjs';
 import { badRequest, forbidden, serverError, success, unauthorized } from '../shared/response.mjs';
@@ -144,7 +144,7 @@ async function requestReview(userId, claims, body) {
     ':note': note,
     ':now': new Date().toISOString(),
     ':email': String(claims.email ?? ''),
-    ':state': String(claims['custom:state'] ?? '').trim().toUpperCase(),
+    ':state': stateCodeOf(claims['custom:state']),
     ':file': key.split('/').pop(),
     ':type': documentTypeLabel(doc?.doc_type, doc?.description) ?? '',
     ':etag': etag,

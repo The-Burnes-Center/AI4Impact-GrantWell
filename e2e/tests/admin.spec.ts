@@ -1,6 +1,6 @@
 /**
- * Journey 5: User Management loads and finds the test account. Needs the account's custom:role
- * to be ["Admin"] on dev (see README). Read-only: it never edits, resets or deletes a user.
+ * Journey 5: User Management loads and finds the test account. Needs the account to be the Admin
+ * of MA on dev (see README). Read-only: it never edits, resets or deletes a user.
  */
 import { expect, test } from "../helpers/fixtures";
 import { USER_EMAIL, appUrl } from "../helpers/config";

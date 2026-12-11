@@ -3,7 +3,7 @@
  * may open that grant (the same checks as the summary). 404 when the grant can't be opened or has
  * no source document; `{available:false}` when its source is text (TXT, or a DOCX converted to it).
  *
- * Env: NOFO_BUCKET, NOFO_METADATA_TABLE_NAME, SUPPORTED_STATES, LEGACY_STATELESS_ADMIN_IS_PLATFORM, SINGLE_STATE
+ * Env: NOFO_BUCKET, NOFO_METADATA_TABLE_NAME, SUPPORTED_STATES, SINGLE_STATE
  */
 
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';

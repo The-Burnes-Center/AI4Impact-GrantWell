@@ -30,7 +30,7 @@ export const handler = async (event) => {
     if (!nofoName) return jsonResponse(400, { message: "Missing 'nofoName'" });
 
     const callerScope = resolveCallerScope(event);
-    // The copy is owned by a state, so the caller must have one. A developer/regular admin has
+    // The copy is owned by a state, so the caller must have one. A developer or moderator has
     // no single target state — they should create state NOFOs through the normal upload flow.
     if (callerScope.role !== "stateAdmin") {
       return jsonResponse(400, {
