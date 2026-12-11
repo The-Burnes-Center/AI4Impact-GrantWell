@@ -9,6 +9,7 @@ import {
 } from "@aws-sdk/client-cognito-identity-provider";
 import { BatchGetItemCommand, DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
+import { getSupportedStateCodes, scopeFromRoles, supportedStateCode, viewerRoles } from "grantwell-shared";
 import { deleteUserData } from "./user-data.mjs";
 
 const cognitoClient = new CognitoIdentityProviderClient({
@@ -40,12 +41,7 @@ function isStatelessAdmin(roles, state) {
   return !SINGLE_STATE && hasRole(roles, "Admin") && !hasRole(roles, "Moderator") && !hasRole(roles, "Developer") && !state;
 }
 
-// SUPPORTED_STATES is serialized as [{code,name},...]; extract the codes.
-const SUPPORTED_STATE_CODES = new Set(
-  JSON.parse(process.env.SUPPORTED_STATES || "[]").map((s) =>
-    typeof s === "string" ? s : s.code
-  )
-);
+const SUPPORTED_STATE_CODES = getSupportedStateCodes();
 
 // A single-state deployment: every user belongs to this state, and there is no Moderator.
 const SINGLE_STATE = String(process.env.SINGLE_STATE || "").toUpperCase();
@@ -55,12 +51,6 @@ const SINGLE_STATE = String(process.env.SINGLE_STATE || "").toUpperCase();
 // Bound the scan so it ends before the 30 s Lambda and API Gateway timeouts.
 const MAX_LIST_PAGES = 50;
 const SCAN_TIME_RESERVE_MS = 8000;
-
-// Same check as stateCodeOf in grantwell-shared, which this function doesn't attach.
-function normalizeStoredStateCode(raw) {
-  const code = String(raw || "").trim().toUpperCase();
-  return SUPPORTED_STATE_CODES.has(code) ? code : "";
-}
 
 const STATELESS_ADMIN_MESSAGE = "Choose a state for an admin.";
 const UNCONFIRMED_MESSAGE =
@@ -362,48 +352,21 @@ function parseBody(body) {
   }
 }
 
-function parseRoles(rawRoles) {
-  if (Array.isArray(rawRoles)) {
-    return rawRoles.filter((role) => typeof role === "string");
-  }
-
-  if (typeof rawRoles !== "string" || rawRoles.trim().length === 0) {
-    return [];
-  }
-
-  try {
-    const parsed = JSON.parse(rawRoles);
-    return Array.isArray(parsed)
-      ? parsed.filter((role) => typeof role === "string")
-      : [];
-  } catch {
-    return [rawRoles];
-  }
-}
-
 function getActorContext(event) {
   const claims = event?.requestContext?.authorizer?.jwt?.claims || {};
   return {
     username: String(claims["cognito:username"] || "").trim(),
     sub: String(claims.sub || "").trim(),
-    roles: parseRoles(claims["custom:role"]),
-    state: normalizeStoredStateCode(claims["custom:state"]),
+    roles: viewerRoles(claims["custom:role"]),
+    state: supportedStateCode(claims["custom:state"]),
   };
 }
 
-// Developer wins over a state claim; an Admin is scoped to their state and has no authority without one.
+// The same scope every other handler uses; a plain user manages no one.
 function getActorScope(actor) {
-  if (hasRole(actor.roles, "Developer")) {
-    return { kind: "developer", state: "" };
-  }
-  if (hasRole(actor.roles, "Moderator")) {
-    return { kind: "moderator", state: "" };
-  }
-  if (hasRole(actor.roles, "Admin")) {
-    const state = SINGLE_STATE || actor.state;
-    if (state) return { kind: "stateAdmin", state };
-  }
-  return { kind: "none", state: "" };
+  const { role, state } = scopeFromRoles(actor.roles, actor.state);
+  if (role === "user") return { kind: "none", state: "" };
+  return { kind: role, state: role === "stateAdmin" ? state : "" };
 }
 
 function requireUserManager(actor) {
@@ -680,8 +643,8 @@ function mapAttributes(username, status, enabled, rawAttributes) {
     email: String(attributes.email || "").trim().toLowerCase(),
     status: status || "UNKNOWN",
     enabled: enabled !== false,
-    roles: parseRoles(attributes["custom:role"]),
-    state: normalizeStoredStateCode(attributes["custom:state"]),
+    roles: viewerRoles(attributes["custom:role"]),
+    state: supportedStateCode(attributes["custom:state"]),
   };
 }
 

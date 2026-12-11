@@ -7,9 +7,20 @@
  */
 
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
-import { DynamoDBClient, PutItemCommand, GetItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
-import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
+import { DynamoDBClient, PutItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
+import { marshall } from "@aws-sdk/util-dynamodb";
 import { randomUUID } from "crypto";
+import {
+  canViewGrant,
+  effectiveGrantScope,
+  GRANT_IN_REVIEW_MESSAGE,
+  grantViewerScope,
+  IN_REVIEW_STATUSES,
+  isAdminScope,
+  opensGrantInReview,
+  readGrantRow,
+  stateNameFromCode,
+} from "grantwell-shared";
 
 const SENSITIVE_HEADERS = new Set(['authorization', 'cookie', 'x-amz-security-token']);
 
@@ -38,41 +49,9 @@ function redactEvent(event) {
 const sfnClient = new SFNClient({ region: process.env.AWS_REGION || 'us-east-1' });
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1' });
 
-// SUPPORTED_STATES is injected as [{code,name}] (from config.states via supportedStatesEnv in lib/config/instance-config.ts). Parsed inline here
-// because this API function does not attach the grantwell-shared Lambda layer.
-const SUPPORTED_STATES = (() => {
-  try {
-    const parsed = JSON.parse(process.env.SUPPORTED_STATES || "[]");
-    return Array.isArray(parsed) ? parsed.filter((s) => s && typeof s.code === "string") : [];
-  } catch {
-    return [];
-  }
-})();
-const SUPPORTED_STATE_CODES = new Set(SUPPORTED_STATES.map((s) => s.code));
-const STATE_NAMES = Object.fromEntries(SUPPORTED_STATES.map((s) => [s.code, s.name]));
-
 const APPLICATIONS_PER_DAY = Number(process.env.APPLICATIONS_PER_DAY) || 10;
 
-const CAP_EXEMPT_ROLES = ["Admin", "Moderator", "Developer"];
-
 const MAX_INPUT_CHARS = 10000;
-
-const IN_REVIEW_STATUSES = new Set(["quarantined", "processing"]);
-const GRANT_IN_REVIEW_MESSAGE = "This grant is being reviewed and will be back soon.";
-
-// As in canEditAnyNofo (grantwell-shared): a single-state site's admins may edit any grant.
-const SINGLE_STATE = String(process.env.SINGLE_STATE || "").trim().toUpperCase();
-
-/**
- * Developers, moderators, and a state admin for their own state's grant open held grants, as
- * does any admin of a single-state site.
- */
-function opensGrantInReview(callerScope, row) {
-  if (callerScope.role === "developer" || callerScope.role === "moderator") return true;
-  if (callerScope.role !== "stateAdmin") return false;
-  if (SINGLE_STATE !== "" && callerScope.state === SINGLE_STATE) return true;
-  return row?.scope === "state" && Boolean(row.state) && row.state === callerScope.state;
-}
 
 /** Pinned by LOG_MARKERS.applicationCapReached. */
 const APPLICATION_CAP_MARKER = "Daily application limit reached";
@@ -111,46 +90,6 @@ async function takeDailyApplication(userId) {
     console.warn(`Could not count the application for ${userId}:`, err.message);
     return true;
   }
-}
-
-function parseRoles(raw) {
-  if (Array.isArray(raw)) return raw.filter((r) => typeof r === "string");
-  if (typeof raw !== "string" || raw.trim() === "") return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((r) => typeof r === "string") : [];
-  } catch {
-    return [raw];
-  }
-}
-
-function resolveCallerScope(event) {
-  const claims = event?.requestContext?.authorizer?.jwt?.claims || {};
-  const roles = parseRoles(claims["custom:role"]);
-  const stateRaw = String(claims["custom:state"] || "").trim().toUpperCase();
-  const state = SINGLE_STATE || (SUPPORTED_STATE_CODES.has(stateRaw) ? stateRaw : "");
-
-  // Same rule as scopeFromRoles in grantwell-shared, which this function doesn't attach.
-  if (roles.includes("Developer")) return { role: "developer", state };
-  if (roles.includes("Moderator")) return { role: "moderator", state: "" };
-  if (roles.includes("Admin")) {
-    if (SINGLE_STATE) return { role: "stateAdmin", state: SINGLE_STATE };
-    if (state) return { role: "stateAdmin", state };
-  }
-  return { role: "user", state };
-}
-
-function assertUserCanAccessNofo(callerScope, nofoScope, nofoState) {
-  if (callerScope.role === "developer" || callerScope.role === "moderator") return;
-  if (nofoScope === "federal") return;
-  if (nofoScope === "state" && nofoState && nofoState === callerScope.state) return;
-
-  const err = new Error("ACCESS_DENIED_STATE");
-  err.code = "ACCESS_DENIED_STATE";
-  err.statusCode = 403;
-  err.userState = callerScope.state || null;
-  err.nofoState = nofoState || null;
-  throw err;
 }
 
 /** The plain message for the first field over MAX_INPUT_CHARS, or null. */
@@ -215,28 +154,6 @@ function normalizeQuestionnaireAnswers(raw) {
 }
 
 // Returns { scope, state, status } from the grant's metadata row, or null when there is no row or it can't be read.
-async function readNofoScope(nofoName) {
-  const tableName = process.env.NOFO_METADATA_TABLE_NAME;
-  if (!tableName || !nofoName) return null;
-  try {
-    const result = await dynamoClient.send(
-      new GetItemCommand({
-        TableName: tableName,
-        Key: marshall({ nofo_name: nofoName }),
-      })
-    );
-    if (!result.Item) return null;
-    const row = unmarshall(result.Item);
-    return {
-      scope: typeof row.scope === "string" ? row.scope : null,
-      state: typeof row.state === "string" ? row.state : null,
-      status: typeof row.status === "string" ? row.status : null,
-    };
-  } catch (err) {
-    console.warn(`Could not read scope/state for ${nofoName}:`, err.message);
-    return null;
-  }
-}
 
 /**
  * Handler for the draft generation API
@@ -318,35 +235,29 @@ export const handler = async (event) => {
       };
     }
 
-    const callerScope = resolveCallerScope(event);
-    const nofoScopeRow = await readNofoScope(String(documentIdentifier).replace(/\/+$/, ""));
-    const effectiveScope = nofoScopeRow ? nofoScopeRow.scope || "federal" : null;
-    const effectiveState = nofoScopeRow?.state || null;
+    const callerScope = grantViewerScope(event);
+    const nofoScopeRow = await readGrantRow(process.env.NOFO_METADATA_TABLE_NAME, String(documentIdentifier).replace(/\/+$/, ""));
+    const nofoState = nofoScopeRow?.state || null;
 
-    try {
-      assertUserCanAccessNofo(callerScope, effectiveScope, effectiveState);
-    } catch (authError) {
-      if (authError.code === "ACCESS_DENIED_STATE") {
-        const stateName = effectiveState ? (STATE_NAMES[effectiveState] || effectiveState) : "another state";
-        return {
-          statusCode: 403,
-          headers,
-          body: JSON.stringify({
-            error: "ACCESS_DENIED_STATE",
-            message: nofoScopeRow
-              ? `This grant is specific to ${stateName}. Please contact an administrator to request access.`
-              : "We couldn't confirm your access to this grant. Please contact an administrator to request access.",
-            userState: authError.userState,
-            nofoState: authError.nofoState,
-            cta: { label: "Go back to home", target: "/home" },
-          }),
-        };
-      }
-      throw authError;
+    if (!canViewGrant(callerScope, nofoScopeRow)) {
+      const stateName = nofoState ? stateNameFromCode(nofoState) : "another state";
+      return {
+        statusCode: 403,
+        headers,
+        body: JSON.stringify({
+          error: "ACCESS_DENIED_STATE",
+          message: nofoScopeRow
+            ? `This grant is specific to ${stateName}. Please contact an administrator to request access.`
+            : "We couldn't confirm your access to this grant. Please contact an administrator to request access.",
+          userState: callerScope.state || null,
+          nofoState,
+          cta: { label: "Go back to home", target: "/home" },
+        }),
+      };
     }
 
     // The applicant can still edit their application, but the AI writer waits until the review ends.
-    if (IN_REVIEW_STATUSES.has(nofoScopeRow?.status) && !opensGrantInReview(callerScope, nofoScopeRow)) {
+    if (IN_REVIEW_STATUSES.has(nofoScopeRow?.status) && !opensGrantInReview(callerScope, nofoScopeRow?.scope, nofoState)) {
       return {
         statusCode: 409,
         headers,
@@ -356,8 +267,7 @@ export const handler = async (event) => {
 
     const userState = callerScope.state || "";
 
-    const roles = parseRoles(event.requestContext?.authorizer?.jwt?.claims?.["custom:role"]);
-    const credit = roles.some((r) => CAP_EXEMPT_ROLES.includes(r)) ? true : await takeDailyApplication(userId);
+    const credit = isAdminScope(callerScope) ? true : await takeDailyApplication(userId);
     if (!credit) {
       console.warn(`${APPLICATION_CAP_MARKER} for ${userId}`);
       return {
@@ -405,8 +315,8 @@ export const handler = async (event) => {
       questions: normalizeQuestions(body.questions),
       ...(typeof credit === "string" ? { dailyCredit: credit } : {}),
       userState,
-      nofoScope: effectiveScope,
-      nofoState: effectiveState,
+      nofoScope: effectiveGrantScope(nofoScopeRow),
+      nofoState,
       sectionIds: requestedSectionIds(body.sectionIds),
     }, userId);
 

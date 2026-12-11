@@ -141,6 +141,7 @@ export class LambdaFunctionStack extends cdk.Stack {
   public readonly applicationOutcomesFunction: lambda.Function;
   public readonly documentSafeguardsFunction: lambda.Function;
   public readonly bedrockModels: BedrockModelUse[];
+  public readonly jsSharedLayer: lambda.LayerVersion;
 
   constructor(scope: Construct, id: string, props: LambdaFunctionStackProps) {
     super(scope, id);
@@ -263,6 +264,7 @@ export class LambdaFunctionStack extends cdk.Stack {
       ),
       description: "Shared Node.js auth and sanitization helpers",
     });
+    this.jsSharedLayer = jsSharedLayer;
 
     // Add draft editor Lambda function
     const draftAPIHandlerFunction = new lambda.Function(
@@ -391,6 +393,7 @@ export class LambdaFunctionStack extends cdk.Stack {
         runtime: lambda.Runtime.NODEJS_24_X,
         code: lambda.Code.fromAsset(path.join(__dirname, "websocket-chat")),
         handler: "index.handler",
+        layers: [jsSharedLayer],
         environment: {
           WEBSOCKET_API_ENDPOINT: props.wsApiEndpoint.replace("wss", "https"),
           SESSION_HANDLER: this.sessionFunction.functionName,

@@ -6,6 +6,7 @@ import {
   artifactsBucket,
   assertCanEditNofoOr403,
   canSeeEveryState,
+  getSupportedStateCodes,
   pendingDir,
   stagesNewVersion,
   grantViewerScope as resolveCallerScope,
@@ -30,11 +31,7 @@ const ALLOWED_CONTENT_TYPES = new Set([
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 ]);
 
-const SUPPORTED_STATE_CODES = new Set(
-  (JSON.parse(process.env.SUPPORTED_STATES || "[]"))
-    .map((s) => (typeof s === "string" ? s : s?.code))
-    .filter((code) => typeof code === "string")
-);
+const SUPPORTED_STATE_CODES = getSupportedStateCodes();
 
 const s3 = new S3Client({
   region: process.env.AWS_REGION || 'us-east-1',

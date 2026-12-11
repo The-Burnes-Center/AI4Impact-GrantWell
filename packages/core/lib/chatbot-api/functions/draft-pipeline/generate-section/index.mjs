@@ -19,6 +19,7 @@ import { BedrockRuntimeClient, InvokeModelCommand } from '@aws-sdk/client-bedroc
 import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
+import { stateNameFromCode } from 'grantwell-shared';
 import { grantFolderName, loadSupportingDocuments, pdfContentBlocks } from './supporting-documents.mjs';
 import { relevanceGate } from './document-relevance.mjs';
 import { askMatcher, SUMMARY_SKIP_NOTE } from './material-match.mjs';
@@ -61,20 +62,6 @@ function sectionWordBudget(description) {
 function tokenCeilingForWords(words) {
   return Math.min(10400, Math.max(2000, Math.round(words * 2.9) + 500)) + THINKING_TOKEN_ALLOWANCE;
 }
-
-// SUPPORTED_STATES injected as [{code,name}] (from config.states via supportedStatesEnv in lib/config/instance-config.ts). Parsed inline because
-// this function does not attach the grantwell-shared Lambda layer.
-const STATE_NAME_BY_CODE = (() => {
-  try {
-    const parsed = JSON.parse(process.env.SUPPORTED_STATES || "[]");
-    if (!Array.isArray(parsed)) return {};
-    return Object.fromEntries(
-      parsed.filter((s) => s && typeof s.code === "string").map((s) => [s.code, s.name])
-    );
-  } catch {
-    return {};
-  }
-})();
 
 const WRAPPER_CLOSING_TAG = /<\s*\/\s*(grant_document|applicant_documents|document|additional_information|questionnaire_responses|response|question|answer|drafted_sections|section)\s*>/gi;
 
@@ -359,7 +346,7 @@ ${[
 `
     : "";
 
-  const stateName = userState ? (STATE_NAME_BY_CODE[userState] || userState) : "";
+  const stateName = userState ? stateNameFromCode(userState) : "";
   const stateContext = stateName
     ? `<applicant_context>
 The applicant is based in ${stateName}. Where relevant, reference state-appropriate

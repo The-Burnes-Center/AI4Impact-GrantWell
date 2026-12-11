@@ -4,26 +4,9 @@ import {
   UpdateItemCommand,
 } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
+import { stateCodeOf } from "grantwell-shared";
 
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || "us-east-1" });
-
-// Same check as stateCodeOf in grantwell-shared, which this function doesn't attach.
-const SUPPORTED_STATE_CODES = new Set(
-  (() => {
-    try {
-      const parsed = JSON.parse(process.env.SUPPORTED_STATES || "[]");
-      return Array.isArray(parsed) ? parsed.map((s) => (typeof s === "string" ? s : s?.code)).filter(Boolean) : [];
-    } catch {
-      return [];
-    }
-  })()
-);
-const SINGLE_STATE = String(process.env.SINGLE_STATE || "").trim().toUpperCase();
-const stateCodeOf = (raw) => {
-  if (SINGLE_STATE) return SINGLE_STATE;
-  const code = String(raw || "").trim().toUpperCase();
-  return SUPPORTED_STATE_CODES.has(code) ? code : "";
-};
 
 const TABLE_NAME = process.env.USER_NOTIFICATION_PREFS_TABLE_NAME;
 const FREQUENCIES = new Set(["off", "daily", "weekly"]);

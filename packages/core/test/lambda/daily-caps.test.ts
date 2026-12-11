@@ -45,6 +45,7 @@ beforeAll(async () => {
   vi.stubEnv("ARTIFACTS_BUCKET", "grant-artifacts");
   vi.stubEnv("CHAT_MESSAGES_PER_DAY", "100");
   vi.stubEnv("APPLICATIONS_PER_DAY", "10");
+  vi.stubEnv("SUPPORTED_STATES", JSON.stringify([{ code: "MA", name: "Massachusetts" }]));
   vi.stubEnv("DRAFT_GENERATION_STATE_MACHINE_ARN", "arn:aws:states:us-east-1:111111111111:stateMachine:draft");
   vi.stubEnv("DRAFT_GENERATION_JOBS_TABLE_NAME", "jobs");
   ({ handler: chatHandler } = await import("../../lib/chatbot-api/functions/websocket-chat/index.mjs"));
@@ -85,9 +86,12 @@ beforeEach(() => {
   warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 
-const withRoles = (roles: string[]) =>
+const withRoles = (roles: string[], state?: string) =>
   cognito.on(AdminGetUserCommand).resolves({
-    UserAttributes: roles.length ? [{ Name: "custom:role", Value: JSON.stringify(roles) }] : [],
+    UserAttributes: [
+      ...(roles.length ? [{ Name: "custom:role", Value: JSON.stringify(roles) }] : []),
+      ...(state ? [{ Name: "custom:state", Value: state }] : []),
+    ],
   });
 
 const chat = () =>
@@ -100,11 +104,15 @@ const chat = () =>
 
 const posted = () => ws.commandCalls(PostToConnectionCommand).map((c) => String(c.args[0].input.Data));
 
-const generate = (roles?: string[]) =>
+const generate = (roles?: string[], state?: string) =>
   draftHandler({
     requestContext: {
       http: { method: "POST" },
-      authorizer: { jwt: { claims: { sub: "user-1", ...(roles && { "custom:role": JSON.stringify(roles) }) } } },
+      authorizer: {
+        jwt: {
+          claims: { sub: "user-1", ...(roles && { "custom:role": JSON.stringify(roles) }), ...(state && { "custom:state": state }) },
+        },
+      },
     },
     body: JSON.stringify({ query: "Generate all sections", documentIdentifier: "Grant A", sessionId: "s1" }),
   });
@@ -152,13 +160,21 @@ describe("daily chat message cap", () => {
     expect(warnings.mock.calls.some(([line]) => String(line).startsWith(`${LOG_MARKERS.chatCapReached[0]} for user-1`))).toBe(true);
   });
 
-  it.each(["Admin", "Moderator", "Developer"])("doesn't count or cap a %s", async (role) => {
-    withRoles([role]);
+  it.each([["Admin", "MA"], ["Moderator"], ["Developer"]])("doesn't count or cap a %s", async (role, state) => {
+    withRoles([role], state);
     ddb.on(UpdateItemCommand).rejects(capReached());
     await chat();
 
     expect(ddb.commandCalls(UpdateItemCommand)).toHaveLength(0);
     expect(posted()).toContain("Here is the answer.");
+  });
+
+  it("caps an Admin with no state, who has no admin access", async () => {
+    withRoles(["Admin"]);
+    ddb.on(UpdateItemCommand).rejects(capReached());
+    await chat();
+
+    expect(bedrock.commandCalls(InvokeModelWithResponseStreamCommand)).toHaveLength(0);
   });
 
   it("answers when the counter can't be reached", async () => {
@@ -198,13 +214,18 @@ describe("daily generated application cap", () => {
     expect(warnings.mock.calls.some(([line]) => String(line).startsWith(`${LOG_MARKERS.applicationCapReached[0]} for user-1`))).toBe(true);
   });
 
-  it.each(["Admin", "Moderator", "Developer"])("doesn't count or cap a %s", async (role) => {
+  it.each([["Admin", "MA"], ["Moderator"], ["Developer"]])("doesn't count or cap a %s", async (role, state) => {
     ddb.on(UpdateItemCommand).rejects(capReached());
-    const res = await generate([role]);
+    const res = await generate([role], state);
 
     expect(res.statusCode).toBe(200);
     expect(ddb.commandCalls(UpdateItemCommand)).toHaveLength(0);
     expect(sfn.commandCalls(StartExecutionCommand)).toHaveLength(1);
+  });
+
+  it("caps an Admin with no state, who has no admin access", async () => {
+    ddb.on(UpdateItemCommand).rejects(capReached());
+    expect((await generate(["Admin"])).statusCode).toBe(429);
   });
 
   it("starts the application when the counter can't be reached", async () => {

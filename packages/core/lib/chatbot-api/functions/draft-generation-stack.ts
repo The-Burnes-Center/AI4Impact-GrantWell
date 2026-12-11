@@ -101,6 +101,7 @@ export class DraftGenerationStack extends cdk.NestedStack {
           path.join(__dirname, "draft-pipeline/generate-section")
         ),
         handler: "index.handler",
+        layers: [props.jsSharedLayer],
         environment: {
           SONNET_MODEL_ID: props.sonnetDraftProfileArn,
           ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,

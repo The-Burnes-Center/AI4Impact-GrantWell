@@ -13,57 +13,12 @@ import {
   GRANT_IN_REVIEW_MESSAGE,
   IN_REVIEW_STATUSES,
   opensGrantInReview,
-  grantViewerScope as resolveCallerScope,
+  canViewGrant,
+  effectiveGrantScope,
+  grantViewerScope,
+  readGrantRow,
+  stateNameFromCode,
 } from "grantwell-shared";
-
-// SUPPORTED_STATES injected as [{code,name}] (from config.states via supportedStatesEnv in lib/config/instance-config.ts).
-const SUPPORTED_STATES = (() => {
-  try {
-    const parsed = JSON.parse(process.env.SUPPORTED_STATES || "[]");
-    return Array.isArray(parsed) ? parsed.filter((s) => s && typeof s.code === "string") : [];
-  } catch {
-    return [];
-  }
-})();
-const STATE_NAME_BY_CODE = Object.fromEntries(SUPPORTED_STATES.map((s) => [s.code, s.name]));
-const stateNameFromCode = (code) => STATE_NAME_BY_CODE[code] || code;
-
-function assertUserCanAccessNofo(callerScope, nofoScope, nofoState) {
-  if (callerScope.role === "developer" || callerScope.role === "moderator") return;
-  if (nofoScope === "federal") return;
-  if (nofoScope === "state" && nofoState && nofoState === callerScope.state) return;
-
-  const err = new Error("ACCESS_DENIED_STATE");
-  err.code = "ACCESS_DENIED_STATE";
-  err.statusCode = 403;
-  err.userState = callerScope.state || null;
-  err.nofoState = nofoState || null;
-  throw err;
-}
-
-// Returns { scope, state } from the grant's metadata row, or null when there is no row or it can't be read.
-async function readNofoScope(tableName, nofoName) {
-  if (!tableName || !nofoName) return null;
-  try {
-    const dynamoClient = new DynamoDBClient();
-    const result = await dynamoClient.send(
-      new GetItemCommand({
-        TableName: tableName,
-        Key: marshall({ nofo_name: nofoName }),
-      })
-    );
-    if (!result.Item) return null;
-    const row = unmarshall(result.Item);
-    return {
-      scope: typeof row.scope === "string" ? row.scope : null,
-      state: typeof row.state === "string" ? row.state : null,
-      status: typeof row.status === "string" ? row.status : null,
-    };
-  } catch (err) {
-    console.warn(`Could not read scope/state for ${nofoName}:`, err.message);
-    return null;
-  }
-}
 
 // Admin-authored questions layered onto a state NOFO, from the (nofo_name, state) overlay row.
 // Best-effort: a missing table/row or a read error yields no custom questions, never an error.
@@ -107,31 +62,26 @@ export const handler = async (event) => {
 
     const basePath = baseFileName.split("/")[0];
 
-    const existingScope = await readNofoScope(process.env.NOFO_METADATA_TABLE_NAME, basePath);
-    const effectiveScope = existingScope ? existingScope.scope || "federal" : null;
+    const existingScope = await readGrantRow(process.env.NOFO_METADATA_TABLE_NAME, basePath);
+    const effectiveScope = effectiveGrantScope(existingScope);
     const effectiveState = existingScope?.state || null;
 
-    const callerScope = resolveCallerScope(event);
-    try {
-      assertUserCanAccessNofo(callerScope, effectiveScope, effectiveState);
-    } catch (authError) {
-      if (authError.code === "ACCESS_DENIED_STATE") {
-        const stateName = effectiveState ? stateNameFromCode(effectiveState) : "another state";
-        return {
-          statusCode: 403,
-          headers: corsHeaders,
-          body: JSON.stringify({
-            error: "ACCESS_DENIED_STATE",
-            message: existingScope
-              ? `This grant is specific to ${stateName}. Please contact an administrator to request access.`
-              : "We couldn't confirm your access to this grant. Please contact an administrator to request access.",
-            userState: authError.userState,
-            nofoState: authError.nofoState,
-            cta: { label: "Go back to home", target: "/home" },
-          }),
-        };
-      }
-      throw authError;
+    const callerScope = grantViewerScope(event);
+    if (!canViewGrant(callerScope, existingScope)) {
+      const stateName = effectiveState ? stateNameFromCode(effectiveState) : "another state";
+      return {
+        statusCode: 403,
+        headers: corsHeaders,
+        body: JSON.stringify({
+          error: "ACCESS_DENIED_STATE",
+          message: existingScope
+            ? `This grant is specific to ${stateName}. Please contact an administrator to request access.`
+            : "We couldn't confirm your access to this grant. Please contact an administrator to request access.",
+          userState: callerScope.state || null,
+          nofoState: effectiveState,
+          cta: { label: "Go back to home", target: "/home" },
+        }),
+      };
     }
 
     const inReview =

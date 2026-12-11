@@ -48,23 +48,36 @@ describe("auth.turnstile: false", () => {
 });
 
 describe("tenancy: single", () => {
-  it("puts SINGLE_STATE on the sign-in trigger, user management, the functions that change grants, those that open held grants and the scraper only", () => {
+  it("puts SINGLE_STATE on every function that reads a user's or a grant's state", () => {
     expect(functionsWith(variantOut, "SINGLE_STATE").sort()).toEqual([
+      ["ApplicationDocxGeneratorFunction", "MA"],
+      ["ApplicationPdfGeneratorFunction", "MA"],
       ["AuthorizationSignUpTriggerFunction", "MA"],
       ["ChatbotAPIAIGrantSearchFunction", "MA"],
+      ["ChatbotAPIAnalyticsFunction", "MA"],
+      ["ChatbotAPIApplicationOutcomesFunction", "MA"],
       ["ChatbotAPIChatHandlerFunction", "MA"],
+      ["ChatbotAPIDocumentSafeguardsFunction", "MA"],
       ["ChatbotAPIDownloadS3FilesHandlerFunction", "MA"],
       ["ChatbotAPIDraftGeneratorAPIFunction", "MA"],
+      ["ChatbotAPIDraftHandlerFunction", "MA"],
       ["ChatbotAPIGetQuestionsForNOFOs", "MA"],
       ["ChatbotAPIGetRequirementsForNOFOs", "MA"],
+      ["ChatbotAPIGetS3APIHandlerFunctionForNOFOs", "MA"],
       ["ChatbotAPIManageUsersFunction", "MA"],
       ["ChatbotAPINofoDeleteHandlerFunction", "MA"],
+      ["ChatbotAPINofoPromoteCopyFunction", "MA"],
       ["ChatbotAPINofoRenameHandlerFunction", "MA"],
       ["ChatbotAPINofoReprocessFunction", "MA"],
+      ["ChatbotAPINofoStateOverlayFunction", "MA"],
       ["ChatbotAPINofoStatusHandlerFunction", "MA"],
       ["ChatbotAPINofoSummaryUpdateFunction", "MA"],
+      ["ChatbotAPINotificationPrefsFunction", "MA"],
+      ["ChatbotAPIUserProfileFunction", "MA"],
       ["ChatbotAPInofoUploadS3FilesHandlerFunction", "MA"],
+      ["DraftGenerateSectionFunction", "MA"],
       ["NofoAdminFunction", "MA"],
+      ["NotificationDigestFunction", "MA"],
       ["ScraperCoordinatorFunction", "MA"],
     ]);
   });

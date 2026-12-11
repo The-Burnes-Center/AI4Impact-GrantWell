@@ -377,6 +377,7 @@ export class ChatBotApi extends Construct {
         path.join(__dirname, "gateway/api-routes/draft-generation")
       ),
       handler: "index.handler",
+      layers: [lambdaFunctions.jsSharedLayer],
       environment: {
         DRAFT_GENERATION_STATE_MACHINE_ARN: lambdaFunctions.draftGenerationStateMachine.stateMachineArn,
         DRAFT_GENERATION_JOBS_TABLE_NAME: tables.draftGenerationJobsTable.tableName,
@@ -447,6 +448,7 @@ export class ChatBotApi extends Construct {
         path.join(__dirname, "functions/user-management/users")
       ),
       handler: "index.handler",
+      layers: [lambdaFunctions.jsSharedLayer],
       environment: {
         USER_POOL_ID: props.authentication.userPool.userPoolId,
         SUPPORTED_STATES: SUPPORTED_STATES_ENV,
@@ -600,6 +602,7 @@ export class ChatBotApi extends Construct {
         path.join(__dirname, "functions/user-management/notification-prefs")
       ),
       handler: "index.handler",
+      layers: [lambdaFunctions.jsSharedLayer],
       environment: {
         USER_NOTIFICATION_PREFS_TABLE_NAME: tables.userNotificationPrefsTable.tableName,
         SUPPORTED_STATES: SUPPORTED_STATES_ENV,
