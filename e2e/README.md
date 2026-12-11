@@ -79,7 +79,9 @@ Sign-up keeps the real check. `packages/core/test/e2e-bypass.test.ts` fails if t
 The suite reads the site URL from Generic's dev config (override with `E2E_SITE_URL`). It reads the user pool, app client and API endpoint from the site's `/aws-exports.json`.
 
 ## Traces
-Failure traces are uploaded as the run artifact, and on this public repo anyone signed in to GitHub can download them. To keep secrets out of them:
+A failed run leaves only its job log; to debug, run the suite locally, where failures keep a trace and video (`npm run report`).
+
+Local recordings still hold the session, so don't share them:
 - The login journey is never traced; it records only a screenshot and video, where the password field is masked.
 - Every run ends with a Cognito `GlobalSignOut`, so any refresh token in a trace is already revoked.
 - ID tokens expire after 15 minutes.
