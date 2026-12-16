@@ -5,8 +5,8 @@
  * Env: USER_DOCUMENTS_BUCKET
  */
 
+import { jsonResponse } from 'grantwell-shared';
 import { documentOwnerId } from '../shared/auth.mjs';
-import { success, unauthorized, forbidden, badRequest, serverError } from '../shared/response.mjs';
 import { signedDownloadUrl, userDocumentsBucket } from '../shared/s3.mjs';
 import { isOwnKey } from '../shared/keys.mjs';
 import { grantPdfUrl } from './grant-pdf.mjs';
@@ -14,18 +14,18 @@ import { grantPdfUrl } from './grant-pdf.mjs';
 export const handler = async (event) => {
   try {
     const userId = documentOwnerId(event);
-    if (!userId) return unauthorized();
+    if (!userId) return jsonResponse(401, { message: 'User not authenticated' });
     if (event.requestContext?.http?.method === 'GET') return await grantPdfUrl(event);
 
     const body = JSON.parse(event.body);
     const { fileName } = body;
 
     if (!fileName) {
-      return badRequest('fileName is required');
+      return jsonResponse(400, { message: 'fileName is required' });
     }
 
     if (!isOwnKey(fileName, userId)) {
-      return forbidden('Unauthorized: Can only download your own files');
+      return jsonResponse(403, { message: 'Unauthorized: Can only download your own files' });
     }
 
     const signedUrl = await signedDownloadUrl({
@@ -36,9 +36,9 @@ export const handler = async (event) => {
 
     console.log('Generated download URL', { bucket: userDocumentsBucket(), key: fileName, userId });
 
-    return success({ signedUrl });
+    return jsonResponse(200, { signedUrl });
   } catch (e) {
     console.error('Error generating download URL:', e.message);
-    return serverError('Unable to generate download URL');
+    return jsonResponse(500, { message: 'Unable to generate download URL' });
   }
 };

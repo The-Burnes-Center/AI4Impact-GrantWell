@@ -7,6 +7,7 @@ import {
   grantAccessDeniedBody,
   grantHeldFrom,
   grantInReviewBody,
+  jsonResponse,
   readGrantRow,
   readStateOverlayRow,
   resolveCallerScope,
@@ -18,8 +19,6 @@ async function readCustomQuestions(tableName, grantName, stateCode) {
   return Array.isArray(row?.customQuestions) ? row.customQuestions : [];
 }
 
-const corsHeaders = { "Access-Control-Allow-Origin": "*" };
-
 export const handler = async (event) => {
   const s3Bucket = process.env.BUCKET;
   const s3Client = new S3Client();
@@ -27,13 +26,9 @@ export const handler = async (event) => {
   try {
     const documentKey = event.queryStringParameters?.documentKey;
     if (!documentKey) {
-      return {
-        statusCode: 400,
-        headers: corsHeaders,
-        body: JSON.stringify({
-          message: "Missing 'documentKey' in query parameters",
-        }),
-      };
+      return jsonResponse(400, {
+        message: "Missing 'documentKey' in query parameters",
+      });
     }
 
     const grantName = documentKey.split("/")[0];
@@ -44,22 +39,14 @@ export const handler = async (event) => {
 
     const callerScope = resolveCallerScope(event);
     if (!canViewGrant(callerScope, grantRow)) {
-      return {
-        statusCode: 403,
-        headers: corsHeaders,
-        body: JSON.stringify(grantAccessDeniedBody(callerScope, grantRow)),
-      };
+      return jsonResponse(403, grantAccessDeniedBody(callerScope, grantRow));
     }
 
     const inReview = grantHeldFrom(callerScope, grantRow);
     // As with the summary, an application on a grant in review keeps the questions its answers
     // belong to, without their help text.
     if (inReview && event.queryStringParameters?.for !== "application") {
-      return {
-        statusCode: 409,
-        headers: corsHeaders,
-        body: JSON.stringify(grantInReviewBody()),
-      };
+      return jsonResponse(409, grantInReviewBody());
     }
 
     // Load the parsed questions from S3. A state NOFO whose document had no questions has no
@@ -86,39 +73,24 @@ export const handler = async (event) => {
     }
 
     if (inReview) {
-      return {
-        statusCode: 200,
-        headers: corsHeaders,
-        body: JSON.stringify({
-          message: "Questions file retrieved successfully",
-          inReview: true,
-          data: {
-            questions: data.questions
-              .filter((q) => q && typeof q.question === "string")
-              .map((q) => ({ id: q.id, question: q.question, ...(q.source === "custom" ? { source: "custom" } : {}) })),
-          },
-        }),
-      };
+      return jsonResponse(200, {
+        message: "Questions file retrieved successfully",
+        inReview: true,
+        data: {
+          questions: data.questions
+            .filter((q) => q && typeof q.question === "string")
+            .map((q) => ({ id: q.id, question: q.question, ...(q.source === "custom" ? { source: "custom" } : {}) })),
+        },
+      });
     }
 
-    return {
-      statusCode: 200,
-      headers: corsHeaders,
-      body: JSON.stringify({
-        message: "Questions file retrieved successfully",
-        data,
-      }),
-    };
+    return jsonResponse(200, {
+      message: "Questions file retrieved successfully",
+      data,
+    });
   } catch (error) {
     console.error("Error fetching questions file from S3:", error);
 
-    return {
-      statusCode: 500,
-      headers: corsHeaders,
-      body: JSON.stringify({
-        message:
-          "Failed to retrieve questions file from S3. Internal Server Error.",
-      }),
-    };
+    return jsonResponse(500, { message: "Couldn't load this grant's questions. Try again." });
   }
 };

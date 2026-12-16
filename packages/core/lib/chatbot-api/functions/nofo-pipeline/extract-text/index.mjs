@@ -5,8 +5,8 @@ import {
   StartDocumentTextDetectionCommand,
   GetDocumentTextDetectionCommand,
 } from "@aws-sdk/client-textract";
-import { artifactDirOf, artifactsBucket, sourceVersionMetadata } from "grantwell-shared";
-import { updateProcessingStatus } from "../shared/status.mjs";
+import { GRANT_KEYWORDS, artifactDirOf, artifactsBucket, sourceVersionMetadata } from "grantwell-shared";
+import { setProcessingStage } from "../shared/status.mjs";
 import { PAGE_MAP_FILE, joinLines, pageMap } from "./page-map.mjs";
 
 const s3Client = new S3Client();
@@ -15,7 +15,7 @@ const textractClient = new TextractClient({ region: process.env.AWS_REGION || 'u
 export const handler = async (event) => {
   const { s3Bucket, documentKey, documentVersionId, nofoName } = event;
 
-  await updateProcessingStatus(nofoName, "extracting_text");
+  await setProcessingStage(nofoName, "extracting_text");
 
   const fileName = documentKey.split("/").pop();
   let documentContent;
@@ -65,8 +65,6 @@ export const handler = async (event) => {
     qualityIssues.push("Document too short (< 500 chars)");
   }
   if (documentContent.length > 0) {
-    const grantKeywords = ["grant", "funding", "applicant", "eligib", "award", "nofo", "notice",
-      "opportunity", "program", "federal", "application", "deadline", "narrative", "budget"];
     // Long preambles can push the key terms past the start.
     const sampleSize = 5000;
     const mid = Math.floor(documentContent.length / 2);
@@ -74,7 +72,7 @@ export const handler = async (event) => {
       documentContent.substring(0, sampleSize) +
       documentContent.substring(mid, mid + sampleSize)
     ).toLowerCase();
-    const matchCount = grantKeywords.filter((kw) => lowerSample.includes(kw)).length;
+    const matchCount = GRANT_KEYWORDS.filter((kw) => lowerSample.includes(kw)).length;
     if (matchCount < 2) {
       qualityIssues.push("Document does not appear to be a grant document (missing key terms)");
     }

@@ -25,7 +25,7 @@ beforeAll(async () => {
   vi.stubEnv("DRAFT_GENERATION_JOBS_TABLE_NAME", "jobs");
   vi.stubEnv("DRAFT_GENERATION_STATE_MACHINE_ARN", "arn:aws:states:us-east-1:111111111111:stateMachine:draft");
   vi.stubEnv("SONNET_MODEL_ID", "model-1");
-  ({ handler: start } = await import("../../lib/chatbot-api/gateway/api-routes/draft-generation/index.mjs"));
+  ({ handler: start } = await import("../../lib/chatbot-api/functions/draft-generation-api/index.mjs"));
   ({ handler: prepare } = await import("../../lib/chatbot-api/functions/draft-pipeline/prepare/index.mjs"));
   ({ handler: generateSection } = await import("../../lib/chatbot-api/functions/draft-pipeline/generate-section/index.mjs"));
 });
@@ -153,9 +153,11 @@ describe("preparing a draft", () => {
     const out = await run();
     expect(kb.commandCalls(RetrieveCommand)).toHaveLength(0);
     expect(out.sections).toEqual([
-      { id: "need", item: "Need", description: "Describe the need.", index: 0 },
-      { id: "budget", item: "Budget", description: "Justify each cost.", index: 1 },
+      { id: "need", name: "Need", item: "Need", description: "Describe the need.", index: 0 },
+      { id: "budget", name: "Budget", item: "Budget", description: "Justify each cost.", index: 1 },
     ]);
+    expect(out.outline).toEqual([{ id: "need", name: "Need" }, { id: "budget", name: "Budget" }]);
+    expect(out.sectionNames).toEqual(["Need", "Budget"]);
     expect(out).not.toHaveProperty("grantInfos");
     expect(out).not.toHaveProperty("applicantDocuments");
     expect(out).toMatchObject({
@@ -189,7 +191,7 @@ describe("writing a section", () => {
 
   const write = (fields: object = {}) =>
     generateSection({
-      sectionItem: { id: "need", item: "Need", description: "Describe the need.", index: 0 },
+      sectionItem: { id: "need", name: "Need", description: "Describe the need.", index: 0 },
       jobId: "job-1",
       query: "Generate all sections",
       documentIdentifier: "federal/Grant A/",
@@ -197,7 +199,7 @@ describe("writing a section", () => {
       questionnaire: { question_1: "Rural seniors in Franklin County" },
       userId: "user-1",
       totalSections: 2,
-      sectionNames: ["Need", "Budget"],
+      outline: [{ id: "need", name: "Need" }, { id: "budget", name: "Budget" }],
       ...fields,
     });
 
@@ -232,9 +234,20 @@ describe("writing a section", () => {
     expect(kb.commandCalls(RetrieveCommand)).toHaveLength(0);
   });
 
+  it("still writes a section sent by an execution started before items carried a name", async () => {
+    const result = await write({
+      sectionItem: { id: "need", item: "Need", description: "Describe the need.", index: 0 },
+      sectionNames: ["Ignored"],
+    });
+    expect(result).toMatchObject({ sectionId: "need", sectionName: "Need" });
+    expect(blocks()[1].text).toContain("1. Need\n2. Budget");
+    expect(blocks()[1].text).not.toContain("Ignored");
+    expect(blocks()[2].text).toContain("<title>Need</title>");
+  });
+
   it("sends byte-identical cached blocks and schema for every section of a draft", async () => {
     await write();
-    await write({ sectionItem: { id: "budget", item: "Budget", description: "Justify each cost.", index: 1 } });
+    await write({ sectionItem: { id: "budget", name: "Budget", description: "Justify each cost.", index: 1 } });
     expect(blocks(1).slice(0, 2)).toEqual(blocks(0).slice(0, 2));
     expect(body(1).output_config).toEqual(body(0).output_config);
     expect(blocks(1)[2].text).toContain("<title>Budget</title>");

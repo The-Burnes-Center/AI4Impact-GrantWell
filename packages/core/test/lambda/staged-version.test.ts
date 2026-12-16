@@ -13,8 +13,10 @@ import {
 } from "@aws-sdk/client-s3";
 import {
   ConditionalCheckFailedException,
+  DeleteItemCommand,
   DynamoDBClient,
   GetItemCommand,
+  PutItemCommand,
   QueryCommand,
   UpdateItemCommand,
 } from "@aws-sdk/client-dynamodb";
@@ -303,6 +305,25 @@ describe("a live grant's new version while it is staged", () => {
     expect(sent.Records[0].s3).toEqual({ bucket: { name: ARTIFACTS }, object: { key: STAGED } });
     sqs.restore();
   });
+
+  it("leaves the grant's open reviews to the dispatcher, which supersedes them when it claims the run", async () => {
+    liveGrantWithStagedVersion();
+    reviews = [{ nofo_name: "Grant", review_id: "r1", status: "pending_review" }];
+    const sqs = mockClient((await import("@aws-sdk/client-sqs")).SQSClient);
+    sqs.onAnyCommand().resolves({});
+    const { handler } = await load("nofo-pipeline/reprocess/index.mjs", { QUEUE_URL: "https://sqs/queue" });
+
+    const res = await handler({
+      requestContext: { authorizer: { jwt: { claims: { "custom:role": '["Developer"]' } } } },
+      body: JSON.stringify({ nofoName: "Grant" }),
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(sqs.calls()).toHaveLength(1);
+    expect(ddb.commandCalls(QueryCommand)).toHaveLength(0);
+    expect(ddb.commandCalls(UpdateItemCommand).filter((c) => c.args[0].input.TableName === ENV.REVIEW_TABLE_NAME)).toHaveLength(0);
+    sqs.restore();
+  });
 });
 
 describe("an upload over a grant that already exists", () => {
@@ -316,12 +337,26 @@ describe("an upload over a grant that already exists", () => {
   const asMa = { scope: "state", state: "MA" };
 
   it("refuses a state admin who claims a federal or another state's grant, changing nothing", async () => {
-    for (const row of [{ scope: "federal" }, { scope: "state", state: "NY" }, {}]) {
+    const rows: [object, string][] = [
+      [{ scope: "federal" }, "State admins can't change federal grants."],
+      [{ scope: "state", state: "NY" }, "State admins can only change grants for their own state."],
+      [{}, "This grant's state can't be confirmed, so state admins can't change it."],
+    ];
+    for (const [row, message] of rows) {
       metaRow = { nofo_name: "Grant", status: "active", ...row };
       const res = await upload(maAdmin, asMa);
       expect(res.statusCode).toBe(403);
-      expect(JSON.parse(res.body)).not.toHaveProperty("signedUrl");
+      expect(JSON.parse(res.body)).toEqual({ message });
     }
+    expect(metaUpdates()).toHaveLength(0);
+  });
+
+  it("refuses a state admin an upload as federal or for another state, before reading the row", async () => {
+    metaRow = null;
+    expect(JSON.parse((await upload(maAdmin, { scope: "federal" })).body).message).toBe("State admins can't upload federal grants.");
+    expect(JSON.parse((await upload(maAdmin, { scope: "state", state: "NY" })).body).message).toBe(
+      "State admins can only upload grants for their own state."
+    );
     expect(metaUpdates()).toHaveLength(0);
   });
 
@@ -680,6 +715,14 @@ describe("the status a new version publishes under", () => {
       expect(out.existingExpirationDate).toBe("2026-09-30");
     });
 
+    it("writes no processing metadata into the summary", async () => {
+      deadlineReply("2027-03-01");
+
+      const out = await run();
+
+      expect(out.mergedSummary).not.toHaveProperty("_processingMeta");
+    });
+
     it("keeps a stored deadline that is still ahead without asking the model", async () => {
       deadlineReply("2027-03-01");
 
@@ -713,5 +756,168 @@ describe("the guidance on a live grant's failing new version", () => {
     expect(keptLiveGuidance({ message: "Two sections are missing." }, "Grant", "active").message).toBe(
       '"Grant" is live. Two sections are missing. Users keep seeing the published version until you approve or reject this new one.'
     );
+  });
+});
+
+describe("holding a grant for review and publishing it", () => {
+  const SUMMARY = {
+    GrantName: "Grant A",
+    EligibilityCriteria: [{ item: "Cities", description: "Cities and towns may apply." }],
+    RequiredDocuments: [],
+    ProjectNarrativeSections: [],
+    KeyDeadlines: [{ item: "Deadline", description: "Applications are due March 1, 2027." }],
+    application_deadline: "2027-03-01",
+  };
+  const QUESTIONS = { totalQuestions: 1, questions: [{ id: 1, question: "Describe the need." }] };
+  const handlerOf = async (name: string) => (await load(`nofo-pipeline/${name}/index.mjs`)).handler;
+  const quarantine = async (event: any) => (await handlerOf("quarantine"))(event);
+  const publish = async (event: any) => (await handlerOf("publish"))(event);
+
+  beforeEach(() => {
+    ddb.on(QueryCommand).resolves({ Items: [] });
+    ddb.on(PutItemCommand).resolves({});
+    ddb.on(DeleteItemCommand).resolves({});
+  });
+
+  it("quarantine supersedes the grant's open reviews, pointing each at the new one", async () => {
+    ddb.on(QueryCommand).resolves({
+      Items: [
+        marshall({ nofo_name: "Grant", review_id: "r-open", status: "needs_reupload" }),
+        marshall({ nofo_name: "Grant", review_id: "r-done", status: "approved" }),
+      ],
+    });
+
+    const out = await quarantine({ nofoName: "Grant", mergedSummary: SUMMARY, source: "pipeline" });
+
+    const superseded = ddb.commandCalls(UpdateItemCommand).map((c) => c.args[0].input).filter((i) => i.TableName === ENV.REVIEW_TABLE_NAME);
+    expect(superseded.map((i) => unmarshall(i.Key!).review_id)).toEqual(["r-open"]);
+    expect(unmarshall(superseded[0].ExpressionAttributeValues!)).toEqual({
+      ":status": "superseded",
+      ":notes": "Superseded by new pipeline run",
+      ":newId": out.reviewId,
+    });
+    expect(unmarshall(ddb.commandCalls(PutItemCommand)[0].args[0].input.Item!).review_id).toBe(out.reviewId);
+  });
+
+  describe("restoring a held live grant's status", () => {
+    const statusSet = () =>
+      metaUpdates()
+        .filter((i) => String(i.UpdateExpression).includes("#status = :status"))
+        .map((i) => unmarshall(i.ExpressionAttributeValues!)[":status"]);
+
+    it("quarantine records the status the grant had on its review row", async () => {
+      await quarantine({ nofoName: "Old Grant", mergedSummary: SUMMARY, source: "verification", previousStatus: "archived" });
+      const item = unmarshall(ddb.commandCalls(PutItemCommand)[0].args[0].input.Item!);
+      expect(item).toMatchObject({ nofo_name: "Old Grant", source: "verification", previous_status: "archived" });
+
+      ddb.resetHistory();
+      await quarantine({ nofoName: "New Grant", mergedSummary: SUMMARY });
+      expect(unmarshall(ddb.commandCalls(PutItemCommand)[0].args[0].input.Item!)).not.toHaveProperty("previous_status");
+    });
+
+    it("publish writes the status it is given for an archived grant, and active otherwise", async () => {
+      ddb.on(GetItemCommand).resolves({ Item: marshall({ nofo_name: "Old Grant", status: "quarantined", scope: "federal" }) });
+      const event = { nofoName: "Old Grant", s3Bucket: GRANTS, mergedSummary: SUMMARY, questionsData: QUESTIONS };
+      await publish({ ...event, publishStatus: "archived" });
+      await publish(event);
+      expect(statusSet()).toEqual(["archived", "active"]);
+    });
+
+    it("publish refuses a grant whose row has no scope, or no row, before writing anything", async () => {
+      const event = { nofoName: "Evil", s3Bucket: GRANTS, mergedSummary: SUMMARY, questionsData: QUESTIONS };
+      for (const item of [{ Item: marshall({ nofo_name: "Evil", status: "processing" }) }, {}]) {
+        ddb.on(GetItemCommand).resolves(item);
+        await expect(publish(event)).rejects.toThrow(/no scope/);
+      }
+      expect(statusSet()).toEqual([]);
+      expect(s3.commandCalls(PutObjectCommand)).toHaveLength(0);
+    });
+
+    it("publish's row update only applies to a row that has a scope", async () => {
+      ddb.on(GetItemCommand).resolves({ Item: marshall({ nofo_name: "Old Grant", status: "quarantined", scope: "federal" }) });
+      await publish({ nofoName: "Old Grant", s3Bucket: GRANTS, mergedSummary: SUMMARY, questionsData: QUESTIONS });
+      const update = metaUpdates().find((i) => String(i.UpdateExpression).includes("#status = "))!;
+      expect(update.ConditionExpression).toBe("attribute_exists(#scope)");
+    });
+
+    it("publish leaves content_hash to the scraper, which compares it to the downloaded file", async () => {
+      ddb.on(GetItemCommand).resolves({ Item: marshall({ nofo_name: "Old Grant", status: "quarantined", scope: "federal", content_hash: "file-hash" }) });
+      await publish({ nofoName: "Old Grant", s3Bucket: GRANTS, mergedSummary: SUMMARY, questionsData: QUESTIONS, contentHash: "text-hash" });
+      const update = metaUpdates().find((i) => String(i.UpdateExpression).includes("#status = "))!;
+      expect(update.UpdateExpression).not.toContain("content_hash");
+      expect(JSON.stringify(update.ExpressionAttributeValues)).not.toContain("text-hash");
+    });
+  });
+
+  describe("reprocessing a grant that is already live", () => {
+    const statusWrites = () =>
+      metaUpdates()
+        .filter((i) => String(i.UpdateExpression).includes("#status = "))
+        .map((i) => unmarshall(i.ExpressionAttributeValues!));
+    const reviewRow = () => unmarshall(ddb.commandCalls(PutItemCommand)[0].args[0].input.Item!);
+    const withRow = (row: Record<string, unknown>) =>
+      ddb.on(GetItemCommand).callsFake((input) =>
+        input.TableName === ENV.REVIEW_TABLE_NAME ? {} : { Item: marshall({ nofo_name: "Live Grant", scope: "federal", ...row }) }
+      );
+
+    beforeEach(() => {
+      s3.on(HeadObjectCommand).resolves({});
+    });
+
+    it.each(["active", "archived"])("holds a failing new version for review and leaves the %s grant up", async (status) => {
+      withRow({ status });
+
+      await quarantine({ nofoName: "Live Grant", mergedSummary: SUMMARY, source: "pipeline" });
+
+      expect(statusWrites()).toEqual([]);
+      expect(metaUpdates().some((i) => unmarshall(i.ExpressionAttributeValues!)[":s"] === "quarantined")).toBe(true);
+      expect(reviewRow()).toMatchObject({ nofo_name: "Live Grant", status: "pending_review", live_status: status });
+      expect(reviewRow()).not.toHaveProperty("previous_status");
+    });
+
+    it("holds a grant with no published summary, though its row says active", async () => {
+      withRow({ status: "active" });
+      s3.on(HeadObjectCommand).rejects(notFound());
+
+      await quarantine({ nofoName: "Live Grant", mergedSummary: SUMMARY });
+
+      expect(statusWrites().map((v) => v[":s"])).toEqual(["quarantined"]);
+      expect(reviewRow()).not.toHaveProperty("live_status");
+    });
+
+    it("the live check's unpublish takes the grant down and keeps the status it had on the row", async () => {
+      withRow({ status: "archived" });
+
+      await quarantine({ nofoName: "Live Grant", mergedSummary: SUMMARY, source: "verification", unpublish: true, previousStatus: "archived" });
+
+      expect(statusWrites()).toEqual([expect.objectContaining({ ":s": "quarantined", ":prev": "archived" })]);
+      expect(reviewRow()).toMatchObject({ previous_status: "archived" });
+      expect(reviewRow()).not.toHaveProperty("live_status");
+      expect(s3.commandCalls(HeadObjectCommand)).toHaveLength(0);
+    });
+
+    it("a held archived grant that is reprocessed and fails again keeps previous_status on its new review", async () => {
+      withRow({ status: "processing", previous_status: "archived" });
+
+      await quarantine({ nofoName: "Live Grant", mergedSummary: SUMMARY, source: "pipeline" });
+
+      expect(statusWrites()).toEqual([expect.objectContaining({ ":s": "quarantined", ":prev": "archived" })]);
+      expect(reviewRow()).toMatchObject({ previous_status: "archived" });
+    });
+
+    it.each([
+      ["a live active grant stays active", { status: "active" }, "active"],
+      ["a live archived grant stays archived", { status: "archived" }, "archived"],
+      ["a held archived grant goes back to archived", { status: "processing", previous_status: "archived" }, "archived"],
+      ["a new grant goes live as active", { status: "processing" }, "active"],
+    ])("publishing: %s", async (_label, row, expected) => {
+      withRow(row);
+
+      await publish({ nofoName: "Live Grant", s3Bucket: GRANTS, mergedSummary: SUMMARY, questionsData: QUESTIONS });
+
+      const write = metaUpdates().find((i) => String(i.UpdateExpression).includes("#status = :status"))!;
+      expect(unmarshall(write.ExpressionAttributeValues!)[":status"]).toBe(expected);
+      expect(write.UpdateExpression).toMatch(/REMOVE .*previous_status/);
+    });
   });
 });

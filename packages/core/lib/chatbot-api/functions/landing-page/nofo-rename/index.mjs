@@ -16,28 +16,27 @@
  * before anything is deleted, so a mid-run failure leaves the source intact.
  */
 
-import { S3Client, CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
-import { DynamoDBClient, GetItemCommand, PutItemCommand, DeleteItemCommand, QueryCommand, BatchWriteItemCommand } from '@aws-sdk/client-dynamodb';
+import { S3Client, DeleteObjectCommand, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
+import { DynamoDBClient, PutItemCommand, DeleteItemCommand, QueryCommand, BatchWriteItemCommand } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 import {
   requireAdmin,
-  nofoEditDenial,
+  grantEditDenial,
   copyArtifacts,
-  copySource,
+  copyFolder,
   deleteArtifacts,
   deletePending,
   grantNameProblem,
   jsonResponse,
   listKeys,
+  movedKey,
   readGrantMetadataRow,
 } from 'grantwell-shared';
 
 const dynamoClient = new DynamoDBClient();
-const scopeDeps = { client: dynamoClient, GetItemCommand, marshall, unmarshall };
 
 const METADATA_TABLE = process.env.NOFO_METADATA_TABLE_NAME;
 const OVERLAY_TABLE = process.env.NOFO_STATE_OVERLAY_TABLE_NAME;
-const ENABLE_DYNAMODB_CACHE = process.env.ENABLE_DYNAMODB_CACHE === 'true';
 
 export const handler = async (event) => {
   const s3Bucket = process.env.BUCKET;
@@ -66,14 +65,12 @@ export const handler = async (event) => {
     if (nameProblem) return jsonResponse(400, { message: nameProblem });
 
     // A rename mutates the source NOFO; a state admin may only rename their own state's.
-    const denied = await nofoEditDenial(
-      event, scopeDeps, METADATA_TABLE, oldName
-    );
+    const denied = await grantEditDenial(event, METADATA_TABLE, oldName);
     if (denied) return denied;
 
     const keys = await listKeys(s3Client, s3Bucket, `${oldName}/`);
     if (keys.length === 0) {
-      return jsonResponse(404, { message: `Folder '${oldName}' not found or empty` });
+      return jsonResponse(404, { message: `Grant '${oldName}' not found` });
     }
     if ((await listKeys(s3Client, s3Bucket, `${newName}/`)).length > 0) {
       return jsonResponse(409, { message: `A grant named '${newName}' already exists.` });
@@ -82,43 +79,35 @@ export const handler = async (event) => {
     // Claim the new name before touching S3. The conditional put fails if any NOFO already
     // holds it — which also means a second concurrent rename to the same target loses here
     // rather than halfway through copying objects.
-    if (ENABLE_DYNAMODB_CACHE && METADATA_TABLE) {
-      const sourceRow = await readGrantMetadataRow(METADATA_TABLE, oldName);
-      if (!sourceRow) {
-        return jsonResponse(404, { message: `No metadata found for '${oldName}'. Cannot rename.` });
+    const sourceRow = await readGrantMetadataRow(METADATA_TABLE, oldName);
+    if (!sourceRow) {
+      return jsonResponse(404, { message: `Grant '${oldName}' not found` });
+    }
+    try {
+      await dynamoClient.send(new PutItemCommand({
+        TableName: METADATA_TABLE,
+        Item: marshall(
+          { ...sourceRow, nofo_name: newName, updated_at: new Date().toISOString() },
+          { removeUndefinedValues: true }
+        ),
+        ConditionExpression: 'attribute_not_exists(nofo_name)',
+      }));
+      claimedNewRow = true;
+    } catch (error) {
+      if (error.name === 'ConditionalCheckFailedException') {
+        return jsonResponse(409, { message: `A grant named '${newName}' already exists.` });
       }
-      try {
-        await dynamoClient.send(new PutItemCommand({
-          TableName: METADATA_TABLE,
-          Item: marshall(
-            { ...sourceRow, nofo_name: newName, updated_at: new Date().toISOString() },
-            { removeUndefinedValues: true }
-          ),
-          ConditionExpression: 'attribute_not_exists(nofo_name)',
-        }));
-        claimedNewRow = true;
-      } catch (error) {
-        if (error.name === 'ConditionalCheckFailedException') {
-          return jsonResponse(409, { message: `A grant named '${newName}' already exists.` });
-        }
-        throw error;
-      }
+      throw error;
     }
 
     // Copy everything first; the source stays intact until every object has landed.
-    for (const key of keys) {
-      await s3Client.send(new CopyObjectCommand({
-        Bucket: s3Bucket,
-        CopySource: copySource(s3Bucket, key),
-        Key: movedKey(key, oldName, newName),
-      }));
-    }
+    const copied = await copyFolder(s3Client, s3Bucket, oldName, newName);
     await copyArtifacts(s3Client, oldName, newName);
 
     // The copied sidecars still carry the old documentIdentifier — rewrite them in place.
-    await rewriteMetadataSidecars(s3Client, s3Bucket, keys, oldName, newName);
+    await rewriteMetadataSidecars(s3Client, s3Bucket, copied, oldName, newName);
 
-    for (const key of keys) {
+    for (const key of copied) {
       await s3Client.send(new DeleteObjectCommand({ Bucket: s3Bucket, Key: key }));
     }
     await deleteArtifacts(s3Client, oldName);
@@ -126,17 +115,15 @@ export const handler = async (event) => {
     // under the new name, and approving the old name's review must not publish into the old folder.
     await deletePending(s3Client, oldName);
 
-    if (claimedNewRow) {
-      await dynamoClient.send(new DeleteItemCommand({
-        TableName: METADATA_TABLE,
-        Key: marshall({ nofo_name: oldName }),
-      }));
-    }
+    await dynamoClient.send(new DeleteItemCommand({
+      TableName: METADATA_TABLE,
+      Key: marshall({ nofo_name: oldName }),
+    }));
 
     await migrateStateOverlays(oldName, newName);
 
     return jsonResponse(200, {
-      message: `Successfully renamed folder from '${oldName}' to '${newName}'`,
+      message: `Renamed grant '${oldName}' to '${newName}'`,
     });
   } catch (error) {
     console.error('Error renaming NOFO folder:', error);
@@ -160,13 +147,6 @@ export const handler = async (event) => {
     });
   }
 };
-
-// Not String.replace: it would read `$&`, `$'` and the like in the new name as patterns.
-function movedKey(key, oldName, newName) {
-  const from = `${oldName}/`;
-  if (!key.startsWith(from)) throw new Error(`'${key}' is not in the folder '${from}'`);
-  return `${newName}/${key.slice(from.length)}`;
-}
 
 /**
  * Rewrite `documentIdentifier` in the sidecars that were just copied to the new prefix.

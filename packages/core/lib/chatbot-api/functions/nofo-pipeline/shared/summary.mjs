@@ -4,14 +4,9 @@
  * code can rely on a consistent shape.
  */
 
-const SUMMARY_ARRAY_FIELDS = [
-  "EligibilityCriteria",
-  "RequiredDocuments",
-  "ProjectNarrativeSections",
-  "KeyDeadlines",
-];
+import { REQUIREMENT_CATEGORIES } from "grantwell-shared";
 
-export { SUMMARY_ARRAY_FIELDS };
+export const SUMMARY_ARRAY_FIELDS = REQUIREMENT_CATEGORIES;
 
 export function countItems(summary) {
   return SUMMARY_ARRAY_FIELDS.reduce(

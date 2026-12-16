@@ -57,11 +57,12 @@ vi.mock("grantwell-shared", async () => ({
   ...(await import("../../lib/chatbot-api/functions/layers/js-shared-layer/nodejs/node_modules/grantwell-shared/sections.mjs")),
   ...(await import("../../lib/chatbot-api/functions/layers/js-shared-layer/nodejs/node_modules/grantwell-shared/artifacts.mjs")),
   ...(await import("../../lib/chatbot-api/functions/layers/js-shared-layer/nodejs/node_modules/grantwell-shared/requirement-citations.mjs")),
+  ...(await import("../../lib/chatbot-api/functions/layers/js-shared-layer/nodejs/node_modules/grantwell-shared/bedrock.mjs")),
   jsonResponse: (await import("../../lib/chatbot-api/functions/layers/js-shared-layer/nodejs/node_modules/grantwell-shared/index.mjs")).jsonResponse,
   requireAdmin: () => null,
-  nofoEditDenial: async () => null,
+  grantEditDenial: async () => null,
   resolveCallerScope: () => ({ role: "admin" }),
-  readNofoScope: async () => null,
+  readGrantScope: async () => null,
 }));
 
 process.env.HAIKU_MODEL_ID = "haiku";
@@ -72,7 +73,7 @@ process.env.PUBLISH_FUNCTION_NAME = "publish";
 
 const fns = "../../lib/chatbot-api/functions/nofo-pipeline";
 const { handler: synthesize } = await import(`${fns}/synthesize/index.mjs`);
-const { handler: validate } = await import(`${fns}/validate/index.mjs`);
+const { handler: validate } = await import(`${fns}/content-check/index.mjs`);
 const { handler: publish } = await import(`${fns}/publish/index.mjs`);
 const { handler: admin } = await import(`${fns}/admin/index.mjs`);
 

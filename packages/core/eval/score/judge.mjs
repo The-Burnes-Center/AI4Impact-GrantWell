@@ -1,6 +1,6 @@
 import { sha } from "../lib/aws.mjs";
 
-const BEDROCK = new URL("../../lib/chatbot-api/functions/nofo-pipeline/shared/bedrock.mjs", import.meta.url);
+const BEDROCK = new URL("../../lib/chatbot-api/functions/layers/js-shared-layer/nodejs/node_modules/grantwell-shared/bedrock.mjs", import.meta.url);
 
 const squash = (t) => String(t).toLowerCase().replace(/\s+/g, " ").trim();
 // A judgement only counts when its evidence is really in the text it claims to quote.

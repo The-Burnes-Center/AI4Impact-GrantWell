@@ -23,9 +23,9 @@ const ENV = {
   DIGEST_BRAND_COLOR: "#195C53",
 };
 
-async function load() {
+async function load(env: Record<string, string> = {}) {
   vi.unstubAllEnvs();
-  for (const [k, v] of Object.entries(ENV)) vi.stubEnv(k, v);
+  for (const [k, v] of Object.entries({ ...ENV, ...env })) vi.stubEnv(k, v);
   vi.resetModules();
   return import("../../lib/chatbot-api/functions/notifications/processing-queue/index.mjs");
 }
@@ -107,6 +107,15 @@ describe("processing-queue email", () => {
     expect(input.Content!.Simple!.Headers).toBeUndefined();
   });
 
+  it("brands the email from BRAND_*, ahead of the DIGEST_* names", async () => {
+    serve();
+    const { handler } = await load({ BRAND_APP_NAME: "Colorado GrantWell", BRAND_COLOR: "#123456" });
+    await handler();
+    const input = ses.commandCalls(SendEmailCommand)[0].args[0].input;
+    expect(input.Content!.Simple!.Subject!.Data).toBe("Colorado GrantWell: 5 grants waiting in the processing queue");
+    expect(input.Content!.Simple!.Body!.Html!.Data).toContain("#123456");
+  });
+
   it("sends nothing, and doesn't fail, when the parameter is missing", async () => {
     serve();
     ssm.on(GetParameterCommand).rejects(new ParameterNotFound({ message: "not found", $metadata: {} }));
@@ -145,6 +154,8 @@ describe("processing-queue email", () => {
     expect(text).toContain("- Expired Grant [Expired]");
     expect(text).toMatch(/- No Deadline Grant\n {2}No deadline on file/);
     expect(text).toContain("Status: Failed · In queue since Sep 1, 2026");
+    expect(text).toMatch(/- Today Grant \[Due today\]\n {2}Deadline: [^\n]* · Status: Needs re-upload ·/);
+    expect(text).toMatch(/- Month Grant \[Due in 21 days\]\n {2}Deadline: [^\n]* · Status: Pending review ·/);
     expect(html).toContain("background:#b91c1c;color:#fff;font-size:11px;font-weight:600;padding:1px 6px;border-radius:10px;vertical-align:middle;\">Due in 3 days");
     expect(html).toContain("background:#b45309");
     expect(html).toContain("background:#4b5563");

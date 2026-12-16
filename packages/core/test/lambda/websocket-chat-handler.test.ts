@@ -243,12 +243,15 @@ describe("websocket-chat history", () => {
   it("logs a turn the session handler could not save, after the user already has the answer", async () => {
     aws.bedrock.mockImplementation(async () => answer("You qualify."));
     aws.lambda.mockImplementation(async () => ({
-      Payload: Buffer.from(JSON.stringify({ statusCode: 500, error: "ProvisionedThroughputExceededException" })),
+      Payload: Buffer.from(JSON.stringify({ statusCode: 500, body: JSON.stringify({ error: "Failed to update the session due to a database error." }) })),
     }));
 
     await chat();
 
-    expect(console.error).toHaveBeenCalledWith("Could not save the chat turn:", "ProvisionedThroughputExceededException");
+    expect(console.error).toHaveBeenCalledWith(
+      "Could not save the chat turn:",
+      JSON.stringify({ error: "Failed to update the session due to a database error." })
+    );
     expect(aws.posts.mock.calls.map(([d]) => d)).toEqual(["You qualify.", "!<|EOF_STREAM|>!", SOURCES]);
   });
 

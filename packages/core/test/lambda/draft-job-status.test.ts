@@ -12,7 +12,7 @@ beforeAll(async () => {
   vi.stubEnv("AWS_REGION", "us-east-1");
   vi.stubEnv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE");
   vi.stubEnv("AWS_SECRET_ACCESS_KEY", "example");
-  ({ handler } = await import("../../lib/chatbot-api/gateway/api-routes/draft-job-status/index.mjs"));
+  ({ handler } = await import("../../lib/chatbot-api/functions/draft-job-status/index.mjs"));
 });
 
 const job = (fields: Record<string, unknown>) => {

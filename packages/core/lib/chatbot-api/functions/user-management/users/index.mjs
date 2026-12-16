@@ -5,7 +5,6 @@ import {
   AdminUpdateUserAttributesCommand,
   AdminUserGlobalSignOutCommand,
   CognitoIdentityProviderClient,
-  ListUsersCommand,
 } from "@aws-sdk/client-cognito-identity-provider";
 import { BatchGetItemCommand, DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
@@ -14,6 +13,8 @@ import {
   effectiveStateCode,
   httpError,
   isAdminScope,
+  jsonResponse,
+  listCognitoUsers,
   parseJsonBody,
   parseRoles,
   profileKey,
@@ -54,21 +55,10 @@ const UNCONFIRMED_MESSAGE =
 const ROLE_PRESET_MESSAGE = "rolePreset must be one of: user, admin, moderator, developer";
 const STATE_CODE_MESSAGE = "state must be a two-letter US state code";
 
-const headers = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token",
-  "Access-Control-Allow-Methods": "OPTIONS,GET,POST,PATCH,DELETE",
-  "Content-Type": "application/json",
-};
-
 export const handler = async (event, context) => {
   try {
-    if (event.requestContext?.http?.method === "OPTIONS") {
-      return respond(200, {});
-    }
-
     if (!USER_POOL_ID) {
-      return respond(500, { message: "User management is not configured" });
+      return jsonResponse(500, { message: "User management is not configured" });
     }
 
     const actor = getActorContext(event);
@@ -92,10 +82,10 @@ export const handler = async (event, context) => {
       return await handleDelete(scope, actor, event, context);
     }
 
-    return respond(405, { message: "Method not allowed" });
+    return jsonResponse(405, { message: "Method not allowed" });
   } catch (error) {
     console.error("User management error:", error);
-    return respond(error?.statusCode || 500, {
+    return jsonResponse(error?.statusCode || 500, {
       message: error?.message || "User management request failed",
     });
   }
@@ -108,26 +98,26 @@ async function handleList(scope, event, context) {
     (user) => (scope.role !== "stateAdmin" || effectiveStateCode(user.state) === scope.state) && matchesSearchQuery(user, query),
     context
   );
-  return respond(200, { users, nextPaginationToken: null, pageSize: users.length, truncated });
+  return jsonResponse(200, { users, truncated });
 }
 
 async function handleCreate(scope, body) {
   const email = String(body.email || "").trim().toLowerCase();
   if (!email || !email.includes("@")) {
-    return respond(400, { message: "A valid email address is required" });
+    return jsonResponse(400, { message: "A valid email address is required" });
   }
 
   const rolePreset = String(body.rolePreset ?? "user").trim().toLowerCase();
   const roles = ALLOWED_ROLE_PRESETS.get(rolePreset);
   if (!roles) {
-    return respond(400, { message: ROLE_PRESET_MESSAGE });
+    return jsonResponse(400, { message: ROLE_PRESET_MESSAGE });
   }
   requireRoleAssignmentPermission(scope, rolePreset);
 
   const stateCode = resolveCreateState(scope, body.state);
   const createProblem = accountStateProblem(roles, stateCode);
   if (createProblem) {
-    return respond(400, { message: createProblem });
+    return jsonResponse(400, { message: createProblem });
   }
 
   const userAttributes = [
@@ -149,7 +139,7 @@ async function handleCreate(scope, body) {
       })
     );
 
-    return respond(201, {
+    return jsonResponse(201, {
       username: response.User?.Username || email,
       email,
       roles,
@@ -157,7 +147,7 @@ async function handleCreate(scope, body) {
     });
   } catch (error) {
     if (error?.name === "UsernameExistsException") {
-      return respond(409, { message: "A user with this email already exists" });
+      return jsonResponse(409, { message: "A user with this email already exists" });
     }
     throw error;
   }
@@ -166,23 +156,23 @@ async function handleCreate(scope, body) {
 async function handleUpdate(scope, actor, event, context) {
   const username = decodeURIComponent(event.pathParameters?.username || "").trim();
   if (!username) {
-    return respond(400, { message: "Username is required" });
+    return jsonResponse(400, { message: "Username is required" });
   }
 
   const body = parseJsonBody(event.body);
   const hasRolePreset = Object.prototype.hasOwnProperty.call(body, "rolePreset");
   const hasState = Object.prototype.hasOwnProperty.call(body, "state");
   if (!hasRolePreset && !hasState) {
-    return respond(400, { message: "Request must include rolePreset and/or state" });
+    return jsonResponse(400, { message: "Request must include rolePreset and/or state" });
   }
 
   const target = await getTargetUser(username);
   if (!target) {
-    return respond(404, { message: "User not found" });
+    return jsonResponse(404, { message: "User not found" });
   }
   // Changing your own role or state is never allowed: an admin could move into another state.
   if (isSelf(actor, target)) {
-    return respond(403, {
+    return jsonResponse(403, {
       message: "You cannot change your own role or state. Ask another administrator.",
     });
   }
@@ -190,7 +180,7 @@ async function handleUpdate(scope, actor, event, context) {
   // Confirming sign-up sets the state the client asks for, so a role given before then could be
   // carried into another state.
   if (target.status === "UNCONFIRMED") {
-    return respond(409, { message: UNCONFIRMED_MESSAGE });
+    return jsonResponse(409, { message: UNCONFIRMED_MESSAGE });
   }
 
   const userAttributes = [];
@@ -201,7 +191,7 @@ async function handleUpdate(scope, actor, event, context) {
     const rolePreset = String(body.rolePreset || "").trim().toLowerCase();
     nextRoles = ALLOWED_ROLE_PRESETS.get(rolePreset);
     if (!nextRoles) {
-      return respond(400, { message: ROLE_PRESET_MESSAGE });
+      return jsonResponse(400, { message: ROLE_PRESET_MESSAGE });
     }
     requireRoleAssignmentPermission(scope, rolePreset);
     userAttributes.push({ Name: "custom:role", Value: JSON.stringify(nextRoles) });
@@ -209,7 +199,7 @@ async function handleUpdate(scope, actor, event, context) {
 
   if (SINGLE_STATE) {
     if (hasState && String(body.state == null ? "" : body.state).trim().toUpperCase() !== SINGLE_STATE) {
-      return respond(400, { message: `Every user on this deployment belongs to ${SINGLE_STATE}` });
+      return jsonResponse(400, { message: `Every user on this deployment belongs to ${SINGLE_STATE}` });
     }
     if (target.state !== SINGLE_STATE || hasState) {
       nextState = SINGLE_STATE;
@@ -220,10 +210,10 @@ async function handleUpdate(scope, actor, event, context) {
   if (hasState && !SINGLE_STATE) {
     const requested = String(body.state == null ? "" : body.state).trim().toUpperCase();
     if (requested && !usStateCode(requested)) {
-      return respond(400, { message: STATE_CODE_MESSAGE });
+      return jsonResponse(400, { message: STATE_CODE_MESSAGE });
     }
     if (scope.role === "stateAdmin" && requested !== scope.state) {
-      return respond(403, { message: "State admins cannot change a user's state" });
+      return jsonResponse(403, { message: "State admins cannot change a user's state" });
     }
     nextState = requested;
     userAttributes.push({ Name: "custom:state", Value: nextState });
@@ -245,7 +235,7 @@ async function handleUpdate(scope, actor, event, context) {
   const finalState = nextState ?? target.state;
   const updateProblem = accountStateProblem(finalRoles, finalState);
   if (updateProblem) {
-    return respond(400, { message: updateProblem });
+    return jsonResponse(400, { message: updateProblem });
   }
 
   await assertNotLastPrivilegedUser(target, finalRoles, context);
@@ -258,7 +248,7 @@ async function handleUpdate(scope, actor, event, context) {
     })
   );
 
-  return respond(200, {
+  return jsonResponse(200, {
     username,
     ...(nextRoles ? { roles: nextRoles } : {}),
     ...(nextState !== undefined ? { state: nextState } : {}),
@@ -268,14 +258,14 @@ async function handleUpdate(scope, actor, event, context) {
 async function handleDelete(scope, actor, event, context) {
   const username = decodeURIComponent(event.pathParameters?.username || "").trim();
   if (!username) {
-    return respond(400, { message: "Username is required" });
+    return jsonResponse(400, { message: "Username is required" });
   }
   const target = await getTargetUser(username);
   if (!target) {
-    return respond(404, { message: "User not found" });
+    return jsonResponse(404, { message: "User not found" });
   }
   if (isSelf(actor, target)) {
-    return respond(403, { message: "You cannot delete your own account" });
+    return jsonResponse(403, { message: "You cannot delete your own account" });
   }
   assertCanManageTarget(scope, target);
   await assertNotLastPrivilegedUser(target, [], context);
@@ -290,7 +280,7 @@ async function handleDelete(scope, actor, event, context) {
     })
   );
 
-  return respond(200, { username, deleted: true, removed });
+  return jsonResponse(200, { username, deleted: true, removed });
 }
 
 // AdminSetUserMFAPreference alone leaves the authenticator registered, and a pool that
@@ -298,14 +288,14 @@ async function handleDelete(scope, actor, event, context) {
 async function handleMfaReset(scope, actor, event) {
   const username = decodeURIComponent(event.pathParameters?.username || "").trim();
   if (!username) {
-    return respond(400, { message: "Username is required" });
+    return jsonResponse(400, { message: "Username is required" });
   }
   const target = await getTargetUser(username);
   if (!target) {
-    return respond(404, { message: "User not found" });
+    return jsonResponse(404, { message: "User not found" });
   }
   if (isSelf(actor, target)) {
-    return respond(403, {
+    return jsonResponse(403, {
       message: "You cannot reset your own two-step verification. Ask another administrator.",
     });
   }
@@ -322,7 +312,7 @@ async function handleMfaReset(scope, actor, event) {
     new AdminUserGlobalSignOutCommand({ UserPoolId: USER_POOL_ID, Username: username })
   );
 
-  return respond(200, { username, mfaReset: true });
+  return jsonResponse(200, { username, mfaReset: true });
 }
 
 function getActorContext(event) {
@@ -402,35 +392,21 @@ async function assertNotLastPrivilegedUser(target, nextRoles, context) {
 // Reads every page, with no page cap. If time runs out first the count could be short, so the
 // change is refused rather than risk removing the last one.
 async function countPrivilegedUsers(context) {
+  const outOfTimeMessage = "Couldn't check that another developer or moderator remains. Try again.";
+  if (outOfTime(context)) throw httpError(503, outOfTimeMessage);
+  const { users, truncated } = await listCognitoUsers(cognitoClient, USER_POOL_ID, { stopWhen: () => outOfTime(context) });
+  if (truncated) throw httpError(503, outOfTimeMessage);
+
   let developers = 0;
   let moderators = 0;
-  let paginationToken;
-
-  do {
-    if (outOfTime(context)) {
-      throw httpError(
-        503,
-        "Couldn't check that another developer or moderator remains. Try again."
-      );
+  for (const user of users) {
+    const mapped = mapCognitoUser(user);
+    if (hasRole(mapped.roles, "Developer")) {
+      developers += 1;
+    } else if (hasRole(mapped.roles, "Moderator")) {
+      moderators += 1;
     }
-    const response = await cognitoClient.send(
-      new ListUsersCommand({
-        UserPoolId: USER_POOL_ID,
-        Limit: 60,
-        ...(paginationToken ? { PaginationToken: paginationToken } : {}),
-      })
-    );
-    for (const user of response.Users || []) {
-      const mapped = mapCognitoUser(user);
-      if (hasRole(mapped.roles, "Developer")) {
-        developers += 1;
-      } else if (hasRole(mapped.roles, "Moderator")) {
-        moderators += 1;
-      }
-    }
-    paginationToken = response.PaginationToken;
-  } while (paginationToken);
-
+  }
   return { developers, moderators };
 }
 
@@ -469,29 +445,17 @@ function compareUsers(a, b) {
 }
 
 async function scanUsers(include, context) {
+  const { users, pages, truncated } = await listCognitoUsers(cognitoClient, USER_POOL_ID, {
+    maxPages: MAX_LIST_PAGES,
+    stopWhen: () => outOfTime(context),
+  });
   const collected = [];
-  let paginationToken;
-  let pages = 0;
-
-  do {
-    const response = await cognitoClient.send(
-      new ListUsersCommand({
-        UserPoolId: USER_POOL_ID,
-        Limit: 60,
-        ...(paginationToken ? { PaginationToken: paginationToken } : {}),
-      })
-    );
-    for (const user of response.Users || []) {
-      const mapped = mapCognitoUser(user);
-      if (include(mapped)) {
-        collected.push({ user: mapped, sub: subOf(user) });
-      }
+  for (const user of users) {
+    const mapped = mapCognitoUser(user);
+    if (include(mapped)) {
+      collected.push({ user: mapped, sub: subOf(user) });
     }
-    paginationToken = response.PaginationToken;
-    pages += 1;
-  } while (paginationToken && pages < MAX_LIST_PAGES && !outOfTime(context));
-
-  const truncated = Boolean(paginationToken);
+  }
   if (truncated) {
     console.warn(`scanUsers stopped after ${pages} pages; the user list is truncated.`);
   }
@@ -589,13 +553,5 @@ function mapAttributes(username, status, enabled, rawAttributes) {
     enabled: enabled !== false,
     roles: parseRoles(attributes["custom:role"]),
     state: usStateCode(attributes["custom:state"]),
-  };
-}
-
-function respond(statusCode, body) {
-  return {
-    statusCode,
-    headers,
-    body: JSON.stringify(body),
   };
 }

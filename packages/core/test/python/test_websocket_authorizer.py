@@ -66,11 +66,11 @@ def connect(authorizer, token):
     return authorizer.lambda_handler({"queryStringParameters": {"Authorization": token}, "methodArn": METHOD_ARN}, None)
 
 
-def test_a_valid_id_token_is_allowed_with_the_user_and_role_in_context(authorizer, keypair):
+def test_a_valid_id_token_is_allowed_with_only_the_user_in_context(authorizer, keypair):
     policy = connect(authorizer, sign(keypair, claims()))
 
     assert policy["principalId"] == "user-1"
-    assert policy["context"] == {"role": '["Admin"]', "userId": "user-1"}
+    assert policy["context"] == {"userId": "user-1"}
     assert policy["policyDocument"]["Statement"] == [{"Action": "execute-api:Invoke", "Effect": "Allow", "Resource": METHOD_ARN}]
     assert authorizer.fetched == [("https://cognito-idp.us-east-1.amazonaws.com/us-east-1_pool/.well-known/jwks.json", 5)]
 

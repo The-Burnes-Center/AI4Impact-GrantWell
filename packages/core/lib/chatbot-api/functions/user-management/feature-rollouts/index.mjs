@@ -1,15 +1,18 @@
-import {
-  CognitoIdentityProviderClient,
-  ListUsersCommand,
-} from "@aws-sdk/client-cognito-identity-provider";
-import {
-  DeleteItemCommand,
-  DynamoDBClient,
-  GetItemCommand,
-  PutItemCommand,
-  QueryCommand,
-} from "@aws-sdk/client-dynamodb";
+import { CognitoIdentityProviderClient } from "@aws-sdk/client-cognito-identity-provider";
+import { DeleteItemCommand, DynamoDBClient, PutItemCommand, QueryCommand } from "@aws-sdk/client-dynamodb";
 import { unmarshall } from "@aws-sdk/util-dynamodb";
+import {
+  FEATURE_CONFIG_SUBJECT_KEY,
+  FEATURE_ROLLOUT_MODES,
+  featureUserSubjectKey,
+  getFeatureAccess as getSharedFeatureAccess,
+  httpError,
+  jsonResponse,
+  listCognitoUsers,
+  parseJsonBody,
+  parseRoles,
+  readFeatureConfig,
+} from "grantwell-shared";
 
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || "us-east-1" });
 const cognitoClient = new CognitoIdentityProviderClient({
@@ -18,24 +21,11 @@ const cognitoClient = new CognitoIdentityProviderClient({
 
 const TABLE_NAME = process.env.FEATURE_ROLLOUT_TABLE_NAME;
 const USER_POOL_ID = process.env.USER_POOL_ID;
-const CONFIG_SUBJECT_KEY = "CONFIG";
-const FEATURE_ROLLOUT_MODES = new Set(["all", "allowlisted", "disabled"]);
-
-const headers = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token",
-  "Access-Control-Allow-Methods": "OPTIONS,GET,PATCH,PUT,DELETE",
-  "Content-Type": "application/json",
-};
 
 export const handler = async (event) => {
   try {
-    if (event.requestContext?.http?.method === "OPTIONS") {
-      return respond(200, {});
-    }
-
     if (!TABLE_NAME || !USER_POOL_ID) {
-      return respond(500, { message: "Feature rollouts are not configured" });
+      return jsonResponse(500, { message: "Feature rollouts are not configured" });
     }
 
     const userContext = getUserContext(event);
@@ -48,7 +38,7 @@ export const handler = async (event) => {
         getFeatureAccess("ai-grant-search", userContext.email),
         getFeatureAccess("maintenance-mode", userContext.email),
       ]);
-      return respond(200, {
+      return jsonResponse(200, {
         email: userContext.email,
         roles: userContext.roles,
         canManageFeatureRollouts: hasRole(userContext.roles, "Developer"),
@@ -62,7 +52,7 @@ export const handler = async (event) => {
     requireDeveloperManager(userContext.roles);
 
     if (!featureKey) {
-      return respond(400, { message: "Feature key is required" });
+      return jsonResponse(400, { message: "Feature key is required" });
     }
 
     if (rawPath.endsWith("/users") && method === "GET") {
@@ -73,7 +63,7 @@ export const handler = async (event) => {
         listAllowlistedUsers(featureKey),
       ]);
       const allowlistSet = new Set(allowlistedUsers.map((item) => item.email));
-      return respond(200, {
+      return jsonResponse(200, {
         featureKey,
         query,
         role,
@@ -87,7 +77,7 @@ export const handler = async (event) => {
     if (rawPath.includes("/users/") && (method === "PUT" || method === "DELETE")) {
       const email = normalizeEmail(decodeURIComponent(event.pathParameters?.email || ""));
       if (!email) {
-        return respond(400, { message: "Email is required" });
+        return jsonResponse(400, { message: "Email is required" });
       }
       if (method === "PUT") {
         await grantUserAccess(featureKey, email, userContext.email);
@@ -96,7 +86,7 @@ export const handler = async (event) => {
       }
 
       const access = await getFeatureAccess(featureKey, email);
-      return respond(200, {
+      return jsonResponse(200, {
         featureKey,
         email,
         access,
@@ -108,7 +98,7 @@ export const handler = async (event) => {
         getFeatureConfig(featureKey),
         listAllowlistedUsers(featureKey),
       ]);
-      return respond(200, {
+      return jsonResponse(200, {
         featureKey,
         ...config,
         users,
@@ -116,67 +106,33 @@ export const handler = async (event) => {
     }
 
     if (method === "PATCH") {
-      const body = parseBody(event.body);
+      const body = parseJsonBody(event.body);
       if (!FEATURE_ROLLOUT_MODES.has(body.mode)) {
-        return respond(400, { message: "mode must be one of: all, allowlisted, disabled" });
+        return jsonResponse(400, { message: "mode must be one of: all, allowlisted, disabled" });
       }
       await putFeatureConfig(featureKey, body.mode, userContext.email);
       const updated = await getFeatureConfig(featureKey);
-      return respond(200, {
+      return jsonResponse(200, {
         featureKey,
         ...updated,
       });
     }
 
-    return respond(405, { message: "Method not allowed" });
+    return jsonResponse(405, { message: "Method not allowed" });
   } catch (error) {
     console.error("Feature rollout error:", error);
     const statusCode = error?.statusCode || 500;
-    return respond(statusCode, {
+    return jsonResponse(statusCode, {
       message: error?.message || "Feature rollout request failed",
     });
   }
 };
 
-function parseBody(body) {
-  if (!body) {
-    return {};
-  }
-
-  try {
-    return JSON.parse(body);
-  } catch {
-    return {};
-  }
-}
-
-function parseRoles(rawRoles) {
-  if (Array.isArray(rawRoles)) {
-    return rawRoles.filter((role) => typeof role === "string");
-  }
-  if (typeof rawRoles !== "string" || rawRoles.trim().length === 0) {
-    return [];
-  }
-
-  try {
-    const parsed = JSON.parse(rawRoles);
-    return Array.isArray(parsed)
-      ? parsed.filter((role) => typeof role === "string")
-      : [];
-  } catch {
-    return [rawRoles];
-  }
-}
-
 function getUserContext(event) {
   const claims = event?.requestContext?.authorizer?.jwt?.claims || {};
   // Allowlist entries are emails, and an unverified one may be anyone's address.
   const email = String(claims.email_verified) === "true" ? normalizeEmail(claims.email) : "";
-  if (!email) {
-    const error = new Error("Authenticated user email is missing");
-    error.statusCode = 401;
-    throw error;
-  }
+  if (!email) throw httpError(401, "Authenticated user email is missing");
 
   return {
     email,
@@ -189,47 +145,19 @@ function hasRole(roles, requiredRole) {
 }
 
 function requireDeveloperManager(roles) {
-  if (!hasRole(roles, "Developer")) {
-    const error = new Error("User is not authorized to manage feature rollouts");
-    error.statusCode = 403;
-    throw error;
-  }
+  if (!hasRole(roles, "Developer")) throw httpError(403, "User is not authorized to manage feature rollouts");
 }
 
 function normalizeEmail(value) {
   return String(value || "").trim().toLowerCase();
 }
 
-function buildUserSubjectKey(email) {
-  return `USER#${normalizeEmail(email)}`;
+function getFeatureConfig(featureKey) {
+  return readFeatureConfig(dynamoClient, TABLE_NAME, featureKey);
 }
 
-async function getFeatureConfig(featureKey) {
-  const response = await dynamoClient.send(
-    new GetItemCommand({
-      TableName: TABLE_NAME,
-      Key: {
-        featureKey: { S: featureKey },
-        subjectKey: { S: CONFIG_SUBJECT_KEY },
-      },
-    })
-  );
-
-  if (!response.Item) {
-    return {
-      mode: "disabled",
-      updatedAt: null,
-      updatedBy: null,
-    };
-  }
-
-  const item = unmarshall(response.Item);
-  const mode = resolveFeatureRolloutMode(item);
-  return {
-    mode,
-    updatedAt: item.updatedAt || null,
-    updatedBy: item.updatedBy || null,
-  };
+function getFeatureAccess(featureKey, email) {
+  return getSharedFeatureAccess(dynamoClient, TABLE_NAME, featureKey, email);
 }
 
 async function putFeatureConfig(featureKey, mode, updatedBy) {
@@ -238,7 +166,7 @@ async function putFeatureConfig(featureKey, mode, updatedBy) {
       TableName: TABLE_NAME,
       Item: {
         featureKey: { S: featureKey },
-        subjectKey: { S: CONFIG_SUBJECT_KEY },
+        subjectKey: { S: FEATURE_CONFIG_SUBJECT_KEY },
         mode: { S: mode },
         updatedAt: { S: new Date().toISOString() },
         updatedBy: { S: updatedBy },
@@ -282,7 +210,7 @@ async function grantUserAccess(featureKey, email, grantedBy) {
       TableName: TABLE_NAME,
       Item: {
         featureKey: { S: featureKey },
-        subjectKey: { S: buildUserSubjectKey(email) },
+        subjectKey: { S: featureUserSubjectKey(email) },
         email: { S: email },
         grantedAt: { S: new Date().toISOString() },
         grantedBy: { S: grantedBy },
@@ -297,70 +225,18 @@ async function revokeUserAccess(featureKey, email) {
       TableName: TABLE_NAME,
       Key: {
         featureKey: { S: featureKey },
-        subjectKey: { S: buildUserSubjectKey(email) },
+        subjectKey: { S: featureUserSubjectKey(email) },
       },
     })
   );
 }
 
-async function getFeatureAccess(featureKey, email) {
-  const [config, accessResponse] = await Promise.all([
-    getFeatureConfig(featureKey),
-    dynamoClient.send(
-      new GetItemCommand({
-        TableName: TABLE_NAME,
-        Key: {
-          featureKey: { S: featureKey },
-          subjectKey: { S: buildUserSubjectKey(email) },
-        },
-      })
-    ),
-  ]);
-
-  const allowed = Boolean(accessResponse.Item);
-  const canUse = config.mode === "all" || (config.mode === "allowlisted" && allowed);
-  return {
-    mode: config.mode,
-    isAllowlisted: allowed,
-    canUse,
-  };
-}
-
-function resolveFeatureRolloutMode(item) {
-  if (FEATURE_ROLLOUT_MODES.has(item.mode)) {
-    return item.mode;
-  }
-
-  // Backward-compatibility with the earlier boolean rollout format.
-  if (item.enabled === true) {
-    return "allowlisted";
-  }
-
-  return "disabled";
-}
-
 async function searchUsers(query, roleFilter) {
   const trimmedQuery = String(query || "").trim();
   const normalizedRoleFilter = normalizeRoleFilter(roleFilter);
-  const filterParams = trimmedQuery
-    ? { Filter: `email ^= "${escapeFilterValue(trimmedQuery.toLowerCase())}"` }
-    : {};
+  const filter = trimmedQuery ? `email ^= "${escapeFilterValue(trimmedQuery.toLowerCase())}"` : undefined;
 
-  const allUsers = [];
-  let paginationToken;
-
-  do {
-    const command = new ListUsersCommand({
-      UserPoolId: USER_POOL_ID,
-      Limit: 60,
-      ...filterParams,
-      ...(paginationToken ? { PaginationToken: paginationToken } : {}),
-    });
-
-    const response = await cognitoClient.send(command);
-    allUsers.push(...(response.Users || []));
-    paginationToken = response.PaginationToken;
-  } while (paginationToken);
+  const { users: allUsers } = await listCognitoUsers(cognitoClient, USER_POOL_ID, { filter });
 
   return allUsers
     .map((user) => mapCognitoUser(user))
@@ -404,12 +280,4 @@ function matchesRoleFilter(roles, roleFilter) {
 
 function escapeFilterValue(value) {
   return String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-}
-
-function respond(statusCode, body) {
-  return {
-    statusCode,
-    headers,
-    body: JSON.stringify(body),
-  };
 }

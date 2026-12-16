@@ -16,7 +16,7 @@ beforeAll(async () => {
   vi.stubEnv("AWS_SECRET_ACCESS_KEY", "testing");
   vi.stubEnv("SUPPORTED_STATES", JSON.stringify([{ code: "MA", name: "Massachusetts" }, { code: "NY", name: "New York" }]));
   vi.stubEnv("NOFO_METADATA_TABLE_NAME", "nofos");
-  vi.stubEnv("NOFO_BUCKET", "nofo-bucket");
+  vi.stubEnv("BUCKET", "nofo-bucket");
   vi.stubEnv("USER_DOCUMENTS_BUCKET", "user-docs");
   ({ handler } = await import("../../lib/chatbot-api/functions/knowledge-management/generate-download-url/index.mjs"));
 });
@@ -90,6 +90,17 @@ describe("grant PDF URLs", () => {
     expect(url.searchParams.get("X-Amz-Expires")).toBe("300");
     expect(url.searchParams.get("response-content-type")).toBe("application/pdf");
     expect(url.searchParams.get("response-content-disposition")).toMatch(/^inline; filename="MA Grant\.pdf"/);
+  });
+
+  it("reads the grant bucket from NOFO_BUCKET on a function still configured with the old name", async () => {
+    vi.stubEnv("BUCKET", "");
+    vi.stubEnv("NOFO_BUCKET", "nofo-bucket");
+    try {
+      expect(new URL(body(await pdf("MA Grant")).signedUrl).hostname).toContain("nofo-bucket");
+    } finally {
+      vi.stubEnv("BUCKET", "nofo-bucket");
+      vi.stubEnv("NOFO_BUCKET", "");
+    }
   });
 
   it("serves federal and untagged grants to any signed-in user", async () => {

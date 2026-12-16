@@ -1,6 +1,6 @@
 /** Lists grants from the metadata table, filtered to what the caller may see. */
 
-import { canSeeEveryState, canViewGrant, isRolling, queryByStatus, resolveCallerScope } from 'grantwell-shared';
+import { canSeeEveryState, canViewGrant, isRolling, jsonResponse, queryByStatus, resolveCallerScope } from 'grantwell-shared';
 
 // Names of federal NOFOs this caller's state has forked via promote-copy. The fork is meant to
 // replace its parent for that state, so showing both leaves users comparing two near-identical
@@ -61,15 +61,11 @@ async function fetchFromDynamoDB(tableName) {
 
 export const handler = async (event) => {
   const tableName = process.env.NOFO_METADATA_TABLE_NAME;
-  const enableDynamoDBCache = process.env.ENABLE_DYNAMODB_CACHE === 'true';
 
   const callerScope = resolveCallerScope(event);
   const isPrivileged = canSeeEveryState(callerScope);
 
   try {
-    if (!enableDynamoDBCache || !tableName) {
-      throw new Error('DynamoDB is not enabled or table name is missing');
-    }
     // An empty table is a new deployment with no grants yet, not an error.
     let nofoData = await fetchFromDynamoDB(tableName);
     console.log('Successfully retrieved NOFOs from DynamoDB');
@@ -90,29 +86,17 @@ export const handler = async (event) => {
     const activeNofos = nofoData.filter(nofo => nofo.status === 'active');
     console.log(`Active NOFOs: ${activeNofos.length}, Archived NOFOs: ${nofoData.filter(n => n.status === 'archived').length}, Processing/Quarantined: ${nofoData.filter(n => n.processing_status).length}`);
 
-    return {
-      statusCode: 200,
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-      },
-      body: JSON.stringify({
-        folders: activeNofos.map(nofo => nofo.name),
-        nofoData: nofoData,
-      }),
-    };
+    return jsonResponse(200, {
+      folders: activeNofos.map(nofo => nofo.name),
+      nofoData: nofoData,
+    });
 
   } catch (error) {
     console.error('Error fetching NOFO data:', error);
 
-    return {
-      statusCode: 500,
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-      },
-      body: JSON.stringify({
-        message: 'Failed to retrieve grant data. Internal Server Error.',
-        error: error.message,
-      }),
-    };
+    return jsonResponse(500, {
+      message: 'Failed to retrieve grant data. Internal Server Error.',
+      error: error.message,
+    });
   }
 };

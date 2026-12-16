@@ -219,23 +219,13 @@ def add_draft(session_id, user_id, sections, title, document_identifier, project
 
         return json_response(200, response_item)
     except ClientError as error:
-        print("Caught error: DynamoDB error - could not add draft")
+        print(f"Caught error: DynamoDB error - could not add draft - {error}")
         if _is_too_large(error):
             return _too_large_response()
-        return {
-            'statusCode': 500,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'error': str(error),
-            'body': 'Failed to add the draft due to a database error.'
-        }
+        return json_response(500, {'error': 'Failed to add the draft due to a database error.'})
     except Exception as general_error:
-        print("Caught error: DynamoDB error - could not add draft")
-        return {
-            'statusCode': 500,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'error': str(general_error),
-            'body': 'An unexpected error occurred while adding the draft.'
-        }
+        print(f"Caught error: could not add draft - {general_error}")
+        return json_response(500, {'error': 'An unexpected error occurred while adding the draft.'})
 
 def get_draft(session_id, user_id):
     response = {}
@@ -244,17 +234,8 @@ def get_draft(session_id, user_id):
     except ClientError as error:
         print("Caught error: DynamoDB error - could not get draft")
         if error.response["Error"]["Code"] == "ResourceNotFoundException":
-            return {
-                'statusCode': 404,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                'body': json.dumps(f"No record found with session id: {session_id}")
-            }
-        else:
-            return {
-                'statusCode': 500,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                'body': json.dumps('An unexpected error occurred')
-            }
+            return json_response(404, {'error': f"No record found with session id: {session_id}"})
+        return json_response(500, {'error': 'An unexpected error occurred'})
 
     return json_response(200, _client_draft(response.get("Item")))
 
@@ -435,27 +416,11 @@ def update_draft(session_id, user_id, sections=None, title=None, document_identi
                 print(f"Conflict read-back failed: {read_error}")
             return _conflict_response(current)
         if error_code == "ResourceNotFoundException":
-            return {
-                'statusCode': 404,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                'error': str(error),
-                'body': f"No record found with session id: {session_id}"
-            }
-        else:
-            return {
-                'statusCode': 500,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                'error': str(error),
-                'body': 'Failed to update the draft due to a database error.'
-            }
+            return json_response(404, {'error': f"No record found with session id: {session_id}"})
+        return json_response(500, {'error': 'Failed to update the draft due to a database error.'})
     except Exception as general_error:
         print(f"update_draft failed: {type(general_error).__name__}: {general_error}")
-        return {
-            'statusCode': 500,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'error': str(general_error),
-            'body': 'An unexpected error occurred while updating the draft.'
-        }
+        return json_response(500, {'error': 'An unexpected error occurred while updating the draft.'})
 
 def mark_step_reached(session_id, user_id, reached_step):
     """Leaves `rev` alone (a bump makes the next save a spurious 409) and `last_modified` alone (index sort key)."""
@@ -513,66 +478,17 @@ def delete_draft(session_id, user_id):
         table.delete_item(Key={"user_id": user_id, "session_id": session_id})
         delete_draft_versions(session_id, user_id)
 
-        return {
-            'statusCode': 200,
-            'headers': {
-                'Access-Control-Allow-Origin': '*',
-                'Content-Type': 'application/json'
-            },
-            'body': json.dumps({
-                'id': session_id,
-                'deleted': True,
-                'message': 'Draft deleted successfully'
-            })
-        }
+        return json_response(200, {'id': session_id, 'deleted': True, 'message': 'Draft deleted successfully'})
     except ClientError as error:
         print("Caught error: DynamoDB error - could not delete draft")
         error_code = error.response['Error']['Code']
         if error_code == "ResourceNotFoundException":
-            return {
-                'statusCode': 404,
-                'headers': {
-                    'Access-Control-Allow-Origin': '*',
-                    'Content-Type': 'application/json'
-                },
-                'body': json.dumps({
-                    'id': session_id,
-                    'deleted': False,
-                    'message': f"No record found with session id: {session_id}"
-                })
-            }
-        else:
-            return {
-                'statusCode': 500,
-                'headers': {
-                    'Access-Control-Allow-Origin': '*',
-                    'Content-Type': 'application/json'
-                },
-                'body': json.dumps({
-                    'id': session_id,
-                    'deleted': False,
-                    'message': f"Error occurred: {error}"
-                })
-            }
-
-def delete_user_drafts(user_id):
-    try:
-        listing = list_drafts_by_user_id(user_id, limit=200)
-        drafts = json.loads(listing['body']) if isinstance(listing.get('body'), str) else listing.get('body') or []
-        ret_value = []
-
-        for draft in drafts:
-            session_id = draft.get("sessionId")
-            if not session_id:
-                continue
-            result = delete_draft(session_id, user_id)
-            deleted = json.loads(result['body']).get('deleted', False)
-            ret_value.append({"id": session_id, "deleted": deleted})
-
-        return ret_value
-
-    except Exception as error:
-        return [{"error": str(error)}]
+            return json_response(404, {
+                'id': session_id,
+                'deleted': False,
+                'message': f"No record found with session id: {session_id}",
+            })
+        return json_response(500, {'id': session_id, 'deleted': False, 'message': f"Error occurred: {error}"})
 
 def list_drafts_by_user_id(user_id, document_identifier=None, limit=15):
     items = []
@@ -618,57 +534,25 @@ def list_drafts_by_user_id(user_id, document_identifier=None, limit=15):
             "status": x.get("status", "project_basics")
         }, sorted_items))
 
-        return {
-            'statusCode': 200,
-            'headers': {
-                'Access-Control-Allow-Origin': '*',
-                'Content-Type': 'application/json'
-            },
-            'body': json.dumps(sorted_items)
-        }
+        return json_response(200, sorted_items)
 
     except ClientError as error:
         print(f"DynamoDB ClientError: {str(error)}")
         error_code = error.response['Error']['Code']
         error_message = error.response['Error']['Message']
         if error_code == "ResourceNotFoundException":
-            return {
-                'statusCode': 404,
-                'headers': {'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json'},
-                'body': {"error": f"No record found for user id: {user_id}"}
-            }
-        elif error_code == "ProvisionedThroughputExceededException":
-            return {
-                'statusCode': 429,
-                'headers': {'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json'},
-                'body': {"error": "Request limit exceeded"}
-            }
-        elif error_code == "ValidationException":
-            return {
-                'statusCode': 400,
-                'headers': {'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json'},
-                'body': {"error": f"Invalid input parameters: {error_message}"}
-            }
-        else:
-            return {
-                'statusCode': 500,
-                'headers': {'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json'},
-                'body': {"error": f"Internal server error: {error_code} - {error_message}"}
-            }
+            return json_response(404, {"error": f"No record found for user id: {user_id}"})
+        if error_code == "ProvisionedThroughputExceededException":
+            return json_response(429, {"error": "Request limit exceeded"})
+        if error_code == "ValidationException":
+            return json_response(400, {"error": f"Invalid input parameters: {error_message}"})
+        return json_response(500, {"error": f"Internal server error: {error_code} - {error_message}"})
     except KeyError as key_error:
         print(f"KeyError: {str(key_error)}")
-        return {
-            'statusCode': 500,
-            'headers': {'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json'},
-            'body': {"error": f"Key error: {str(key_error)}"}
-        }
+        return json_response(500, {"error": f"Key error: {str(key_error)}"})
     except Exception as general_error:
         print(f"Unexpected error: {str(general_error)}")
-        return {
-            'statusCode': 500,
-            'headers': {'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json'},
-            'body': {"error": f"An unexpected error occurred: {str(general_error)}"}
-        }
+        return json_response(500, {"error": f"An unexpected error occurred: {str(general_error)}"})
 
 # Version rows are produced by the draft-table stream consumer; see
 # shared/draft_versions.py for the rev invariant.
@@ -1104,7 +988,6 @@ def lambda_handler(event, context):
         expected_rev = request.expected_rev
         last_write_source = request.last_write_source
         reached_step = request.reached_step
-        listed_grant = None if document_identifier == 'undefined' else document_identifier
 
         if operation == 'add_draft':
             new_title = title or f"Draft on {_now_iso()}"
@@ -1156,42 +1039,21 @@ def lambda_handler(event, context):
         elif operation == 'create_draft_version':
             return create_draft_version(session_id, user_id, request.label)
         elif operation == 'list_drafts_by_user_id':
-            return list_drafts_by_user_id(user_id, document_identifier=listed_grant)
+            return list_drafts_by_user_id(user_id, document_identifier=document_identifier)
         elif operation == 'list_all_drafts_by_user_id':
-            return list_drafts_by_user_id(user_id, document_identifier=listed_grant, limit=100)
+            return list_drafts_by_user_id(user_id, document_identifier=document_identifier, limit=100)
         elif operation == 'delete_draft':
             return delete_draft(session_id, user_id)
-        elif operation == 'delete_user_drafts':
-            return delete_user_drafts(user_id)
         else:
-            return {
-                'statusCode': 400,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                'body': json.dumps(f'Operation not found/allowed! Operation Sent: {operation}')
-            }
+            return json_response(400, {'error': f'Operation not found/allowed! Operation Sent: {operation}'})
     except ValidationError as e:
         # A model-level validator reports loc=().
         error_messages = [
             f"{err['loc'][0] if err.get('loc') else 'request'}: {err['msg']}" for err in e.errors()
         ]
-        return {
-            'statusCode': 400,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'body': json.dumps({
-                'error': 'Validation error',
-                'details': error_messages
-            })
-        }
+        return json_response(400, {'error': 'Validation error', 'details': error_messages})
     except ValueError as e:
-        return {
-            'statusCode': 400,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'body': json.dumps({'error': str(e)})
-        }
+        return json_response(400, {'error': str(e)})
     except Exception as e:
         print(f"Unexpected error: {str(e)}")
-        return {
-            'statusCode': 500,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'body': json.dumps('An unexpected error occurred')
-        }
+        return json_response(500, {'error': 'An unexpected error occurred'})

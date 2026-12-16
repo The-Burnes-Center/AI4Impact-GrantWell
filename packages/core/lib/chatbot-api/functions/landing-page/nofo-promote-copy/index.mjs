@@ -10,7 +10,7 @@
  *   POST /nofo-promote-copy { nofoName }  -> { newName }
  */
 
-import { S3Client, CopyObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client } from "@aws-sdk/client-s3";
 import { DynamoDBClient, PutItemCommand } from "@aws-sdk/client-dynamodb";
 import { marshall } from "@aws-sdk/util-dynamodb";
 import {
@@ -19,9 +19,8 @@ import {
   jsonResponse,
   stateNameFromCode,
   copyArtifacts,
-  copySource,
+  copyFolder,
   grantNameProblem,
-  listKeys,
   readGrantMetadataRow,
 } from "grantwell-shared";
 
@@ -79,20 +78,11 @@ export const handler = async (event) => {
 };
 
 async function copyS3Folder(oldName, newName) {
-  const keys = await listKeys(s3Client, BUCKET, `${oldName}/`);
-  if (keys.length === 0) {
+  const copied = await copyFolder(s3Client, BUCKET, oldName, newName);
+  if (copied.length === 0) {
     const err = new Error(`Source grant "${oldName}" has no files to copy.`);
     err.statusCode = 404;
     throw err;
-  }
-  for (const key of keys) {
-    await s3Client.send(
-      new CopyObjectCommand({
-        Bucket: BUCKET,
-        CopySource: copySource(BUCKET, key),
-        Key: `${newName}/${key.slice(oldName.length + 1)}`,
-      })
-    );
   }
 }
 

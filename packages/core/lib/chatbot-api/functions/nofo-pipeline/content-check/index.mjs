@@ -1,13 +1,13 @@
-import { updateProcessingStatus } from "../shared/status.mjs";
-import { hasMeaningfulContent, SUMMARY_ARRAY_FIELDS } from "../shared/json.mjs";
+import { setProcessingStage } from "../shared/status.mjs";
+import { hasMeaningfulContent, SUMMARY_ARRAY_FIELDS } from "../shared/summary.mjs";
 import { hasQuestions } from "../shared/questions.mjs";
-import { unverifiedItemsGuidance } from "../shared/unverified-guidance.mjs";
+import { labelOf, unverifiedItemsGuidance } from "../shared/unverified-guidance.mjs";
 
 export const handler = async (event) => {
   const { nofoName, mergedSummary, questionsData, failedChunks } = event;
   const failingItems = Array.isArray(event.failingItems) ? event.failingItems : [];
 
-  await updateProcessingStatus(nofoName, "validating");
+  await setProcessingStage(nofoName, "validating");
 
   const missingParts = describeMissingParts(failedChunks);
 
@@ -85,7 +85,7 @@ function describeMissingParts(failedChunks) {
  */
 function buildAdminGuidance(reason, context) {
   const { emptyCategories, nofoName, missingParts, failingItems } = context;
-  const missingList = emptyCategories.join(", ");
+  const missingList = emptyCategories.map(labelOf).join(", ");
 
   if (reason === "unverified_items") {
     const guidance = { ...unverifiedItemsGuidance(nofoName, failingItems), missingCategories: emptyCategories };
@@ -122,7 +122,7 @@ function buildAdminGuidance(reason, context) {
     case "mostly_empty":
       guidance.title = "Document extraction found almost no content";
       guidance.message =
-        `The extraction for "${nofoName}" found content in only ${SUMMARY_ARRAY_FIELDS.length - emptyCategories.length} of 4 categories. ` +
+        `The extraction for "${nofoName}" found content in only ${SUMMARY_ARRAY_FIELDS.length - emptyCategories.length} of ${SUMMARY_ARRAY_FIELDS.length} categories. ` +
         `Missing: ${missingList}. The document may be incomplete, a partial draft, or in an unusual format. ` +
         `Please reject this entry and upload the correct complete document below.`;
       guidance.actions = [
@@ -139,7 +139,7 @@ function buildAdminGuidance(reason, context) {
         `The extraction for "${nofoName}" is missing: ${missingList}. ` +
         `The document may have an unusual format, or these sections may genuinely not exist in this grant.`;
       guidance.actions = [
-        `Review the original document to confirm whether ${missingList} are actually present.`,
+        `Review the original document to confirm whether these are actually present: ${missingList}.`,
         "If the missing sections exist in the document, approve with corrections to add them manually.",
         "If the grant genuinely doesn't have these sections (e.g., no eligibility restrictions), approve as-is.",
         "If the document is incomplete, reject and re-upload the full version.",

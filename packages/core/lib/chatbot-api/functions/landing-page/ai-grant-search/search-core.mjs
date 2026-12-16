@@ -8,6 +8,13 @@
 
 export const INDEX_FORMAT = 1;
 export const EMBEDDING_DIM = 1024;
+
+/** The Titan text-embedding InvokeModel input for `text`, less the model id. */
+export const embeddingRequest = (text) => ({
+  contentType: "application/json",
+  accept: "application/json",
+  body: JSON.stringify({ inputText: text, dimensions: EMBEDDING_DIM, normalize: true }),
+});
 export const SEARCH_PREFIX = "_search/";
 export const POINTER_KEY = `${SEARCH_PREFIX}current.json`;
 export const BUILDS_PREFIX = `${SEARCH_PREFIX}builds/`;

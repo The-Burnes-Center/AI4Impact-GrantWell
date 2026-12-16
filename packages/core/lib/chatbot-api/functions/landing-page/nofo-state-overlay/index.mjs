@@ -3,16 +3,16 @@
  * independent pieces of overlay data:
  *
  *   note            — guidance shown to that state's users on a *federal* NOFO's public page
- *                     (merged in by retrieveNOFOSummary); the shared federal record is never mutated.
+ *                     (merged in by retrieve-nofo-summary); the shared federal record is never mutated.
  *   customQuestions — admin-authored questionnaire questions layered onto a *state* NOFO's writer
- *                     (merged in by retrieveNOFOQuestions). Used when the NOFO document doesn't spell
+ *                     (merged in by retrieve-nofo-questions). Used when the NOFO document doesn't spell
  *                     out the questions the agency wants applicants to answer.
  *
  * Auth differs by field because the two serve opposite scopes:
  *   - note: overlays a federal NOFO. `state` is stamped from the caller's JWT (state admins write
  *     only their own); developers and moderators may target any state via `?state=`.
  *   - customQuestions: overlays a *state* NOFO, so `state` is derived from the NOFO itself and edit
- *     authority is enforced with assertCanEditNofo — dev/moderator edit any, a state admin only
+ *     authority is enforced with assertCanEditGrant — dev/moderator edit any, a state admin only
  *     its own state's NOFO.
  *
  *   GET    /nofo-overlay?nofoName=...                    -> the relevant overlay row
@@ -27,12 +27,11 @@ import {
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { randomUUID } from "node:crypto";
 import {
-  requireAdmin, resolveCallerScope, readNofoScope, assertCanEditNofo,
+  requireAdmin, resolveCallerScope, readGrantScope, assertCanEditGrant,
   jsonResponse, sanitizeContentHtml, supportedStateCode,
 } from "grantwell-shared";
 
 const dynamoClient = new DynamoDBClient();
-const scopeDeps = { client: dynamoClient, GetItemCommand, marshall, unmarshall };
 
 const TABLE_NAME = process.env.NOFO_STATE_OVERLAY_TABLE_NAME;
 const METADATA_TABLE = process.env.NOFO_METADATA_TABLE_NAME;
@@ -59,7 +58,7 @@ export const handler = async (event) => {
     const nofoName = readNofoName(event, method);
     if (!nofoName) return jsonResponse(400, { message: "Missing 'nofoName'" });
 
-    const { scope, state: nofoState } = await readNofoScope(scopeDeps, METADATA_TABLE, nofoName);
+    const { scope, state: nofoState } = await readGrantScope(METADATA_TABLE, nofoName);
 
     const body = method === "PUT" ? parseBody(event.body) : {};
     if (method === "PUT" && Array.isArray(body.customQuestions)) {
@@ -68,9 +67,9 @@ export const handler = async (event) => {
 
     // A GET on a state NOFO is the authoring UI loading its custom questions. Its row is keyed by
     // the NOFO's own state (not the caller's), so resolve the target from the NOFO and authorize
-    // with assertCanEditNofo — otherwise the note path below would 400 (federal-only / no ?state=).
+    // with assertCanEditGrant — otherwise the note path below would 400 (federal-only / no ?state=).
     if (method === "GET" && scope === "state" && nofoState) {
-      assertCanEditNofo(callerScope, "state", nofoState);
+      assertCanEditGrant(callerScope, "state", nofoState);
       return jsonResponse(200, await getOverlay(nofoName, nofoState));
     }
 
@@ -116,7 +115,7 @@ async function handleCustomQuestionsPut(nofoName, scope, nofoState, callerScope,
     return jsonResponse(400, { message: "Custom questions apply only to state grants." });
   }
   // Throws a 403-bearing error (caught by the handler) when the caller can't edit this state's NOFO.
-  assertCanEditNofo(callerScope, "state", nofoState);
+  assertCanEditGrant(callerScope, "state", nofoState);
 
   const customQuestions = normalizeCustomQuestions(body.customQuestions);
   if (customQuestions.length > MAX_CUSTOM_QUESTIONS) {

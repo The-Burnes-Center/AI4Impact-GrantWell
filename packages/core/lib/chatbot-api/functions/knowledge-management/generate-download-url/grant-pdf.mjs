@@ -3,18 +3,17 @@
  * may open that grant (the same checks as the summary). 404 when the grant can't be opened or has
  * no source document; `{available:false}` when its source is text (TXT, or a DOCX converted to it).
  *
- * Env: NOFO_BUCKET, NOFO_METADATA_TABLE_NAME, SUPPORTED_STATES, SINGLE_STATE
+ * Env: BUCKET, NOFO_METADATA_TABLE_NAME, SUPPORTED_STATES, SINGLE_STATE
  */
 
-import { canViewGrant, grantHeldFrom, grantNameProblem, readGrantRow, resolveCallerScope } from 'grantwell-shared';
-import { success, badRequest, notFound, serverError } from '../shared/response.mjs';
+import { canViewGrant, grantHeldFrom, grantNameProblem, readGrantRow, resolveCallerScope, jsonResponse } from 'grantwell-shared';
 import { headObject, signedDownloadUrl } from '../shared/s3.mjs';
 
-const noPdf = () => notFound('No PDF for this grant');
+const noPdf = () => jsonResponse(404, { message: 'No PDF for this grant' });
 
 export async function grantPdfUrl(event) {
   const grant = event.queryStringParameters?.grant;
-  if (!grant) return badRequest('grant is required');
+  if (!grant) return jsonResponse(400, { message: 'grant is required' });
   if (grantNameProblem(grant)) return noPdf();
 
   try {
@@ -22,10 +21,10 @@ export async function grantPdfUrl(event) {
     const callerScope = resolveCallerScope(event);
     if (!canViewGrant(callerScope, row) || grantHeldFrom(callerScope, row)) return noPdf();
 
-    const bucket = process.env.NOFO_BUCKET;
+    const bucket = process.env.BUCKET || process.env.NOFO_BUCKET;
     const pdfKey = `${grant}/NOFO-File-PDF`;
     if (!(await headObject(bucket, pdfKey))) {
-      return (await headObject(bucket, `${grant}/NOFO-File-TXT`)) ? success({ available: false }) : noPdf();
+      return (await headObject(bucket, `${grant}/NOFO-File-TXT`)) ? jsonResponse(200, { available: false }) : noPdf();
     }
 
     const signedUrl = await signedDownloadUrl({
@@ -35,9 +34,9 @@ export async function grantPdfUrl(event) {
       disposition: 'inline',
       contentType: 'application/pdf',
     });
-    return success({ available: true, signedUrl });
+    return jsonResponse(200, { available: true, signedUrl });
   } catch (e) {
     console.error('Error generating the grant PDF URL:', e.message);
-    return serverError('Unable to generate download URL');
+    return jsonResponse(500, { message: 'Unable to generate download URL' });
   }
 }

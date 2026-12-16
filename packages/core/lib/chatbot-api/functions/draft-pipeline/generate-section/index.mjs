@@ -13,14 +13,20 @@
  * written from the drafted ones. The same function runs the plan step (plan-draft.mjs).
  */
 
-import { BedrockRuntimeClient, InvokeModelCommand } from '@aws-sdk/client-bedrock-runtime';
+import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
 import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
 import { S3Client } from '@aws-sdk/client-s3';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
-import { getArtifact, isMissingObject, stateNameFromCode } from 'grantwell-shared';
-import { grantFolderName, loadSupportingDocuments, pdfContentBlocks } from './supporting-documents.mjs';
-import { relevanceGate } from './document-relevance.mjs';
-import { askMatcher, SUMMARY_SKIP_NOTE } from './material-match.mjs';
+import {
+  grantFolderName,
+  invokeStructuredOutput,
+  loadGrantSource,
+  loadSupportingDocuments,
+  pdfContentBlocks,
+  relevanceGate,
+  stateNameFromCode,
+} from 'grantwell-shared';
+import { askMatcher, sectionTitle, SUMMARY_SKIP_NOTE } from './material-match.mjs';
 import { planDraft } from './plan-draft.mjs';
 import { isOver, limitText, measure, statedLimit, stripNotes, trimToLimit } from './section-text.mjs';
 
@@ -151,11 +157,12 @@ async function writeSection(event) {
     documentKeys,
     totalSections,
     userState,
-    sectionNames,
     outline,
   } = event;
 
-  const { item: sectionName, description: sectionDescription, index: sectionIndex } = sectionItem;
+  const sectionName = sectionTitle(sectionItem);
+  const { description: sectionDescription, index: sectionIndex } = sectionItem;
+  const sectionNames = (Array.isArray(outline) ? outline : []).map((s) => s.name);
   const sectionId = sectionItem.id || sectionName;
 
   let drafted = [];
@@ -224,21 +231,24 @@ Write the content for the "${sectionName}" grant section.`,
   const request = {
     modelId: CLAUDE_MODEL_ID,
     schema: SECTION_SCHEMA,
-    label: `section "${sectionName}"`,
+    toolName: `section "${sectionName}"`,
     maxTokens,
     effort: SECTION_EFFORT,
+    // The state machine retries throttled sections.
+    maxRetries: 0,
+    onUsage: logSectionUsage,
   };
   let firstMessage = contentFor(supporting.pdfs);
   let result;
   try {
-    result = await invokeStructuredOutput(bedrockClient, { ...request, content: firstMessage });
+    result = await invokeStructuredOutput({ ...request, prompt: firstMessage });
   } catch (error) {
     // The page estimate can miss: a PDF whose pages overrun the request is dropped and named.
     if (error?.name !== 'ValidationException' || supporting.pdfs.length === 0) throw error;
     console.warn(`GenerateSection: the model rejected the attached PDFs for "${sectionName}" (${error.message}); retrying without them`);
     skipped.push(...supporting.pdfs.map((p) => ({ name: p.fileName, reason: 'too-large' })));
     firstMessage = contentFor([]);
-    result = await invokeStructuredOutput(bedrockClient, { ...request, content: firstMessage });
+    result = await invokeStructuredOutput({ ...request, prompt: firstMessage });
   }
 
   let content = cleanSection(result.content, sectionName);
@@ -283,9 +293,9 @@ async function shortenOnce({ request, firstMessage, content, limit, sectionName 
   console.warn(`GenerateSection: "${sectionName}" is ${length} ${limit.unit}, over its ${limit.max}; asking for a shorter version`);
   const target = Math.floor(limit.max * 0.9);
   try {
-    const shorter = await invokeStructuredOutput(bedrockClient, {
+    const shorter = await invokeStructuredOutput({
       ...request,
-      label: `${request.label} (shorter)`,
+      toolName: `${request.toolName} (shorter)`,
       messages: [
         { role: 'user', content: firstMessage },
         { role: 'assistant', content: [{ type: 'text', text: JSON.stringify({ content }) }] },
@@ -395,21 +405,18 @@ ${questionnaireBlock}
 ${additional}${outline}`.trimEnd();
 }
 
-const readArtifact = async (key) => (await getArtifact(s3Client, key)).Body.transformToString();
-
 /** The grant's full extracted text; its summary when the text is missing or too long. */
 async function loadGrantText(documentIdentifier) {
   const grant = String(documentIdentifier ?? '').replace(/\/+$/, '');
-  try {
-    const text = await readArtifact(`${grant}/raw-text.txt`);
-    if (text.trim() && text.length <= MAX_GRANT_TEXT_CHARS) return { source: 'full text', text };
-    console.warn(`GenerateSection: raw text for "${grant}" is ${text.length} chars; using its summary`);
-  } catch (error) {
-    if (!isMissingObject(error)) throw error;
-    console.warn(`GenerateSection: no raw text for "${grant}"; using its summary`);
-  }
-  const summary = JSON.parse(await readArtifact(`${grant}/summary.json`));
-  return { source: 'summary', text: JSON.stringify(summary, null, 2) };
+  const source = await loadGrantSource(s3Client, grant, { maxChars: MAX_GRANT_TEXT_CHARS });
+  if (!source) throw new Error(`GenerateSection: no raw text or summary for "${grant}"`);
+  if (source.kind === 'fullText') return { source: 'full text', text: source.text };
+  console.warn(
+    source.textChars
+      ? `GenerateSection: raw text for "${grant}" is ${source.textChars} chars; using its summary`
+      : `GenerateSection: no raw text for "${grant}"; using its summary`
+  );
+  return { source: 'summary', text: JSON.stringify(JSON.parse(source.text), null, 2) };
 }
 
 /** Only documents that relate to this grant (or an admin approved) are used; undefined where not deployed. */
@@ -447,75 +454,12 @@ async function loadApplicantDocuments(documentIdentifier, userId, documentKeys) 
   }
 }
 
-const UNSUPPORTED_SCHEMA_KEYWORDS = new Set([
-  'minLength', 'maxLength', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum',
-  'multipleOf', 'minItems', 'maxItems', 'uniqueItems',
-]);
-
-function toStrictSchema(schema) {
-  if (Array.isArray(schema)) return schema.map(toStrictSchema);
-  if (!schema || typeof schema !== 'object') return schema;
-  const out = {};
-  for (const [key, value] of Object.entries(schema)) {
-    if (UNSUPPORTED_SCHEMA_KEYWORDS.has(key)) continue;
-    if (key === 'properties' || key === '$defs' || key === 'definitions') {
-      out[key] = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, toStrictSchema(v)]));
-    } else {
-      out[key] = toStrictSchema(value);
-    }
-  }
-  if (out.type === 'object' || out.properties) out.additionalProperties = false;
-  return out;
-}
-
-async function invokeStructuredOutput(client, { modelId, content, messages, schema, label, maxTokens, effort }) {
-  const body = JSON.stringify({
-    anthropic_version: 'bedrock-2023-05-31',
-    messages: messages ?? [{ role: 'user', content }],
-    max_tokens: maxTokens,
-    output_config: {
-      effort,
-      format: { type: 'json_schema', schema: toStrictSchema(schema) },
-    },
-  });
-
-  const command = new InvokeModelCommand({
-    modelId,
-    contentType: 'application/json',
-    accept: 'application/json',
-    body,
-  });
-
-  const response = await client.send(command);
-  const parsed = JSON.parse(new TextDecoder().decode(response.body));
-  const usage = parsed.usage || {};
+function logSectionUsage(usage, label) {
   console.log(
     `GenerateSection: ${label} tokens in=${usage.input_tokens} cacheRead=${usage.cache_read_input_tokens ?? 0} ` +
       `cacheWrite=${usage.cache_creation_input_tokens ?? 0} out=${usage.output_tokens}`
   );
-
-  if (parsed.stop_reason === 'refusal') {
-    throw new Error(
-      `Model declined to write ${label} (refusal category=${parsed.stop_details?.category ?? 'unknown'})`
-    );
-  }
-  if (parsed.stop_reason === 'max_tokens') {
-    throw new Error(
-      `Model output hit the ${maxTokens}-token ceiling for ${label} ` +
-        `(output_tokens=${parsed.usage?.output_tokens}); output was discarded as truncated`
-    );
-  }
-  const textBlock = parsed.content?.find((b) => b.type === 'text');
-  if (!textBlock?.text) {
-    throw new Error(`Model did not return structured output for ${label} (stop_reason=${parsed.stop_reason})`);
-  }
-  try {
-    return JSON.parse(textBlock.text);
-  } catch {
-    throw new Error(`Model returned unparseable JSON for ${label} (stop_reason=${parsed.stop_reason})`);
-  }
 }
-
 
 async function updateSectionInJob(jobId, sectionId, sectionName, content, skipped = [], trimmed = null) {
   const tableName = process.env.DRAFT_GENERATION_JOBS_TABLE_NAME;

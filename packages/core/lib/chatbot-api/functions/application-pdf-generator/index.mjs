@@ -13,6 +13,7 @@ import { marshall } from '@aws-sdk/util-dynamodb';
 import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
 import { randomUUID } from 'crypto';
 import {
+  jsonResponse,
   markdownToContentHtml,
   sanitizeContentHtml,
   recordEvent,
@@ -290,29 +291,26 @@ async function generatePdfBuffer(html) {
 }
 
 /**
- * Lambda handler for PDF generation.
- * 
- * Expected event structure:
+ * Expected request body:
  * {
- *   "body": {
- *     "draftData": {
- *       "title": "...",
- *       "grantName": "Grant Name" (optional, will be extracted from title if not provided),
- *       "projectBasics": {...},
- *       "sections": {...},
- *       "sectionOrder": [{ "id": "...", "name": "..." }] (optional)
- *     },
- *     "includeContactDetails": true (optional; contact fields are left off the cover otherwise)
- *   }
+ *   "async": true (required; the PDF is rendered by a background invocation of this function),
+ *   "draftData": {
+ *     "title": "...",
+ *     "grantName": "Grant Name" (optional, will be extracted from title if not provided),
+ *     "projectBasics": {...},
+ *     "sections": {...},
+ *     "sectionOrder": [{ "id": "...", "name": "..." }] (optional)
+ *   },
+ *   "includeContactDetails": true (optional; contact fields are left off the cover otherwise)
  * }
+ * Chromium runs do not fit API Gateway's 30s integration timeout, hence the background job.
  */
-/** Async export: Chromium runs do not fit API Gateway's 30s integration timeout. */
 const s3Client = new S3Client({ region: process.env.AWS_REGION || 'us-east-1' });
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1' });
 const lambdaClient = new LambdaClient({ region: process.env.AWS_REGION || 'us-east-1' });
 
 const EXPORTS_BUCKET = process.env.EXPORTS_BUCKET;
-const EXPORT_JOBS_TABLE_NAME = process.env.EXPORT_JOBS_TABLE_NAME;
+const EXPORT_JOBS_TABLE_NAME = process.env.DRAFT_GENERATION_JOBS_TABLE_NAME || process.env.EXPORT_JOBS_TABLE_NAME;
 /** Matches the exports bucket lifecycle, so a row never outlives its object. */
 const JOB_TTL_SECONDS = 24 * 60 * 60;
 
@@ -362,18 +360,10 @@ async function updateExportJob(jobId, status, extra = {}) {
 async function startExportJob(event, draftData) {
   const claims = event?.requestContext?.authorizer?.jwt?.claims || {};
   if (!claims.sub) {
-    return {
-      statusCode: 401,
-      headers: { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ error: 'Unauthorized' }),
-    };
+    return jsonResponse(401, { error: 'Unauthorized' });
   }
   if (!EXPORTS_BUCKET || !EXPORT_JOBS_TABLE_NAME) {
-    return {
-      statusCode: 500,
-      headers: { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ error: 'Async export is not configured' }),
-    };
+    return jsonResponse(500, { error: 'Async export is not configured' });
   }
 
   const jobId = randomUUID();
@@ -398,16 +388,7 @@ async function startExportJob(event, draftData) {
   );
 
   console.log(`Export job ${jobId} started for user ${claims.sub}`);
-  return {
-    statusCode: 202,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Headers': 'Content-Type',
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ jobId, status: 'in_progress' }),
-  };
+  return jsonResponse(202, { jobId, status: 'in_progress' });
 }
 
 async function runExportWorker({ jobId, userId, claims, draftData }) {
@@ -474,81 +455,22 @@ export const handler = async (event) => {
     const draftData = coverDraftData(body.draftData || {}, body.includeContactDetails);
     
     if (!draftData || Object.keys(draftData).length === 0) {
-      return {
-        statusCode: 400,
-        headers: {
-          'Access-Control-Allow-Origin': '*',
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          error: 'draftData is required'
-        })
-      };
+      return jsonResponse(400, { error: 'draftData is required' });
     }
     
     if (!draftData.sections || Object.keys(draftData.sections).length === 0) {
-      return {
-        statusCode: 400,
-        headers: {
-          'Access-Control-Allow-Origin': '*',
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          error: 'draftData.sections is required'
-        })
-      };
+      return jsonResponse(400, { error: 'draftData.sections is required' });
     }
 
-    if (body.async === true) {
-      return await startExportJob(event, draftData);
+    if (body.async !== true) {
+      return jsonResponse(400, { error: 'PDF exports run as background jobs: send async: true' });
     }
-
-    console.log('Generating HTML from draft data');
-    const htmlContent = generateHtmlFromDraft(draftData);
-    
-    console.log('Generating PDF from HTML');
-    const pdfBuffer = await generatePdfBuffer(htmlContent);
-    
-    const pdfBase64 = pdfBuffer.toString('base64');
-    
-    console.log(`PDF generated successfully, size: ${pdfBuffer.length} bytes, base64 length: ${pdfBase64.length}`);
-
-    await recordExportAnalytics(event?.requestContext?.authorizer?.jwt?.claims, draftData);
-
-    // API Gateway HTTP API v2 response format
-    // Note: isBase64Encoded must be true for binary content
-    // API Gateway will automatically decode the base64 body before sending to client
-    const response = {
-      statusCode: 200,
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': 'Content-Type',
-        'Access-Control-Allow-Methods': 'POST, OPTIONS',
-        'Content-Type': 'application/pdf',
-        'Content-Disposition': 'attachment; filename="grant-application.pdf"'
-      },
-      body: pdfBase64,
-      isBase64Encoded: true
-    };
-    
-    console.log('Returning response with statusCode:', response.statusCode, 'body length:', response.body.length);
-    return response;
-    
+    return await startExportJob(event, draftData);
   } catch (error) {
     console.error('Error generating PDF:', error);
     console.error('Stack trace:', error.stack);
     
-    return {
-      statusCode: 500,
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        error: 'Failed to generate PDF',
-        message: error.message
-      })
-    };
+    return jsonResponse(500, { error: 'Failed to generate PDF', message: error.message });
   }
 };
 

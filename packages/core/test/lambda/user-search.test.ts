@@ -100,14 +100,14 @@ describe("user search", () => {
     expect(await emails(list(undefined, { roles: ["Admin"], state: "MA" }))).toEqual(["al@mass.gov", "jane.smith@mass.gov"]);
   });
 
-  it("returns no pagination token for a search", async () => {
-    const res = await list("gov", { roles: ["Developer"] });
-    expect(JSON.parse(res.body).nextPaginationToken).toBeNull();
+  it("returns the whole list for a search, with no paging fields", async () => {
+    const body = JSON.parse((await list("gov", { roles: ["Developer"] })).body);
+    expect(Object.keys(body).sort()).toEqual(["truncated", "users"]);
   });
 
   it("returns every page, sorted, without a query", async () => {
     const res = await list("", { roles: ["Developer"] });
-    expect(JSON.parse(res.body).nextPaginationToken).toBeNull();
+    expect(JSON.parse(res.body)).not.toHaveProperty("nextPaginationToken");
     expect(await emails(Promise.resolve(res))).toEqual(["al@mass.gov", "bob@ri.gov", "jane.smith@mass.gov", "smithers@ri.gov"]);
     expect(aws.sent.filter((c) => c.name === "ListUsersCommand")).toHaveLength(2);
   });

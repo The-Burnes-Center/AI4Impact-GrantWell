@@ -7,7 +7,6 @@
  */
 
 import {
-  BatchGetItemCommand,
   DynamoDBClient,
   GetItemCommand,
   PutItemCommand,
@@ -15,15 +14,18 @@ import {
   ScanCommand,
   UpdateItemCommand,
 } from "@aws-sdk/client-dynamodb";
-import { CognitoIdentityProviderClient, ListUsersCommand } from "@aws-sdk/client-cognito-identity-provider";
+import { CognitoIdentityProviderClient } from "@aws-sdk/client-cognito-identity-provider";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import {
   DEIDENTIFIED_USER_PREFIX,
   getAuthenticatedUserId,
+  grantDeadline,
   httpError,
   jsonResponse,
+  listCognitoUsers,
   parseJsonBody,
   profileKey,
+  readGrantMetadata,
   requireAdmin,
   resolveCallerScope,
   effectiveStateCode,
@@ -40,12 +42,12 @@ const NOFO_TABLE = process.env.NOFO_METADATA_TABLE_NAME;
 const ANALYTICS_TABLE = process.env.ANALYTICS_TABLE_NAME;
 const USER_POOL_ID = process.env.USER_POOL_ID;
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 export const REMIND_EVERY_MS = 60 * DAY_MS;
 export const ROLLING_FIRST_REMINDER_MS = 90 * DAY_MS;
 const MAX_AMOUNT = 1_000_000_000_000;
 const MAX_SNOOZE_IDS = 100;
-const BATCH_GET_SIZE = 100;
 const MAX_LIST_PAGES = 50;
 /** Holds when this deployment started reminding; applications last edited before then never prompt. */
 export const REMINDERS_FROM_KEY = { user_id: "#meta", session_id: "reminders_from" };
@@ -60,7 +62,6 @@ export const STATUS_FIELDS = {
 };
 
 export const handler = async (event) => {
-  if (event.requestContext?.http?.method === "OPTIONS") return jsonResponse(200, {});
   try {
     const route = event.routeKey || "";
     if (route === "GET /admin/application-outcomes") return await adminList(event);
@@ -238,47 +239,38 @@ function hasProjectBasics(draft) {
   return Boolean(basics && typeof basics === "object" && Object.values(basics).some((v) => String(v ?? "").trim()));
 }
 
-/** End of the deadline day in UTC, as the auto-archiver reads it; null for rolling or unknown deadlines. */
-export function deadlineMs(nofo) {
-  if (!nofo || String(nofo.is_rolling) === "true" || !nofo.expiration_date) return null;
-  const raw = String(nofo.expiration_date);
-  const t = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? Date.parse(`${raw}T23:59:59Z`) : Date.parse(raw);
-  return Number.isFinite(t) ? t : null;
+const easternDate = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/New_York",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+/** Midnight Eastern after the grant's deadline day; null for rolling or unknown deadlines. */
+export function deadlinePassedMs(nofo) {
+  const { deadline } = grantDeadline(nofo);
+  if (!deadline) return null;
+  const [y, m, d] = deadline.split("-").map(Number);
+  for (const utcHour of [4, 5]) {
+    const t = Date.UTC(y, m - 1, d + 1, utcHour);
+    if (easternDate.format(t) !== deadline && easternDate.format(t - HOUR_MS) === deadline) return t;
+  }
+  return null;
 }
 
 /**
  * When an application is next due for the reminder, or null when it never is again: the deadline
- * has to pass first (rolling grants: 90 days after the last edit), and a snooze or a "submitted"
- * answer pushes it out. Any other outcome is final.
+ * has to pass first (rolling or undated grants: 90 days after the last edit), and a snooze or a
+ * "submitted" answer pushes it out. Any other outcome is final. A grant without a metadata row
+ * (deleted, or its read failed) is never due: that is not the same as rolling.
  */
 export function dueAtMs(draft, nofo, outcome) {
+  if (!nofo) return null;
   if (outcome?.status && outcome.status !== "submitted") return null;
-  const first = deadlineMs(nofo) ?? Date.parse(draft.last_modified) + ROLLING_FIRST_REMINDER_MS;
+  const first = deadlinePassedMs(nofo) ?? Date.parse(draft.last_modified) + ROLLING_FIRST_REMINDER_MS;
   if (!Number.isFinite(first)) return null;
   const next = outcome?.next_reminder_at ? Date.parse(outcome.next_reminder_at) : NaN;
   return Number.isFinite(next) ? Math.max(first, next) : first;
-}
-
-async function batchGetNofos(names) {
-  const byName = new Map();
-  for (let i = 0; i < names.length; i += BATCH_GET_SIZE) {
-    let keys = names.slice(i, i + BATCH_GET_SIZE).map((n) => marshall({ nofo_name: n }));
-    for (let attempt = 0; keys.length && attempt < 5; attempt += 1) {
-      const res = await dynamo.send(
-        new BatchGetItemCommand({
-          RequestItems: {
-            [NOFO_TABLE]: { Keys: keys, ProjectionExpression: "nofo_name, expiration_date, is_rolling" },
-          },
-        })
-      );
-      for (const raw of res.Responses?.[NOFO_TABLE] || []) {
-        const item = unmarshall(raw);
-        byName.set(item.nofo_name, item);
-      }
-      keys = res.UnprocessedKeys?.[NOFO_TABLE]?.Keys || [];
-    }
-  }
-  return byName;
 }
 
 async function dueApplications(userId, now) {
@@ -294,7 +286,7 @@ async function dueApplications(userId, now) {
   const from = await remindersFromMs();
   const withBasics = drafts.filter((d) => hasProjectBasics(d) && Date.parse(d.last_modified) >= from);
   const outcomeBySession = new Map(outcomes.map((o) => [o.session_id, o]));
-  const nofos = await batchGetNofos([...new Set(withBasics.map((d) => d.document_identifier).filter(Boolean))]);
+  const nofos = await readGrantMetadata(dynamo, NOFO_TABLE, withBasics.map((d) => d.document_identifier));
   return withBasics
     .map((draft) => {
       const nofo = nofos.get(draft.document_identifier);
@@ -307,7 +299,7 @@ async function dueApplications(userId, now) {
       sessionId: draft.session_id,
       title: displayName(draft.title),
       grant: displayName(draft.document_identifier),
-      deadline: deadlineMs(nofo) === null ? null : String(nofo.expiration_date),
+      deadline: grantDeadline(nofo).deadline,
       status: outcome?.status ?? null,
       submittedDate: outcome?.submitted_date ?? null,
     }));
@@ -326,18 +318,12 @@ async function scanOutcomes() {
 
 async function emailsBySub() {
   const emails = new Map();
-  let PaginationToken;
-  let pages = 0;
-  do {
-    const page = await cognito.send(new ListUsersCommand({ UserPoolId: USER_POOL_ID, Limit: 60, PaginationToken }));
-    for (const user of page.Users || []) {
-      const attrs = Object.fromEntries((user.Attributes || []).map((a) => [a.Name, a.Value || ""]));
-      if (attrs.sub) emails.set(attrs.sub, String(attrs.email || "").toLowerCase());
-    }
-    PaginationToken = page.PaginationToken;
-    pages += 1;
-  } while (PaginationToken && pages < MAX_LIST_PAGES);
-  if (PaginationToken) console.warn(`ListUsers hit the ${MAX_LIST_PAGES}-page cap; some emails are blank.`);
+  const { users, truncated } = await listCognitoUsers(cognito, USER_POOL_ID, { maxPages: MAX_LIST_PAGES });
+  for (const user of users) {
+    const attrs = Object.fromEntries((user.Attributes || []).map((a) => [a.Name, a.Value || ""]));
+    if (attrs.sub) emails.set(attrs.sub, String(attrs.email || "").toLowerCase());
+  }
+  if (truncated) console.warn(`ListUsers hit the ${MAX_LIST_PAGES}-page cap; some emails are blank.`);
   return emails;
 }
 

@@ -11,12 +11,15 @@ import {
   ScanCommand,
   UpdateItemCommand,
 } from "@aws-sdk/client-dynamodb";
-import { S3Client } from "@aws-sdk/client-s3";
+import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
+import { DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { noSuchKey } from "./handler-harness";
 
 const ddb = mockClient(DynamoDBClient);
 const s3 = mockClient(S3Client);
+const lambda = mockClient(LambdaClient);
 
 const ENV = {
   REVIEW_TABLE_NAME: "reviews",
@@ -337,5 +340,177 @@ describe("POST /admin/processing-reviews/{nofoName}/reject", () => {
     for (const cmd of [UpdateItemCommand, DeleteItemCommand, BatchWriteItemCommand]) {
       expect(ddb.commandCalls(cmd)).toHaveLength(0);
     }
+  });
+});
+
+describe("POST /admin/processing-reviews/{nofoName}/needs-reupload", () => {
+  const markNeedsReupload = async (body: Record<string, unknown>) =>
+    (await load())(event("POST", "/admin/processing-reviews/Mine/needs-reupload", { state: "MA", body }));
+
+  beforeEach(() => {
+    ddb.on(GetItemCommand).callsFake(({ TableName, Key }) => {
+      if (TableName === "nofos") return { Item: marshall({ nofo_name: "Mine", scope: "state", state: "MA", status: "quarantined" }) };
+      return unmarshall(Key).review_id === "r1" ? { Item: marshall({ nofo_name: "Mine", review_id: "r1", status: "pending_review" }) } : {};
+    });
+    ddb.on(UpdateItemCommand).resolves({});
+  });
+
+  it("answers 404 for a review id that doesn't exist, writing nothing", async () => {
+    const res = await markNeedsReupload({ reviewId: "made-up", notes: "Wrong file" });
+    expect(res.statusCode).toBe(404);
+    expect(ddb.commandCalls(UpdateItemCommand)).toHaveLength(0);
+  });
+
+  it("marks an existing review as needing a re-upload, with the notes", async () => {
+    const res = await markNeedsReupload({ reviewId: "r1", notes: "Wrong file" });
+    expect(res.statusCode).toBe(200);
+    const [update] = updates();
+    expect(update).toMatchObject({ TableName: "reviews", Key: marshall({ nofo_name: "Mine", review_id: "r1" }) });
+    expect(unmarshall(update.ExpressionAttributeValues!)).toMatchObject({ ":status": "needs_reupload", ":notes": "Wrong file" });
+  });
+});
+
+describe("approving and rejecting a held grant", () => {
+  const SUMMARY = {
+    GrantName: "Grant A",
+    EligibilityCriteria: [{ item: "Cities", description: "Cities and towns may apply." }],
+    RequiredDocuments: [],
+    ProjectNarrativeSections: [],
+    KeyDeadlines: [{ item: "Deadline", description: "Applications are due March 1, 2027." }],
+    application_deadline: "2027-03-01",
+  };
+  const QUESTIONS = { totalQuestions: 1, questions: [{ id: 1, question: "Describe the need." }] };
+  const HELD_ENV = { BUCKET: "nofo-bucket", ARTIFACTS_BUCKET: "grant-artifacts", PUBLISH_FUNCTION_NAME: "stack-PublishFunction" };
+  const asDeveloper = async (grant: string, action: string, body: Record<string, unknown> = { reviewId: "r1" }) =>
+    (await load(HELD_ENV))({
+      requestContext: {
+        http: { method: "POST", path: `/admin/processing-reviews/${encodeURIComponent(grant)}/${action}` },
+        authorizer: { jwt: { claims: { "custom:role": JSON.stringify(["Developer"]), email: "dev@example.org" } } },
+      },
+      body: JSON.stringify(body),
+    });
+  const publishPayload = () => {
+    const call = lambda.commandCalls(InvokeCommand).find((c) => c.args[0].input.FunctionName === "stack-PublishFunction")!;
+    return JSON.parse(String(call.args[0].input.Payload));
+  };
+  const metadataWrites = () => updates().filter((i) => i.TableName === "nofos");
+
+  beforeEach(() => {
+    lambda.reset();
+    lambda.on(InvokeCommand).resolves({ StatusCode: 200 });
+    ddb.on(QueryCommand).resolves({ Items: [] });
+    ddb.on(PutItemCommand).resolves({});
+    ddb.on(DeleteItemCommand).resolves({});
+    ddb.on(UpdateItemCommand).resolves({});
+    s3.on(GetObjectCommand).rejects(noSuchKey());
+    s3.on(ListObjectsV2Command).resolves({ Contents: [] });
+    s3.on(HeadObjectCommand).resolves({});
+    s3.on(DeleteObjectsCommand).resolves({});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  describe("restoring a held grant's status", () => {
+    const approve = async (row: Record<string, unknown>) => {
+      ddb.on(GetItemCommand).callsFake((input) =>
+        input.TableName === "reviews"
+          ? { Item: marshall({ nofo_name: "Old Grant", review_id: "r1", status: "pending_review", extractedSummary: JSON.stringify(SUMMARY), extractedQuestions: JSON.stringify(QUESTIONS), ...row }) }
+          : { Item: marshall({ nofo_name: "Old Grant", status: "quarantined", scope: "federal" }) }
+      );
+      const res = await asDeveloper("Old Grant", "approve");
+      expect(res.statusCode).toBe(200);
+      return publishPayload();
+    };
+
+    it("approving a grant that was archived publishes it back as archived", async () => {
+      expect(await approve({ previous_status: "archived" })).toMatchObject({ nofoName: "Old Grant", publishStatus: "archived" });
+    });
+
+    it("approving any other held grant publishes it as active", async () => {
+      expect(await approve({ previous_status: "active" })).not.toHaveProperty("publishStatus");
+      lambda.resetHistory();
+      expect(await approve({})).not.toHaveProperty("publishStatus");
+    });
+  });
+
+  describe("a grant that is already live", () => {
+    const withRow = (row: Record<string, unknown> | null, review: Record<string, unknown> = {}) =>
+      ddb.on(GetItemCommand).callsFake((input) =>
+        input.TableName === "reviews"
+          ? { Item: marshall({ nofo_name: "Live Grant", review_id: "r1", status: "pending_review", extractedSummary: JSON.stringify(SUMMARY), extractedQuestions: JSON.stringify(QUESTIONS), ...review }) }
+          : row ? { Item: marshall({ nofo_name: "Live Grant", scope: "federal", ...row }) } : {}
+      );
+
+    it("approving the held new version publishes it under the grant's current status", async () => {
+      withRow({ status: "archived", processing_status: "quarantined" }, { live_status: "active" });
+
+      expect((await asDeveloper("Live Grant", "approve")).statusCode).toBe(200);
+
+      const payload = publishPayload();
+      expect(payload).toMatchObject({ nofoName: "Live Grant", mergedSummary: SUMMARY });
+      expect(payload).not.toHaveProperty("publishStatus");
+    });
+
+    it("rejecting the held new version keeps the live grant, its files and its row", async () => {
+      withRow({ status: "active", processing_status: "quarantined" }, { live_status: "active" });
+
+      const res = await asDeveloper("Live Grant", "reject");
+
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body)).toMatchObject({ keptLive: true });
+      expect(ddb.commandCalls(DeleteItemCommand)).toHaveLength(0);
+      expect(s3.commandCalls(DeleteObjectsCommand)).toHaveLength(0);
+      const rejected = updates().find((i) => i.TableName === "reviews")!;
+      expect(unmarshall(rejected.ExpressionAttributeValues!)[":status"]).toBe("rejected");
+      expect(metadataWrites().map((i) => i.UpdateExpression)).toEqual([expect.stringContaining("REMOVE processing_status")]);
+    });
+
+    it("rejecting the held new version still answers 200 when clearing its processing status fails", async () => {
+      withRow({ status: "active", processing_status: "quarantined" }, { live_status: "active" });
+      ddb.on(UpdateItemCommand, { TableName: "nofos" }).rejects(new Error("Throttled"));
+
+      const res = await asDeveloper("Live Grant", "reject");
+
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body)).toMatchObject({ keptLive: true });
+      expect(unmarshall(updates().find((i) => i.TableName === "reviews")!.ExpressionAttributeValues!)[":status"]).toBe("rejected");
+      expect(console.warn).toHaveBeenCalledWith("Could not update processing status:", "Throttled");
+    });
+
+    it("rejecting a held grant with no live version still deletes it", async () => {
+      withRow({ status: "quarantined", previous_status: "active" });
+      s3.on(ListObjectsV2Command).resolves({ Contents: [{ Key: "Live Grant/NOFO-File-PDF" }] });
+
+      const res = await asDeveloper("Live Grant", "reject");
+
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body)).not.toHaveProperty("keptLive");
+      expect(ddb.commandCalls(DeleteItemCommand)).toHaveLength(1);
+      expect(s3.commandCalls(DeleteObjectsCommand).length).toBeGreaterThan(0);
+    });
+
+    it("rejecting refuses, changing nothing, when the grant's row can't be read", async () => {
+      ddb.on(GetItemCommand).callsFake((input) => {
+        if (input.TableName === "nofos" && !input.ProjectionExpression) throw new Error("Throttled");
+        return input.TableName === "reviews" ? { Item: marshall({ nofo_name: "Live Grant", review_id: "r1", status: "pending_review" }) } : { Item: marshall({ nofo_name: "Live Grant", scope: "federal" }) };
+      });
+
+      const res = await asDeveloper("Live Grant", "reject");
+
+      expect(res.statusCode).toBe(500);
+      expect(ddb.commandCalls(UpdateItemCommand)).toHaveLength(0);
+      expect(ddb.commandCalls(DeleteItemCommand)).toHaveLength(0);
+    });
+
+    it("refuses to approve a review with no extracted requirements, pointing to Reprocess", async () => {
+      withRow({ status: "quarantined" }, { extractedSummary: null });
+
+      const res = await asDeveloper("Live Grant", "approve");
+
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body).error).toBe(
+        'Review for "Live Grant" has no extracted requirements (failed extraction) — approving it would publish an empty grant. Reprocess it instead.'
+      );
+      expect(lambda.commandCalls(InvokeCommand)).toHaveLength(0);
+    });
   });
 });

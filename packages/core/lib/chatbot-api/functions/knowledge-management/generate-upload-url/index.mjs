@@ -8,10 +8,9 @@
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { cleanDocumentType } from '../document-safeguards/document-relevance.mjs';
+import { cleanDocumentType, jsonResponse } from 'grantwell-shared';
 import { documentOwnerId } from '../shared/auth.mjs';
 import { putDocumentType } from '../shared/document-types.mjs';
-import { success, unauthorized, forbidden, badRequest, serverError } from '../shared/response.mjs';
 import { getS3Client, userDocumentsBucket, URL_EXPIRATION_SECONDS } from '../shared/s3.mjs';
 import { isOwnKey, hasCleanSegments } from '../shared/keys.mjs';
 
@@ -51,42 +50,42 @@ let ddb;
 export const handler = async (event) => {
   try {
     const userId = documentOwnerId(event);
-    if (!userId) return unauthorized();
+    if (!userId) return jsonResponse(401, { message: 'User not authenticated' });
 
     const body = JSON.parse(event.body);
     const { fileName, fileType, fileSize } = body;
 
     if (!fileName || !fileType) {
-      return badRequest('fileName and fileType are required');
+      return jsonResponse(400, { message: 'fileName and fileType are required' });
     }
 
     if (!isOwnKey(fileName, userId)) {
-      return forbidden('Unauthorized: Can only upload to your own folder');
+      return jsonResponse(403, { message: 'Unauthorized: Can only upload to your own folder' });
     }
 
     if (!hasCleanSegments(fileName)) {
-      return badRequest('fileName must not contain empty, "." or ".." path segments');
+      return jsonResponse(400, { message: 'fileName must not contain empty, "." or ".." path segments' });
     }
 
     if (!ALLOWED_MIME_TYPES.has(fileType)) {
-      return badRequest(`Unsupported file type: ${fileType}`);
+      return jsonResponse(400, { message: `Unsupported file type: ${fileType}` });
     }
 
     const ext = fileName.split('.').pop()?.toLowerCase();
     if (!ext || !ALLOWED_EXTENSIONS.has(ext)) {
-      return badRequest(`Unsupported file extension: .${ext}`);
+      return jsonResponse(400, { message: `Unsupported file extension: .${ext}` });
     }
 
     if (typeof fileSize !== 'number' || !Number.isFinite(fileSize) || fileSize <= 0) {
-      return badRequest('fileSize is required and must be a positive number');
+      return jsonResponse(400, { message: 'fileSize is required and must be a positive number' });
     }
     if (fileSize > MAX_FILE_SIZE_BYTES) {
-      return badRequest(`File exceeds maximum size of ${MAX_FILE_SIZE_BYTES} bytes`);
+      return jsonResponse(400, { message: `File exceeds maximum size of ${MAX_FILE_SIZE_BYTES} bytes` });
     }
 
     const libraryUpload = fileName.startsWith(`${userId}/documents/`);
     const documentType = libraryUpload || body.documentType ? cleanDocumentType(body.documentType, body.description) : null;
-    if (documentType?.error) return badRequest(documentType.error);
+    if (documentType?.error) return jsonResponse(400, { message: documentType.error });
     if (documentType && process.env.USER_DOCUMENT_TABLE_NAME) {
       ddb ??= new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1' });
       await putDocumentType(ddb, process.env.USER_DOCUMENT_TABLE_NAME, userId, fileName, documentType);
@@ -108,9 +107,9 @@ export const handler = async (event) => {
 
     console.log('Generated upload URL', { bucket: userDocumentsBucket(), key: fileName, userId, fileSize });
 
-    return success({ signedUrl });
+    return jsonResponse(200, { signedUrl });
   } catch (e) {
     console.error('Error generating upload URL:', e.message);
-    return serverError('Unable to generate upload URL');
+    return jsonResponse(500, { message: 'Unable to generate upload URL' });
   }
 };

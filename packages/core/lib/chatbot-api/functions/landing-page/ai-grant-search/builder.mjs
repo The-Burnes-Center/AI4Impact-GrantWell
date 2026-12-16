@@ -23,6 +23,7 @@ import { unmarshall } from "@aws-sdk/util-dynamodb";
 import {
   BUILDS_PREFIX,
   EMBEDDING_DIM,
+  embeddingRequest,
   INDEX_FORMAT,
   POINTER_KEY,
   decodeIndex,
@@ -61,19 +62,7 @@ const env = () => ({
   titan: process.env.TITAN_MODEL_ID,
   haiku: process.env.HAIKU_MODEL_ID,
   queueUrl: process.env.QUEUE_URL,
-  profiles: String(process.env.SEARCH_PROFILES ?? "on").toLowerCase() !== "off",
 });
-
-export function textOptionsFromEnv() {
-  const views = (process.env.SEARCH_VIEWS || "").split(",").map((v) => v.trim()).filter(Boolean);
-  return {
-    ...DEFAULT_TEXT_OPTIONS,
-    ...(views.length && { views }),
-    ...(process.env.SEARCH_RAW_TEXT_CHARS && { rawTextChars: Number(process.env.SEARCH_RAW_TEXT_CHARS) || 0 }),
-    ...(process.env.SEARCH_PROFILE_IN_EMBEDDING && { profileInEmbedding: process.env.SEARCH_PROFILE_IN_EMBEDDING !== "off" }),
-    ...(process.env.SEARCH_PROFILE_IN_BM25 && { profileInBm25: process.env.SEARCH_PROFILE_IN_BM25 !== "off" }),
-  };
-}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const isThrottle = (e) =>
@@ -217,14 +206,7 @@ async function readRawText(cfg, name) {
 
 export async function embed(modelId, text) {
   const res = await withRetry(() =>
-    bedrock.send(
-      new InvokeModelCommand({
-        modelId,
-        contentType: "application/json",
-        accept: "application/json",
-        body: JSON.stringify({ inputText: text, dimensions: EMBEDDING_DIM, normalize: true }),
-      })
-    )
+    bedrock.send(new InvokeModelCommand({ modelId, ...embeddingRequest(text) }))
   );
   return JSON.parse(new TextDecoder().decode(res.body)).embedding;
 }
@@ -272,9 +254,9 @@ const viewHash = (cfg, text) => sha256({ model: cfg.titan ? "titan-v2" : null, d
  * One incremental build. Returns stats; writes nothing when no grant changed.
  * full: re-read every summary (the nightly run); embeddings and profiles are still reused by hash.
  */
-export async function buildIndex({ full = false, deadline = Infinity, options = textOptionsFromEnv(), profiles, profilesOnFirstBuild = false } = {}) {
+export async function buildIndex({ full = false, deadline = Infinity, options = DEFAULT_TEXT_OPTIONS, profiles, profilesOnFirstBuild = false } = {}) {
   const cfg = env();
-  const profilesOn = profiles ?? cfg.profiles;
+  const profilesOn = profiles ?? true;
   if (!cfg.bucket || !cfg.table || !cfg.titan) throw new Error("ARTIFACTS_BUCKET, NOFO_METADATA_TABLE_NAME and TITAN_MODEL_ID are required");
 
   const current = await readPointer(cfg.bucket);

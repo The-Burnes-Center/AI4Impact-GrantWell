@@ -1,31 +1,16 @@
 import { SQSClient, ReceiveMessageCommand, DeleteMessageCommand } from "@aws-sdk/client-sqs";
-import { DynamoDBClient, PutItemCommand, QueryCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
-import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
-import { randomUUID } from "crypto";
-import { updateProcessingStatus, setNofoStatus, markProcessingComplete, readMetadataRow } from "../shared/status.mjs";
+import { DynamoDBClient, PutItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
+import { marshall } from "@aws-sdk/util-dynamodb";
+import { grantOfKey, newReviewItem } from "grantwell-shared";
+import { setProcessingStage, setGrantStatus, markProcessingComplete, readMetadataRow } from "../shared/status.mjs";
 import { liveStatusOf } from "../shared/live.mjs";
+import { reviewsOf } from "../shared/reviews.mjs";
 
 const sqsClient = new SQSClient();
 const dynamoClient = new DynamoDBClient();
 
-async function findFailedReview(reviewTableName, nofoName, source) {
-  let lastKey;
-  do {
-    const result = await dynamoClient.send(
-      new QueryCommand({
-        TableName: reviewTableName,
-        KeyConditionExpression: "nofo_name = :name",
-        ExpressionAttributeValues: marshall({ ":name": nofoName }),
-        ExclusiveStartKey: lastKey,
-      })
-    );
-    const match = (result.Items || [])
-      .map((item) => unmarshall(item))
-      .find((r) => r.status === "failed" && r.source === source);
-    if (match) return match;
-    lastKey = result.LastEvaluatedKey;
-  } while (lastKey);
-  return null;
+async function findFailedReview(nofoName, source) {
+  return (await reviewsOf(nofoName)).find((r) => r.status === "failed" && r.source === source) ?? null;
 }
 
 async function recordRepeatFailure(reviewTableName, existing, { now, ttl, retryCount, errorMessage }) {
@@ -84,9 +69,7 @@ async function drainQueue(dlqUrl, reviewTableName, source) {
             const key = decodeURIComponent(
               parsed.Records[0].s3.object.key.replace(/\+/g, " ")
             );
-            // A live grant's new version runs from _pending/<grant>/ (PENDING_PREFIX in grantwell-shared).
-            const path = key.startsWith("_pending/") ? key.slice("_pending/".length) : key;
-            nofoName = path.substring(0, path.lastIndexOf("/"));
+            nofoName = grantOfKey(key);
             documentKey = key;
           }
 
@@ -103,7 +86,7 @@ async function drainQueue(dlqUrl, reviewTableName, source) {
         // The scraper re-queues a grant daily until it has metadata, so a persistent failure
         // lands here every day; fold repeats into the open failed row instead of piling up new ones.
         const existing = nofoName !== "unknown"
-          ? await findFailedReview(reviewTableName, nofoName, source)
+          ? await findFailedReview(nofoName, source)
           : null;
         const updated = existing
           ? await recordRepeatFailure(reviewTableName, existing, {
@@ -119,29 +102,18 @@ async function drainQueue(dlqUrl, reviewTableName, source) {
             new PutItemCommand({
               TableName: reviewTableName,
               Item: marshall(
-                {
+                newReviewItem({
                   nofo_name: nofoName,
-                  review_id: randomUUID(),
                   status: "failed",
                   created_at: now,
                   last_failed_at: now,
                   failure_count: 1,
                   ttl,
-                  extractedSummary: null,
-                  extractedQuestions: null,
-                  validationResult: null,
-                  qualityScore: 0,
                   retryCount: actualRetryCount,
                   s3DocumentKey: documentKey,
-                  s3RawTextKey: "",
-                  documentTextPreview: "",
-                  reviewed_by: null,
-                  reviewed_at: null,
-                  admin_notes: null,
-                  corrections: null,
                   source,
                   errorMessage,
-                },
+                }),
                 { removeUndefinedValues: true }
               ),
             })
@@ -153,9 +125,9 @@ async function drainQueue(dlqUrl, reviewTableName, source) {
         const row = source === "dlq" && nofoName && nofoName !== "unknown" ? await readMetadataRow(nofoName).catch(() => null) : null;
         if (row) {
           if (!(await liveStatusOf(nofoName, row, { unknownIsLive: true }))) {
-            await setNofoStatus(nofoName, "quarantined");
+            await setGrantStatus(nofoName, "quarantined");
           }
-          await updateProcessingStatus(nofoName, "quarantined");
+          await setProcessingStage(nofoName, "quarantined");
           await markProcessingComplete(nofoName, "needs_review");
         }
 

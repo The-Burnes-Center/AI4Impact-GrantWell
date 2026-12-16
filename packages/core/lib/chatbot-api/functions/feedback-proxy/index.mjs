@@ -1,5 +1,6 @@
 const FEEDBACK_FORM_URL = process.env.FEEDBACK_FORM_URL || "";
-const CORS_HEADERS = { "Access-Control-Allow-Origin": "*" };
+// No grantwell-shared layer on this function; the API answers CORS preflight.
+const CORS_HEADERS = { "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" };
 
 function respond(statusCode, body) {
   return {
@@ -66,10 +67,6 @@ async function submitToGravityForms(tokens, foundAnswer, feedbackText) {
 }
 
 export const handler = async (event) => {
-  if (event.requestContext?.http?.method === "OPTIONS") {
-    return respond(200, { message: "OK" });
-  }
-
   try {
     let body;
     try {

@@ -17,7 +17,7 @@ import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { DynamoDBClient, UpdateItemCommand, GetItemCommand } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { NO_MATERIAL_MESSAGE, normalizeApplicationSections } from 'grantwell-shared';
+import { NO_MATERIAL_MESSAGE, giveBackDailyUsage, normalizeApplicationSections } from 'grantwell-shared';
 
 const MAX_DRAFT_WRITE_ATTEMPTS = 3;
 const AI_SWAP_LIMIT_BYTES = 350 * 1024;
@@ -116,14 +116,7 @@ async function giveBackApplication(credit) {
   const tableName = process.env.DAILY_USAGE_TABLE_NAME;
   if (!tableName || typeof credit !== 'string' || !credit) return;
   try {
-    await dynamoClient.send(new UpdateItemCommand({
-      TableName: tableName,
-      Key: { pk: { S: credit } },
-      UpdateExpression: 'ADD #count :minus',
-      ConditionExpression: '#count > :zero',
-      ExpressionAttributeNames: { '#count': 'applications' },
-      ExpressionAttributeValues: { ':minus': { N: '-1' }, ':zero': { N: '0' } },
-    }));
+    await giveBackDailyUsage(dynamoClient, tableName, credit, 'applications');
   } catch (error) {
     console.warn(`Assemble: could not give back the application for ${credit}: ${error?.name}`);
   }

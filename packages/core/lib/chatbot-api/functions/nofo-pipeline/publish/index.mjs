@@ -3,7 +3,7 @@ import { Upload } from "@aws-sdk/lib-storage";
 import { DynamoDBClient, UpdateItemCommand, GetItemCommand } from "@aws-sdk/client-dynamodb";
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
-import { updateProcessingStatus } from "../shared/status.mjs";
+import { setProcessingStage } from "../shared/status.mjs";
 import { hasQuestions } from "../shared/questions.mjs";
 import { artifactsBucket, grantDeadline, isMissingObject, isPendingKey, putArtifact, readArtifactText, withSectionIds } from "grantwell-shared";
 import { CITATIONS_FILE, itemsHash, requirementItems } from "../shared/cite.mjs";
@@ -73,7 +73,7 @@ export const handler = async (event) => {
 
   if (!mergedSummary || typeof mergedSummary !== "object") {
     throw new Error(
-      `Refusing to publish "${nofoName}": extracted requirements are empty. Duplicate/failed reviews have no extracted data — reprocess the grant instead.`
+      `Refusing to publish "${nofoName}": extracted requirements are empty. Failed reviews have no extracted data — reprocess the grant instead.`
     );
   }
 
@@ -201,7 +201,7 @@ export const handler = async (event) => {
       );
 
       console.log(`Published NOFO metadata to DynamoDB for ${nofoName}`);
-      await updateProcessingStatus(nofoName, null);
+      await setProcessingStage(nofoName, null);
     }
   } catch (error) {
     if (staged) {

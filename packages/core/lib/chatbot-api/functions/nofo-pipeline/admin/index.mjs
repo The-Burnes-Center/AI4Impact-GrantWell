@@ -15,15 +15,16 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { PutObjectCommand } from "@aws-sdk/client-s3";
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
-import { safeJsonParse } from "../shared/json.mjs";
+import { safeJsonParse } from "../shared/summary.mjs";
 import { readRawText } from "../shared/s3.mjs";
 import { documentSampleOf, generateQuestions, hasQuestions } from "../shared/questions.mjs";
 import { liveStatusOf } from "../shared/live.mjs";
-import { readMetadataRow } from "../shared/status.mjs";
+import { readMetadataRow, setProcessingStage } from "../shared/status.mjs";
+import { reviewsOf } from "../shared/reviews.mjs";
 import {
   requireAdmin,
-  nofoEditDenial,
-  canEditAnyNofo,
+  grantEditDenial,
+  canEditAnyGrant,
   isAdminScope,
   resolveCallerScope,
   grantDeadline,
@@ -44,13 +45,11 @@ const dynamoClient = new DynamoDBClient();
 const lambdaClient = new LambdaClient();
 const s3Client = new S3Client({ requestChecksumCalculation: "WHEN_REQUIRED" });
 
-const scopeDeps = { client: dynamoClient, GetItemCommand, marshall, unmarshall };
-
 // A review-queue mutation (approve/reject/needs-reupload/reupload) acts on the NOFO's own
 // metadata row, written at presign time — so its scope is enforceable even while quarantined.
 // State admins may only act on their own state's NOFOs. Unknown scope fails closed.
 function guardNofoScope(event, nofoName) {
-  return nofoEditDenial(event, scopeDeps, process.env.NOFO_METADATA_TABLE_NAME, nofoName);
+  return grantEditDenial(event, process.env.NOFO_METADATA_TABLE_NAME, nofoName);
 }
 
 const REVIEWS_PATH = "/admin/processing-reviews/";
@@ -72,7 +71,7 @@ export const handler = async (event) => {
     }
     if (method === "GET" && path === "/admin/processing-metrics") {
       // Counts every grant and review on the site, so a multi-state site's state admins don't get them.
-      if (!canEditAnyNofo(resolveCallerScope(event))) {
+      if (!canEditAnyGrant(resolveCallerScope(event))) {
         return jsonResponse(403, { message: "Not authorized to view processing metrics." });
       }
       return await getMetrics();
@@ -163,7 +162,7 @@ function grantMetadata(reviews) {
 // A state admin only sees review rows for their own state's NOFOs — federal/other-state
 // rows are hidden entirely (matching retrieve-nofos), so no out-of-scope actions surface.
 function inCallerScope(callerScope, meta) {
-  if (callerScope.role !== "stateAdmin" || canEditAnyNofo(callerScope)) return true;
+  if (callerScope.role !== "stateAdmin" || canEditAnyGrant(callerScope)) return true;
   return meta?.scope === "state" && meta?.state === callerScope.state;
 }
 
@@ -234,7 +233,7 @@ function approverOf(event) {
 async function closeExpiredReviews(event) {
   const callerScope = resolveCallerScope(event);
   if (!isAdminScope(callerScope)) {
-    return jsonResponse(403, { message: "Not authorized to modify NOFOs." });
+    return jsonResponse(403, { message: "Not authorized to change grants." });
   }
   const now = new Date();
   const open = [];
@@ -277,32 +276,15 @@ async function closeExpiredReviews(event) {
   return jsonResponse(200, { closed });
 }
 
-async function getLatestReview(tableName, nofoName) {
-  const items = [];
-  let lastKey;
-  do {
-    const result = await dynamoClient.send(
-      new QueryCommand({
-        TableName: tableName,
-        KeyConditionExpression: "nofo_name = :name",
-        ExpressionAttributeValues: marshall({ ":name": nofoName }),
-        ExclusiveStartKey: lastKey,
-      })
-    );
-    items.push(...(result.Items || []).map((i) => unmarshall(i)));
-    lastKey = result.LastEvaluatedKey;
-  } while (lastKey);
-
+async function getLatestReview(nofoName) {
+  const items = await reviewsOf(nofoName);
   if (!items.length) return null;
-
   items.sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
   return items[0];
 }
 
 async function getReviewDetail(nofoName) {
-  const tableName = process.env.REVIEW_TABLE_NAME;
-
-  const item = await getLatestReview(tableName, nofoName);
+  const item = await getLatestReview(nofoName);
 
   if (!item) {
     return jsonResponse(404, { error: "Review not found" });
@@ -323,7 +305,7 @@ async function getReviewDetail(nofoName) {
 const CLOSED_REVIEW = "This review is closed. A newer run of this grant may be in the review queue.";
 
 async function readReview(tableName, nofoName, reviewId) {
-  if (!reviewId) return getLatestReview(tableName, nofoName);
+  if (!reviewId) return getLatestReview(nofoName);
   const result = await dynamoClient.send(
     new GetItemCommand({ TableName: tableName, Key: marshall({ nofo_name: nofoName, review_id: reviewId }) })
   );
@@ -352,7 +334,7 @@ async function approveReview(nofoName, event) {
 
   if (!extractedSummary) {
     return jsonResponse(400, {
-      error: `Review for "${nofoName}" has no extracted requirements (duplicate or failed extraction) — approving it would publish an empty grant. Reprocess it instead.`,
+      error: `Review for "${nofoName}" has no extracted requirements (failed extraction) — approving it would publish an empty grant. Reprocess it instead.`,
     });
   }
 
@@ -477,14 +459,7 @@ async function rejectReview(nofoName, event) {
   );
 
   if (keepLive) {
-    await dynamoClient.send(
-      new UpdateItemCommand({
-        TableName: metadataTableName,
-        Key: marshall({ nofo_name: nofoName }),
-        UpdateExpression: "REMOVE processing_status SET updated_at = :now",
-        ExpressionAttributeValues: marshall({ ":now": new Date().toISOString() }),
-      })
-    );
+    await setProcessingStage(nofoName, null);
     console.log(`Rejected the new version of live grant ${nofoName}; its published version stays`);
     return jsonResponse(200, { message: `Review rejected for "${nofoName}"`, keptLive: true });
   }
@@ -676,12 +651,8 @@ async function markNeedsReupload(nofoName, event) {
   const { notes, reviewId } = body;
   const tableName = process.env.REVIEW_TABLE_NAME;
 
-  let actualReviewId = reviewId;
-  if (!actualReviewId) {
-    const review = await getLatestReview(tableName, nofoName);
-    actualReviewId = review?.review_id;
-  }
-
+  const review = await readReview(tableName, nofoName, reviewId);
+  const actualReviewId = review?.review_id;
   if (!actualReviewId) {
     return jsonResponse(404, { error: "Review not found" });
   }

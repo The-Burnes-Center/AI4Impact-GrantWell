@@ -2,19 +2,18 @@
 
 import { S3Client } from '@aws-sdk/client-s3';
 import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
-import { DynamoDBClient, UpdateItemCommand, GetItemCommand } from '@aws-sdk/client-dynamodb';
-import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
+import { DynamoDBClient, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
+import { marshall } from '@aws-sdk/util-dynamodb';
 import {
   requireAdmin,
-  nofoEditDenial,
+  grantEditDenial,
+  jsonResponse,
   withSectionIds,
   isMissingObject,
   putArtifact,
   readArtifactText,
   readGrantMetadataRow,
 } from 'grantwell-shared';
-
-const scopeDeps = { client: new DynamoDBClient(), GetItemCommand, marshall, unmarshall };
 
 const EDITABLE_ARRAY_FIELDS = [
   'EligibilityCriteria',
@@ -77,7 +76,6 @@ async function syncMetadataToDynamoDB(tableName, nofoName, summary) {
 export const handler = async (event) => {
   const s3Bucket = process.env.BUCKET;
   const tableName = process.env.NOFO_METADATA_TABLE_NAME;
-  const enableDynamoDBCache = process.env.ENABLE_DYNAMODB_CACHE === 'true';
   const s3Client = new S3Client();
 
   const forbidden = requireAdmin(event);
@@ -88,22 +86,14 @@ export const handler = async (event) => {
     const { nofoName, summary } = requestBody;
 
     if (!nofoName) {
-      return {
-        statusCode: 400,
-        headers: { 'Access-Control-Allow-Origin': '*' },
-        body: JSON.stringify({ message: "Missing 'nofoName' in request body" }),
-      };
+      return jsonResponse(400, { message: "Missing 'nofoName' in request body" });
     }
 
-    const denied = await nofoEditDenial(event, scopeDeps, tableName, nofoName);
+    const denied = await grantEditDenial(event, tableName, nofoName);
     if (denied) return denied;
 
     if (!summary || typeof summary !== 'object') {
-      return {
-        statusCode: 400,
-        headers: { 'Access-Control-Allow-Origin': '*' },
-        body: JSON.stringify({ message: "Missing or invalid 'summary' in request body" }),
-      };
+      return jsonResponse(400, { message: "Missing or invalid 'summary' in request body" });
     }
 
     const summaryKey = `${nofoName}/summary.json`;
@@ -113,11 +103,7 @@ export const handler = async (event) => {
       existingSummary = JSON.parse(await readArtifactText(s3Client, summaryKey, s3Bucket));
     } catch (error) {
       if (isMissingObject(error)) {
-        return {
-          statusCode: 404,
-          headers: { 'Access-Control-Allow-Origin': '*' },
-          body: JSON.stringify({ message: `No requirements found for '${nofoName}'` }),
-        };
+        return jsonResponse(404, { message: `No requirements found for '${nofoName}'` });
       }
       throw error;
     }
@@ -142,9 +128,7 @@ export const handler = async (event) => {
     await putArtifact(s3Client, summaryKey, JSON.stringify(existingSummary, null, 2), 'application/json');
     console.log(`Updated summary.json content for ${nofoName}`);
 
-    if (enableDynamoDBCache && tableName) {
-      await syncMetadataToDynamoDB(tableName, nofoName, existingSummary);
-    }
+    await syncMetadataToDynamoDB(tableName, nofoName, existingSummary);
 
     if (process.env.CITE_REQUIREMENTS_FUNCTION_NAME) {
       try {
@@ -158,24 +142,16 @@ export const handler = async (event) => {
       }
     }
 
-    return {
-      statusCode: 200,
-      headers: { 'Access-Control-Allow-Origin': '*' },
-      body: JSON.stringify({
-        message: `Requirements for '${nofoName}' updated successfully`,
-        data: existingSummary,
-      }),
-    };
+    return jsonResponse(200, {
+      message: `Requirements for '${nofoName}' updated successfully`,
+      data: existingSummary,
+    });
   } catch (error) {
     console.error('Error updating NOFO summary:', error);
 
-    return {
-      statusCode: 500,
-      headers: { 'Access-Control-Allow-Origin': '*' },
-      body: JSON.stringify({
-        message: 'Failed to update grant requirements. Internal Server Error.',
-        error: error.message,
-      }),
-    };
+    return jsonResponse(500, {
+      message: 'Failed to update grant requirements. Internal Server Error.',
+      error: error.message,
+    });
   }
 };

@@ -648,3 +648,51 @@ def test_undo_slots_are_neither_versioned_nor_a_change_of_work():
 
     assert "ai_swap" not in dv.snapshot_content(old)
     assert dv.is_content_change(old, new) is False
+
+
+def test_a_failed_list_answers_a_json_body_not_a_dict(drafts, monkeypatch):
+    def throttled(**_):
+        raise ClientError({"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "slow down"}}, "Query")
+
+    monkeypatch.setattr(drafts.table, "query", throttled)
+    res = drafts.lambda_handler(http_event({"operation": "list_drafts_by_user_id"}, sub="user-1"), None)
+
+    assert res["statusCode"] == 429
+    assert isinstance(res["body"], str)
+    assert json.loads(res["body"]) == {"error": "Request limit exceeded"}
+    assert res["headers"] == {"Access-Control-Allow-Origin": "*", "Content-Type": "application/json"}
+
+
+def test_a_failed_save_answers_json_with_its_message_and_nothing_else(drafts, monkeypatch):
+    create(drafts)
+
+    def broken(**_):
+        raise ClientError({"Error": {"Code": "InternalServerError", "Message": "secret detail"}}, "UpdateItem")
+
+    monkeypatch.setattr(drafts.table, "update_item", broken)
+    res = drafts.lambda_handler(http_event({"operation": "update_draft", "session_id": "d1", "title": "T"}, sub="user-1"), None)
+
+    assert res["statusCode"] == 500
+    assert set(res) == {"statusCode", "headers", "body"}
+    assert json.loads(res["body"]) == {"error": "Failed to update the draft due to a database error."}
+
+
+def test_deleting_every_draft_of_a_user_is_not_an_operation(drafts):
+    create(drafts)
+
+    status, body = call(drafts, {"operation": "delete_user_drafts"})
+
+    assert (status, body["error"]) == (400, "Validation error")
+    assert len(drafts.test_table.scan()["Items"]) == 1
+
+
+def test_the_list_filters_on_the_grant_exactly_as_sent(drafts):
+    create(drafts)
+
+    _, mine = call(drafts, {"operation": "list_drafts_by_user_id", "document_identifier": "Grant A"})
+    _, literal = call(drafts, {"operation": "list_drafts_by_user_id", "document_identifier": "undefined"})
+    _, every = call(drafts, {"operation": "list_drafts_by_user_id"})
+
+    assert [d["sessionId"] for d in mine] == ["d1"]
+    assert literal == []
+    assert [d["sessionId"] for d in every] == ["d1"]

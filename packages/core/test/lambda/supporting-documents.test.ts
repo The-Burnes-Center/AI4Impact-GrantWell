@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { mockClient } from "aws-sdk-client-mock";
 import { deflateRawSync } from "node:zlib";
 import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedrock-runtime";
@@ -11,7 +9,7 @@ import {
   legacyGrantPrefix,
   loadSupportingDocuments,
   pdfContentBlocks,
-} from "../../lib/chatbot-api/functions/draft-pipeline/generate-section/supporting-documents.mjs";
+} from "grantwell-shared";
 
 const s3 = mockClient(S3Client);
 const bedrock = mockClient(BedrockRuntimeClient);
@@ -87,15 +85,7 @@ const load = (documentKeys?: string[] | null, limits = {}) =>
     limits,
   });
 
-const LIB = path.join(__dirname, "../../lib/chatbot-api/functions");
-
 describe("loading supporting documents", () => {
-  it.each(["supporting-documents.mjs", "document-relevance.mjs"])("%s is one module, copied byte for byte into each Lambda that reads documents", (file) => {
-    const read = (dir: string) => readFileSync(path.join(LIB, dir, file), "utf8");
-    expect(read("draft-pipeline/generate-section")).toBe(read("websocket-chat"));
-    expect(read("knowledge-management/document-safeguards")).toBe(read("websocket-chat"));
-  });
-
   it("finds a grant's pre-library folder from a trailing-slash grant id", () => {
     expect(legacyGrantPrefix("user-1", "Bridge Grant/")).toBe("user-1/Bridge Grant/");
     expect(legacyGrantPrefix("user-1", "federal/Bridge Grant")).toBe("user-1/Bridge Grant/");

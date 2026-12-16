@@ -223,7 +223,7 @@ async function resolveConfig() {
   const builder = envOf("SearchIndexBuil");
   const req = envOf("GetRequirements");
   const resolved = {
-    artifactsBucket: args["artifacts-bucket"] ?? builder.ARTIFACTS_BUCKET ?? search.SEARCH_INDEX_BUCKET ?? req.ARTIFACTS_BUCKET,
+    artifactsBucket: args["artifacts-bucket"] ?? builder.ARTIFACTS_BUCKET ?? search.ARTIFACTS_BUCKET ?? search.SEARCH_INDEX_BUCKET ?? req.ARTIFACTS_BUCKET,
     nofoBucket: args["nofo-bucket"] ?? builder.BUCKET ?? req.BUCKET,
     table: args.table ?? search.NOFO_METADATA_TABLE_NAME,
     rolloutTable: search.FEATURE_ROLLOUT_TABLE_NAME ?? "eval-rollouts",
@@ -238,7 +238,6 @@ async function resolveConfig() {
 function setHandlerEnv() {
   Object.assign(process.env, {
     ARTIFACTS_BUCKET: cfg.artifactsBucket,
-    SEARCH_INDEX_BUCKET: cfg.artifactsBucket,
     BUCKET: cfg.nofoBucket ?? "",
     NOFO_METADATA_TABLE_NAME: cfg.table,
     FEATURE_ROLLOUT_TABLE_NAME: cfg.rolloutTable,

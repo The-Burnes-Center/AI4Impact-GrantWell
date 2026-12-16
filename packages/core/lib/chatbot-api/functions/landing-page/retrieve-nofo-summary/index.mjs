@@ -11,12 +11,16 @@ import {
   effectiveGrantScope,
   grantAccessDeniedBody,
   grantHeldFrom,
+  isRolling,
   grantInReviewBody,
+  jsonResponse,
   readGrantRow,
   readStateOverlayRow,
   resolveCallerScope,
   stateNameFromCode,
 } from 'grantwell-shared';
+
+const GRANT_FACT_FIELDS = ["grant_type", "expiration_date", "is_rolling"];
 
 /** A state's guidance note on a federal grant, or null. */
 async function readStateOverlay(tableName, grantName, stateCode) {
@@ -25,8 +29,6 @@ async function readStateOverlay(tableName, grantName, stateCode) {
   return note ? { note, updatedAt: row.updated_at || null } : null;
 }
 
-const corsHeaders = { 'Access-Control-Allow-Origin': '*' };
-
 export const handler = async (event) => {
   const s3Bucket = process.env.BUCKET;
   const s3Client = new S3Client();
@@ -34,25 +36,17 @@ export const handler = async (event) => {
   try {
     const documentKey = event.queryStringParameters?.documentKey;
     if (!documentKey) {
-      return {
-        statusCode: 400,
-        headers: corsHeaders,
-        body: JSON.stringify({ message: "Missing 'documentKey' in query params" }),
-      };
+      return jsonResponse(400, { message: "Missing 'documentKey' in query params" });
     }
 
     const grantName = documentKey.split('/')[0];
 
-    const grantRow = await readGrantRow(process.env.NOFO_METADATA_TABLE_NAME, grantName);
+    const grantRow = await readGrantRow(process.env.NOFO_METADATA_TABLE_NAME, grantName, GRANT_FACT_FIELDS);
     const effectiveScope = effectiveGrantScope(grantRow);
 
     const callerScope = resolveCallerScope(event);
     if (!canViewGrant(callerScope, grantRow)) {
-      return {
-        statusCode: 403,
-        headers: corsHeaders,
-        body: JSON.stringify(grantAccessDeniedBody(callerScope, grantRow)),
-      };
+      return jsonResponse(403, grantAccessDeniedBody(callerScope, grantRow));
     }
 
     const inReview = grantHeldFrom(callerScope, grantRow);
@@ -60,26 +54,19 @@ export const handler = async (event) => {
     // still gets the grant's name and narrative section names; nothing else is served.
     const forApplication = event.queryStringParameters?.for === "application";
     if (inReview && !forApplication) {
-      return {
-        statusCode: 409,
-        headers: corsHeaders,
-        body: JSON.stringify(grantInReviewBody()),
-      };
+      return jsonResponse(409, grantInReviewBody());
     }
     if (inReview) {
       const held = JSON.parse(await readArtifactText(s3Client, `${grantName}/summary.json`, s3Bucket));
       const sections = Array.isArray(held.ProjectNarrativeSections)
         ? withSectionIds(held.ProjectNarrativeSections).map(({ item, id }) => ({ item, id }))
         : [];
-      return {
-        statusCode: 200,
-        headers: corsHeaders,
-        body: JSON.stringify({
-          message: "File retrieved successfully",
-          inReview: true,
-          data: { GrantName: held.GrantName, ProjectNarrativeSections: sections },
-        }),
-      };
+      return jsonResponse(200, {
+        message: "File retrieved successfully",
+        inReview: true,
+        data: { GrantName: held.GrantName, ProjectNarrativeSections: sections },
+        ...grantFacts(grantRow),
+      });
     }
 
     const [fileContent, citationsFile] = await Promise.all([
@@ -115,27 +102,29 @@ export const handler = async (event) => {
       }
     }
 
-    return {
-      statusCode: 200,
-      headers: corsHeaders,
-      body: JSON.stringify({
-        message: "File retrieved successfully",
-        data: summary,
-      }),
-    };
+    return jsonResponse(200, {
+      message: "File retrieved successfully",
+      data: summary,
+      ...grantFacts(grantRow),
+    });
 
   } catch (error) {
     console.error("Error fetching file from S3:", error);
 
-    return {
-      statusCode: 500,
-      headers: corsHeaders,
-      body: JSON.stringify({
-        message: 'Failed to retrieve file from S3. Internal Server Error.',
-      }),
-    };
+    return jsonResponse(500, {
+      message: "Couldn't load this grant's requirements. Try again.",
+    });
   }
 };
+
+/** The grant's type and deadline from its metadata row, as the grant list reports them. */
+function grantFacts(grantRow) {
+  return {
+    grant_type: grantRow?.grant_type || null,
+    expiration_date: grantRow?.expiration_date || null,
+    is_rolling: isRolling(grantRow),
+  };
+}
 
 /** The grant's requirement citations, or null; the page works without them. */
 async function readCitations(s3Client, grantName) {

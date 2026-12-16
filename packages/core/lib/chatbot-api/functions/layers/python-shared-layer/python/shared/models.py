@@ -14,7 +14,6 @@ class DraftOperationRequest(BaseModel):
         'list_drafts_by_user_id',
         'list_all_drafts_by_user_id',
         'delete_draft',
-        'delete_user_drafts',
         'list_draft_versions',
         'get_draft_version',
         'restore_draft_version',
@@ -103,7 +102,6 @@ class SessionOperationRequest(BaseModel):
         'list_sessions_by_user_id',
         'list_all_sessions_by_user_id',
         'delete_session',
-        'delete_user_sessions',
         'get_document_keys',
         'set_document_keys'
     ] = Field(..., description="The operation to perform")
@@ -129,11 +127,6 @@ class SessionOperationRequest(BaseModel):
         if self.operation == 'set_document_keys' and self.document_keys is None:
             raise ValueError('document_keys is required for set_document_keys operation')
         return self
-
-
-class DeleteS3Request(BaseModel):
-    """Request model for deleting S3 objects."""
-    KEY: str = Field(..., min_length=1, description="S3 object key")
 
 
 def parse_lambda_event_body(event: Dict[str, Any], model_class: type[BaseModel]) -> BaseModel:

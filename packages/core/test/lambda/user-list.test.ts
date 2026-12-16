@@ -69,7 +69,9 @@ describe("admin user list", () => {
     expect(status).toBe(200);
     expect(body.users).toHaveLength(150);
     expect(body.users.map((u: any) => u.email)).toEqual(Array.from({ length: 150 }, (_, i) => `person${pad(i)}@example.org`));
-    expect(body).toMatchObject({ nextPaginationToken: null, pageSize: 150, truncated: false });
+    expect(body.truncated).toBe(false);
+    expect(body).not.toHaveProperty("nextPaginationToken");
+    expect(body).not.toHaveProperty("pageSize");
     expect(cognito.commandCalls(ListUsersCommand)).toHaveLength(3);
     expect(cognito.commandCalls(ListUsersCommand)[0].args[0].input.PaginationToken).toBeUndefined();
   });

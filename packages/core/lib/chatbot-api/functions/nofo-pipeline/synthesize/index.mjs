@@ -1,17 +1,16 @@
 import { DEADLINE_EXTRACTION_PROMPT } from "./prompts.mjs";
-import { readMetadataRow, updateProcessingStatus } from "../shared/status.mjs";
+import { readMetadataRow, setProcessingStage } from "../shared/status.mjs";
 import { readRawText } from "../shared/s3.mjs";
-import { invokeModelJson } from "../shared/bedrock.mjs";
-import { countItems } from "../shared/json.mjs";
+import { countItems } from "../shared/summary.mjs";
 import { documentSampleOf, generateQuestionsWithRetry } from "../shared/questions.mjs";
-import { grantDeadline } from "grantwell-shared";
+import { grantDeadline, invokeModelJson } from "grantwell-shared";
 
 const HAIKU_MODEL = process.env.HAIKU_MODEL_ID;
 
 export const handler = async (event) => {
   const { s3Bucket, rawTextKey, nofoName, mergedSummary } = event;
 
-  await updateProcessingStatus(nofoName, "synthesizing");
+  await setProcessingStage(nofoName, "synthesizing");
 
   let agency = null;
   let category = null;
@@ -51,11 +50,6 @@ export const handler = async (event) => {
   if (agency) mergedSummary.Agency = agency;
   if (category) mergedSummary.Category = category;
   if (applicationDeadline) mergedSummary.application_deadline = applicationDeadline;
-
-  mergedSummary._processingMeta = {
-    processedAt: new Date().toISOString(),
-    pipelineVersion: "3.1-content-check",
-  };
 
   console.log(`Synthesized ${nofoName}: items=${countItems(mergedSummary)}`);
 

@@ -3,7 +3,7 @@
 import { DynamoDBClient, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
 import { S3Client } from '@aws-sdk/client-s3';
 import { marshall } from '@aws-sdk/util-dynamodb';
-import { isRolling, putArtifact, queryByStatus, readArtifactText } from 'grantwell-shared';
+import { isRolling, jsonResponse, putArtifact, queryByStatus, readArtifactText } from 'grantwell-shared';
 
 async function archiveNofoInDynamoDB(dynamoClient, tableName, nofoName) {
   const now = new Date().toISOString();
@@ -134,32 +134,20 @@ export const handler = async (event) => {
 
     console.log('Auto-archive completed:', stats);
 
-    return {
-      statusCode: 200,
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-      },
-      body: JSON.stringify({
-        message: dryRun ? 'Dry run completed' : 'Auto-archive completed',
-        stats,
-        cutoffDate: cutoffDateISO,
-        gracePeriodDays,
-      }),
-    };
+    return jsonResponse(200, {
+      message: dryRun ? 'Dry run completed' : 'Auto-archive completed',
+      stats,
+      cutoffDate: cutoffDateISO,
+      gracePeriodDays,
+    });
 
   } catch (error) {
     console.error('Error during auto-archive:', error);
 
-    return {
-      statusCode: 500,
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-      },
-      body: JSON.stringify({
-        message: 'Failed to auto-archive expired NOFOs',
-        error: error.message,
-        stats,
-      }),
-    };
+    return jsonResponse(500, {
+      message: 'Failed to auto-archive expired grants',
+      error: error.message,
+      stats,
+    });
   }
 };

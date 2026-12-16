@@ -34,7 +34,6 @@ vi.mock("grantwell-shared", async (importOriginal) => ({
 let handler: (event: any) => Promise<{ statusCode: number; body: string }>;
 beforeAll(async () => {
   process.env.NOFO_METADATA_TABLE_NAME = "nofos";
-  process.env.ENABLE_DYNAMODB_CACHE = "true";
   process.env.SUPPORTED_STATES = JSON.stringify([{ code: "MA", name: "Massachusetts" }]);
   ({ handler } = await import("../../lib/chatbot-api/functions/landing-page/retrieve-nofos/index.mjs"));
 });

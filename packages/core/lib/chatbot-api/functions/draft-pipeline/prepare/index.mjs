@@ -28,8 +28,10 @@ export const handler = async (event) => {
     throw new Error('Failed to get grant sections from requirements — ProjectNarrativeSections missing or empty');
   }
 
+  // `item` stays beside `name` for executions started before the deploy: their error fallback reads $.sectionItem.item.
   const outline = withSectionIds(summary.ProjectNarrativeSections).map((section, index) => ({
     id: section.id,
+    name: section.item,
     item: section.item,
     description: section.description,
     index,
@@ -40,8 +42,7 @@ export const handler = async (event) => {
     throw new Error('None of the requested sections are in this grant\'s requirements');
   }
 
-  const sectionNames = outline.map((s) => s.item);
-  const outlineRefs = outline.map((s) => ({ id: s.id, name: s.item }));
+  const outlineRefs = outline.map((s) => ({ id: s.id, name: s.name }));
   const totalSections = sections.length;
 
   await resetJob(jobId);
@@ -67,7 +68,8 @@ export const handler = async (event) => {
     remainingSections: sections.slice(1),
     summarySections: [],
     ...(typeof dailyCredit === 'string' && dailyCredit ? { dailyCredit } : {}),
-    sectionNames,
+    // Only for executions started before the deploy, whose Map itemSelector reads $.sectionNames; writers use `outline`.
+    sectionNames: outlineRefs.map((s) => s.name),
     outline: outlineRefs,
   };
 };

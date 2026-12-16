@@ -49,7 +49,7 @@ beforeAll(async () => {
   vi.stubEnv("DRAFT_GENERATION_STATE_MACHINE_ARN", "arn:aws:states:us-east-1:111111111111:stateMachine:draft");
   vi.stubEnv("DRAFT_GENERATION_JOBS_TABLE_NAME", "jobs");
   ({ handler: chatHandler } = await import("../../lib/chatbot-api/functions/websocket-chat/index.mjs"));
-  ({ handler: draftHandler } = await import("../../lib/chatbot-api/gateway/api-routes/draft-generation/index.mjs"));
+  ({ handler: draftHandler } = await import("../../lib/chatbot-api/functions/draft-generation-api/index.mjs"));
 });
 
 const answer = (text: string) => ({

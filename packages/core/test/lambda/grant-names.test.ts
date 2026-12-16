@@ -30,7 +30,6 @@ const ENV = {
   ARTIFACTS_BUCKET: "grant-artifacts",
   NOFO_METADATA_TABLE_NAME: "nofos",
   REVIEW_TABLE_NAME: "reviews",
-  ENABLE_DYNAMODB_CACHE: "true",
 };
 
 const load = (path: string) => loadHandler(path, ENV);

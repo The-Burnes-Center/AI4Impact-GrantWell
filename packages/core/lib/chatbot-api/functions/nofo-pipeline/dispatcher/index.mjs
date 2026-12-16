@@ -1,11 +1,12 @@
 import { SFNClient, StartExecutionCommand, DescribeExecutionCommand, StopExecutionCommand } from "@aws-sdk/client-sfn";
-import { DynamoDBClient, QueryCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
+import { DynamoDBClient, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { createHash } from "node:crypto";
 import { S3Client, CopyObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
-import { OPEN_REVIEW_STATUSES, artifactsBucket, copySource, deletePending, grantOfKey, isPendingKey, pendingDir } from "grantwell-shared";
-import { readMetadataRow, setNofoStatus, updateProcessingStatus } from "../shared/status.mjs";
+import { artifactsBucket, copySource, deletePending, grantOfKey, isPendingKey, pendingDir } from "grantwell-shared";
+import { readMetadataRow, setGrantStatus, setProcessingStage } from "../shared/status.mjs";
 import { liveStatusOf } from "../shared/live.mjs";
+import { supersedeOpenReviews } from "../shared/reviews.mjs";
 import { SWAP_JOURNAL, SWAP_ETAGS, isStaleRun, normalizeEtag } from "../shared/swap.mjs";
 
 const sfnClient = new SFNClient();
@@ -158,41 +159,9 @@ async function stopPreviousExecution(executionArn) {
   }
 }
 
-async function supersedeOpenReviews(nofoName) {
-  const reviewTable = process.env.REVIEW_TABLE_NAME;
-  if (!reviewTable) return;
-
+async function supersedeEarlierReviews(nofoName) {
   try {
-    const existing = [];
-    let lastKey;
-    do {
-      const page = await dynamoClient.send(
-        new QueryCommand({
-          TableName: reviewTable,
-          KeyConditionExpression: "nofo_name = :name",
-          ExpressionAttributeValues: marshall({ ":name": nofoName }),
-          ExclusiveStartKey: lastKey,
-        })
-      );
-      existing.push(...(page.Items || []).map((i) => unmarshall(i)));
-      lastKey = page.LastEvaluatedKey;
-    } while (lastKey);
-    const openReviews = existing.filter((r) => OPEN_REVIEW_STATUSES.includes(r.status));
-
-    for (const review of openReviews) {
-      await dynamoClient.send(
-        new UpdateItemCommand({
-          TableName: reviewTable,
-          Key: marshall({ nofo_name: nofoName, review_id: review.review_id }),
-          UpdateExpression: "SET #s = :status, admin_notes = :notes",
-          ExpressionAttributeNames: { "#s": "status" },
-          ExpressionAttributeValues: marshall({
-            ":status": "superseded",
-            ":notes": "Superseded by reprocessing",
-          }),
-        })
-      );
-    }
+    await supersedeOpenReviews(nofoName, { notes: "Superseded by reprocessing" });
   } catch (error) {
     console.warn(`Could not supersede reviews for ${nofoName}:`, error.message);
   }
@@ -265,12 +234,12 @@ export const handler = async (event) => {
 
         // Before the older run's staged files are cleared, so it stops writing them.
         await stopPreviousExecution(claim.previousExecutionArn);
-        await supersedeOpenReviews(nofoName);
+        await supersedeEarlierReviews(nofoName);
         if (staged) await clearEarlierStagedFiles(nofoName, documentKey);
         const liveStatus = await liveStatusOf(nofoName, claim.row);
         if (liveStatus) console.log(`${nofoName} stays ${liveStatus} while its new version is processed.`);
-        else await setNofoStatus(nofoName, "processing");
-        await updateProcessingStatus(nofoName, "uploading");
+        else await setGrantStatus(nofoName, "processing");
+        await setProcessingStage(nofoName, "uploading");
 
         try {
           const startResult = await sfnClient.send(

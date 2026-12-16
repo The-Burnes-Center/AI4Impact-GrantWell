@@ -17,13 +17,8 @@ export async function readMetadataRow(nofoName, { consistentRead = false } = {})
   return result.Item ? unmarshall(result.Item) : null;
 }
 
-/**
- * Updates the processing_status field in the NOFO metadata table.
- * Used for real-time status tracking in the Grants tab.
- * @param {string} nofoName - The NOFO folder name
- * @param {string|null} stage - Stage name (e.g. "extracting_text") or null to clear
- */
-export async function updateProcessingStatus(nofoName, stage) {
+/** Sets processing_status, the stage the Grants tab shows (e.g. "extracting_text"); null clears it. */
+export async function setProcessingStage(nofoName, stage) {
   const tableName = process.env.NOFO_METADATA_TABLE_NAME;
   if (!tableName) return;
 
@@ -60,7 +55,7 @@ export async function updateProcessingStatus(nofoName, stage) {
  * `previousStatus` is kept on the row as previous_status until the grant publishes or is deleted,
  * so a reprocess that supersedes the review still restores it.
  */
-export async function setNofoStatus(nofoName, status, { previousStatus } = {}) {
+export async function setGrantStatus(nofoName, status, { previousStatus } = {}) {
   const tableName = process.env.NOFO_METADATA_TABLE_NAME;
   if (!tableName || !nofoName) return;
   const keepPrevious = typeof previousStatus === "string";

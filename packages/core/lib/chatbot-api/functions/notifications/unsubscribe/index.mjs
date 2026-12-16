@@ -19,7 +19,7 @@ import {
   SecretsManagerClient,
   GetSecretValueCommand,
 } from "@aws-sdk/client-secrets-manager";
-import { escapeDigestHtml, verifyUnsubscribeToken } from "grantwell-shared";
+import { brandEnv, escapeDigestHtml, verifyUnsubscribeToken } from "grantwell-shared";
 
 const region = process.env.AWS_REGION || "us-east-1";
 const dynamoClient = new DynamoDBClient({ region });
@@ -28,10 +28,11 @@ const secretsClient = new SecretsManagerClient({ region });
 const PREFS_TABLE = process.env.USER_NOTIFICATION_PREFS_TABLE_NAME;
 const SECRET_ARN = process.env.UNSUBSCRIBE_SECRET_ARN;
 
-const APP_NAME = process.env.DIGEST_APP_NAME || "GrantWell";
+const BRAND = brandEnv();
+const APP_NAME = BRAND.appName || "GrantWell";
 // An env value interpolated straight into a style attribute is an injection vector, so only a
 // literal CSS hex color gets through.
-const RAW_BRAND_COLOR = process.env.DIGEST_BRAND_COLOR || "";
+const RAW_BRAND_COLOR = BRAND.brandColor;
 const BRAND_COLOR = /^#[0-9a-fA-F]{3,8}$/.test(RAW_BRAND_COLOR) ? RAW_BRAND_COLOR : "#195C53";
 
 // The signing secret rarely changes and the container is reused, so cache it across invocations.

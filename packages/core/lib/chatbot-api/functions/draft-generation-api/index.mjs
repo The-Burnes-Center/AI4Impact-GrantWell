@@ -7,7 +7,7 @@
  */
 
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
-import { DynamoDBClient, PutItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
+import { DynamoDBClient, PutItemCommand } from "@aws-sdk/client-dynamodb";
 import { marshall } from "@aws-sdk/util-dynamodb";
 import { randomUUID } from "crypto";
 import {
@@ -17,9 +17,11 @@ import {
   grantAccessDeniedBody,
   grantHeldFrom,
   isAdminScope,
+  jsonResponse,
   NO_MATERIAL_MESSAGE,
   readGrantRow,
   resolveCallerScope,
+  takeDailyUsage,
 } from "grantwell-shared";
 
 const SENSITIVE_HEADERS = new Set(['authorization', 'cookie', 'x-amz-security-token']);
@@ -64,27 +66,9 @@ const APPLICATION_CAP_MARKER = "Daily application limit reached";
 async function takeDailyApplication(userId) {
   const tableName = process.env.DAILY_USAGE_TABLE_NAME;
   if (!tableName) return true;
-  const now = new Date();
-  const day = now.toISOString().slice(0, 10);
-  const expires = Math.floor(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 2) / 1000);
   try {
-    await dynamoClient.send(
-      new UpdateItemCommand({
-        TableName: tableName,
-        Key: { pk: { S: `${userId}#${day}` } },
-        UpdateExpression: "ADD #count :one SET #ttl = :ttl",
-        ConditionExpression: "attribute_not_exists(#count) OR #count < :cap",
-        ExpressionAttributeNames: { "#count": "applications", "#ttl": "ttl" },
-        ExpressionAttributeValues: {
-          ":one": { N: "1" },
-          ":cap": { N: String(APPLICATIONS_PER_DAY) },
-          ":ttl": { N: String(expires) },
-        },
-      })
-    );
-    return `${userId}#${day}`;
+    return await takeDailyUsage(dynamoClient, tableName, userId, "applications", APPLICATIONS_PER_DAY);
   } catch (err) {
-    if (err.name === "ConditionalCheckFailedException") return false;
     console.warn(`Could not count the application for ${userId}:`, err.message);
     return true;
   }
@@ -161,34 +145,13 @@ export const handler = async (event) => {
   try {
     console.log('Event received:', JSON.stringify(redactEvent(event)));
 
-    // CORS headers for preflight requests
-    const headers = {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Headers': 'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token',
-      'Access-Control-Allow-Methods': 'OPTIONS,POST',
-      'Content-Type': 'application/json'
-    };
-
-    // Handle OPTIONS requests (CORS preflight)
-    if (event.requestContext?.http?.method === 'OPTIONS') {
-      return {
-        statusCode: 200,
-        headers,
-        body: JSON.stringify({})
-      };
-    }
-
     // Parse request body
     let body = {};
     try {
       body = JSON.parse(event.body || '{}');
     } catch (error) {
       console.error('Error parsing request body:', error);
-      return {
-        statusCode: 400,
-        headers,
-        body: JSON.stringify({ error: 'Invalid request body' })
-      };
+      return jsonResponse(400, { error: 'Invalid request body' });
     }
 
     const { query, documentIdentifier, projectBasics, questionnaire, sessionId } = body;
@@ -197,16 +160,12 @@ export const handler = async (event) => {
 
     // Validate required parameters
     if (!query || !documentIdentifier || !sessionId) {
-      return {
-        statusCode: 400,
-        headers,
-        body: JSON.stringify({ error: 'Query, documentIdentifier, and sessionId are required' })
-      };
+      return jsonResponse(400, { error: 'Query, documentIdentifier, and sessionId are required' });
     }
 
     const tooLong = inputTooLongMessage(additionalInfo, questionnaire, questionnaireAnswers);
     if (tooLong) {
-      return { statusCode: 400, headers, body: JSON.stringify({ error: "INPUT_TOO_LONG", message: tooLong }) };
+      return jsonResponse(400, { error: "INPUT_TOO_LONG", message: tooLong });
     }
 
     const jwtClaims = event.requestContext?.authorizer?.jwt?.claims || {};
@@ -216,7 +175,7 @@ export const handler = async (event) => {
     const documentKeys = ownDocumentKeys(body.documentKeys, documentOwner);
 
     if (!hasAnyMaterial({ projectBasics, questionnaire, questionnaireAnswers, additionalInfo, documentKeys })) {
-      return { statusCode: 400, headers, body: JSON.stringify({ error: "NO_MATERIAL", message: NO_MATERIAL_MESSAGE }) };
+      return jsonResponse(400, { error: "NO_MATERIAL", message: NO_MATERIAL_MESSAGE });
     }
 
     // Generate a unique job ID for this draft generation
@@ -224,26 +183,18 @@ export const handler = async (event) => {
     console.log(`[Job ${jobId}] Starting draft generation for query: "${query}"`);
 
     if (!userId) {
-      return {
-        statusCode: 401,
-        headers,
-        body: JSON.stringify({ error: 'Unauthorized: missing JWT claims' })
-      };
+      return jsonResponse(401, { error: 'Unauthorized: missing JWT claims' });
     }
 
     const callerScope = resolveCallerScope(event);
     const nofoScopeRow = await readGrantRow(process.env.NOFO_METADATA_TABLE_NAME, String(documentIdentifier).replace(/\/+$/, ""));
     if (!canViewGrant(callerScope, nofoScopeRow)) {
-      return { statusCode: 403, headers, body: JSON.stringify(grantAccessDeniedBody(callerScope, nofoScopeRow)) };
+      return jsonResponse(403, grantAccessDeniedBody(callerScope, nofoScopeRow));
     }
 
     // The applicant can still edit their application, but the AI writer waits until the review ends.
     if (grantHeldFrom(callerScope, nofoScopeRow)) {
-      return {
-        statusCode: 409,
-        headers,
-        body: JSON.stringify({ error: "GRANT_IN_REVIEW", message: GRANT_IN_REVIEW_MESSAGE }),
-      };
+      return jsonResponse(409, { error: "GRANT_IN_REVIEW", message: GRANT_IN_REVIEW_MESSAGE });
     }
 
     const userState = callerScope.state || "";
@@ -251,14 +202,10 @@ export const handler = async (event) => {
     const credit = isAdminScope(callerScope) ? true : await takeDailyApplication(userId);
     if (!credit) {
       console.warn(`${APPLICATION_CAP_MARKER} for ${userId}`);
-      return {
-        statusCode: 429,
-        headers,
-        body: JSON.stringify({
-          error: "DAILY_LIMIT_REACHED",
-          message: `You've reached today's limit of ${APPLICATIONS_PER_DAY} generated applications. You can generate more tomorrow.`,
-        }),
-      };
+      return jsonResponse(429, {
+        error: "DAILY_LIMIT_REACHED",
+        message: `You've reached today's limit of ${APPLICATIONS_PER_DAY} generated applications. You can generate more tomorrow.`,
+      });
     }
 
     // Store initial job status in DynamoDB
@@ -302,30 +249,19 @@ export const handler = async (event) => {
     }, userId);
 
     // Return the jobId immediately for polling
-    return {
-      statusCode: 200,
-      headers,
-      body: JSON.stringify({
-        jobId,
-        status: 'in_progress',
-        message: 'Draft generation started. Poll /draft-generation-jobs/{jobId} for results.'
-      })
-    };
+    return jsonResponse(200, {
+      jobId,
+      status: 'in_progress',
+      message: 'Draft generation started. Poll /draft-generation-jobs/{jobId} for results.'
+    });
   } catch (error) {
     console.error('Error processing draft generation:', error);
 
     // Return error response
-    return {
-      statusCode: 500,
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        error: 'Failed to generate draft sections',
-        message: error.message
-      })
-    };
+    return jsonResponse(500, {
+      error: 'Failed to generate draft sections',
+      message: error.message
+    });
   }
 };
 

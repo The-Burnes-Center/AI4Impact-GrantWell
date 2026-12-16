@@ -30,7 +30,7 @@ beforeAll(async () => {
   vi.stubEnv("SUPPORTED_STATES", JSON.stringify([{ code: "MA", name: "Massachusetts" }]));
   cite = await import("../../lib/chatbot-api/functions/nofo-pipeline/cite-requirements/index.mjs");
   citeShared = await import("../../lib/chatbot-api/functions/nofo-pipeline/shared/cite.mjs");
-  ({ handler: summaryHandler } = await import("../../lib/chatbot-api/functions/landing-page/retrieveNOFOSummary/index.mjs"));
+  ({ handler: summaryHandler } = await import("../../lib/chatbot-api/functions/landing-page/retrieve-nofo-summary/index.mjs"));
   ({ handler: updateHandler } = await import("../../lib/chatbot-api/functions/landing-page/nofo-summary-update/index.mjs"));
 });
 
@@ -230,7 +230,6 @@ describe("requirements summary API", () => {
 describe("requirements editor save", () => {
   it("never stores quotes in summary.json and asks for fresh citations", async () => {
     vi.stubEnv("CITE_REQUIREMENTS_FUNCTION_NAME", "stack-citeRequirementsFunction");
-    vi.stubEnv("ENABLE_DYNAMODB_CACHE", "true");
     ddb.on(GetItemCommand).resolves({ Item: marshall({ nofo_name: "Grant A", status: "active", scope: "state", state: "MA" }) });
     ddb.on(UpdateItemCommand).resolves({});
     files({ "Grant A/summary.json": JSON.stringify(SUMMARY) });

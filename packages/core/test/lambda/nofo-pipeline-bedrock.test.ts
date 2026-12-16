@@ -1,40 +1,20 @@
+import { Readable } from "node:stream";
+import { mockClient } from "aws-sdk-client-mock";
+import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedrock-runtime";
+import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
+import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { invokeStructuredOutput, toStrictSchema } from "grantwell-shared";
+import { BASE_ENV, stubEnv } from "./handler-harness";
 
-const aws = vi.hoisted(() => {
-  class Command {
-    constructor(public input: any) {}
-  }
-  const command = (name: string) => ({ [name]: class extends Command {} })[name];
-  const client = (send: (cmd: any) => unknown) =>
-    class {
-      send = send;
-    };
-  return { command, client, bedrock: vi.fn(), dynamo: vi.fn(), s3: vi.fn() };
-});
+const bedrock = mockClient(BedrockRuntimeClient);
+const ddb = mockClient(DynamoDBClient);
+const s3 = mockClient(S3Client);
+/** The model behind every InvokeModel call, given the parsed request body and the command input. */
+const model = vi.fn();
 
-vi.mock("@aws-sdk/client-bedrock-runtime", () => ({
-  BedrockRuntimeClient: aws.client(async (cmd: any) => aws.bedrock(JSON.parse(cmd.input.body), cmd.input)),
-  InvokeModelCommand: aws.command("InvokeModelCommand"),
-}));
-vi.mock("@aws-sdk/client-dynamodb", () => ({
-  DynamoDBClient: aws.client(async (cmd: any) => aws.dynamo(cmd.constructor.name, cmd.input)),
-  GetItemCommand: aws.command("GetItemCommand"),
-  UpdateItemCommand: aws.command("UpdateItemCommand"),
-}));
-vi.mock("@aws-sdk/util-dynamodb", () => ({ marshall: (x: unknown) => x, unmarshall: (x: unknown) => x }));
-vi.mock("@aws-sdk/client-s3", () => ({
-  S3Client: aws.client(async (cmd: any) => aws.s3(cmd.constructor.name, cmd.input)),
-  GetObjectCommand: aws.command("GetObjectCommand"),
-  PutObjectCommand: aws.command("PutObjectCommand"),
-}));
-vi.mock("grantwell-shared", async () => import("../lib/chatbot-api/functions/layers/js-shared-layer/nodejs/node_modules/grantwell-shared/artifacts.mjs"));
-
-process.env.ARTIFACTS_BUCKET = "grant-artifacts";
-process.env.HAIKU_MODEL_ID = "haiku";
-process.env.SONNET_MODEL_ID = "sonnet";
-
-const fns = "../lib/chatbot-api/functions/nofo-pipeline";
-const { invokeStructuredOutput, toStrictSchema } = await import(`${fns}/shared/bedrock.mjs`);
+stubEnv({ ...BASE_ENV, ARTIFACTS_BUCKET: "grant-artifacts", HAIKU_MODEL_ID: "haiku", SONNET_MODEL_ID: "sonnet" });
+const fns = "../../lib/chatbot-api/functions/nofo-pipeline";
 const { EXTRACTION_SCHEMA, QUESTIONS_SCHEMA } = await import(`${fns}/shared/schemas.mjs`);
 const { generateQuestions } = await import(`${fns}/shared/questions.mjs`);
 const { handler: extract } = await import(`${fns}/extract-and-analyze/index.mjs`);
@@ -105,11 +85,12 @@ function expectNoLegacyParams(body: any) {
 }
 
 beforeEach(() => {
-  aws.bedrock.mockReset();
-  aws.dynamo.mockReset().mockResolvedValue({});
-  aws.s3.mockReset().mockImplementation(async (name: string) =>
-    name === "GetObjectCommand" ? { Body: [Buffer.from("raw nofo text")] } : {}
-  );
+  for (const m of [bedrock, ddb, s3]) m.reset();
+  model.mockReset();
+  bedrock.on(InvokeModelCommand).callsFake(async (input) => model(JSON.parse(input.body as string), input));
+  ddb.onAnyCommand().resolves({});
+  s3.onAnyCommand().resolves({});
+  s3.on(GetObjectCommand).callsFake(() => ({ Body: Readable.from([Buffer.from("raw nofo text")]) }));
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -167,11 +148,11 @@ describe("invokeStructuredOutput", () => {
     });
 
   it("sends output_config.format and effort, folds the description into system, and parses the text block after thinking", async () => {
-    aws.bedrock.mockResolvedValue(jsonReply(QUESTIONS));
+    model.mockResolvedValue(jsonReply(QUESTIONS));
 
     await expect(call({ effort: "low", temperature: 0.1, thinking: { type: "disabled" } })).resolves.toEqual(QUESTIONS);
 
-    const [body, input] = aws.bedrock.mock.calls[0];
+    const [body, input] = model.mock.calls[0];
     expect(input.modelId).toBe("m");
     expectNoLegacyParams(body);
     expect(body.output_config.effort).toBe("low");
@@ -182,42 +163,42 @@ describe("invokeStructuredOutput", () => {
   });
 
   it("omits effort when not given and keeps a caller system prompt", async () => {
-    aws.bedrock.mockResolvedValue(jsonReply(QUESTIONS));
+    model.mockResolvedValue(jsonReply(QUESTIONS));
     await call({ system: "You are careful." });
-    const [body] = aws.bedrock.mock.calls[0];
+    const [body] = model.mock.calls[0];
     expect(body.output_config).not.toHaveProperty("effort");
     expect(body.system.startsWith("You are careful.")).toBe(true);
   });
 
   it("throws on a refusal, naming the category", async () => {
-    aws.bedrock.mockResolvedValue(reply({ stop_reason: "refusal", stop_details: { category: "cyber" }, content: [] }));
+    model.mockResolvedValue(reply({ stop_reason: "refusal", stop_details: { category: "cyber" }, content: [] }));
     await expect(call()).rejects.toThrow(/refused save_questions.*cyber/);
   });
 
   it("throws on truncation", async () => {
-    aws.bedrock.mockResolvedValue(
+    model.mockResolvedValue(
       reply({ stop_reason: "max_tokens", content: [{ type: "text", text: '{"totalQuestions": 1, "quest' }] })
     );
     await expect(call()).rejects.toThrow(/truncated at max_tokens=500/);
   });
 
   it("throws clearly on missing or invalid JSON text", async () => {
-    aws.bedrock.mockResolvedValue(reply({ stop_reason: "end_turn", content: [{ type: "thinking", thinking: "x" }] }));
+    model.mockResolvedValue(reply({ stop_reason: "end_turn", content: [{ type: "thinking", thinking: "x" }] }));
     await expect(call()).rejects.toThrow(/did not return structured output/);
 
-    aws.bedrock.mockResolvedValue(textReply("not json"));
+    model.mockResolvedValue(textReply("not json"));
     await expect(call()).rejects.toThrow(/invalid JSON for save_questions/);
   });
 });
 
 describe("callers", () => {
   it("extract-and-analyze uses Sonnet with medium effort and a raised token cap", async () => {
-    aws.bedrock.mockResolvedValue(jsonReply(SUMMARY));
+    model.mockResolvedValue(jsonReply(SUMMARY));
 
     const out = await extract({ s3Bucket: "b", rawTextKey: "k", nofoName: "G" });
 
     expect(out.mergedSummary.EligibilityCriteria[0].item).toBe("Nonprofits");
-    const [body, input] = aws.bedrock.mock.calls[0];
+    const [body, input] = model.mock.calls[0];
     expect(input.modelId).toBe("sonnet");
     expectNoLegacyParams(body);
     expect(body).not.toHaveProperty("thinking");
@@ -227,21 +208,21 @@ describe("callers", () => {
   });
 
   it("extract-and-analyze surfaces a refusal instead of returning an empty summary", async () => {
-    aws.bedrock.mockResolvedValue(reply({ stop_reason: "refusal", stop_details: { category: "bio" }, content: [] }));
+    model.mockResolvedValue(reply({ stop_reason: "refusal", stop_details: { category: "bio" }, content: [] }));
     await expect(extract({ s3Bucket: "b", rawTextKey: "k", nofoName: "G" })).rejects.toThrow(/bio/);
   });
 
   it("generateQuestions uses Haiku with low effort and returns null on refusal", async () => {
-    aws.bedrock.mockResolvedValue(jsonReply(QUESTIONS));
+    model.mockResolvedValue(jsonReply(QUESTIONS));
     await expect(generateQuestions(SUMMARY, "sample")).resolves.toEqual(QUESTIONS);
 
-    const [body, input] = aws.bedrock.mock.calls[0];
+    const [body, input] = model.mock.calls[0];
     expect(input.modelId).toBe("haiku");
     expectNoLegacyParams(body);
     expect(body.output_config.effort).toBe("low");
     expect(body.max_tokens).toBeGreaterThanOrEqual(4000);
 
-    aws.bedrock.mockResolvedValue(reply({ stop_reason: "refusal", stop_details: null, content: [] }));
+    model.mockResolvedValue(reply({ stop_reason: "refusal", stop_details: null, content: [] }));
     await expect(generateQuestions(SUMMARY, "sample")).resolves.toBeNull();
   });
 
@@ -253,10 +234,10 @@ describe("callers", () => {
       mergedSummary: { ...structuredClone(SUMMARY), KeyDeadlines: [{ item: "Application due", description: "June 30, 2026; December 1, 2026" }] },
     });
     const withDeadline = (deadlineReply: () => object) =>
-      aws.bedrock.mockImplementation(async (body: any) =>
+      model.mockImplementation(async (body: any) =>
         body.output_config?.format ? jsonReply(QUESTIONS) : deadlineReply()
       );
-    const deadlineCall = () => aws.bedrock.mock.calls.find(([body]) => !body.output_config?.format)!;
+    const deadlineCall = () => model.mock.calls.find(([body]) => !body.output_config?.format)!;
 
     it("reads the text block after thinking and sends low effort with no sampling params", async () => {
       withDeadline(() => textReply("2026-12-01"));

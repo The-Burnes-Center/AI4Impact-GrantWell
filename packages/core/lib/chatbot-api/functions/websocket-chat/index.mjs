@@ -4,26 +4,33 @@ import { ApiGatewayManagementApiClient, PostToConnectionCommand, DeleteConnectio
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
 import { S3Client, ListObjectsV2Command, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { CognitoIdentityProviderClient, AdminGetUserCommand } from "@aws-sdk/client-cognito-identity-provider";
-import { DynamoDBClient, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
+import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import ClaudeModel from "./claudeSonnet.mjs";
 import { buildChatRequest, getPromptText, grantLinkContext, isScopeReply } from "./prompt.mjs";
 import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
-import { grantFolderName, loadSupportingDocuments, pdfContentBlocks, SKIP_REASONS } from "./supporting-documents.mjs";
-import { relevanceGate } from "./document-relevance.mjs";
 import { numberCitations, usablePageMap } from "./citations.mjs";
 import { CHECK_MARKER, verifyAnswer } from "./verify.mjs";
 import { NEXT_SENTINEL, nextQuestions } from "./next-questions.mjs";
 import {
   canViewGrant,
+  dailyUsageKey,
+  giveBackDailyUsage,
   grantAccessDeniedBody,
+  grantFolderName,
   grantHeldFrom,
   grantNameProblem,
   GRANT_IN_REVIEW_MESSAGE,
   isAdminScope,
+  loadGrantSource,
+  loadSupportingDocuments,
   parseRoles,
+  pdfContentBlocks,
   readGrantRow,
+  relevanceGate,
   scopeFromRoles,
+  SKIP_REASONS,
   sourceKeys,
+  takeDailyUsage,
 } from "grantwell-shared";
 
 const ENDPOINT = process.env.WEBSOCKET_API_ENDPOINT;
@@ -122,7 +129,7 @@ async function loadSavedChat(userId, sessionId) {
       limit: HISTORY_TURNS + 1,
     });
     if (result.statusCode !== 200) {
-      console.warn("Could not load the chat history:", result.error || result.body || result.errorMessage);
+      console.warn("Could not load the chat history:", result.body || result.errorMessage);
       return none;
     }
     const header = JSON.parse(result.body || "{}");
@@ -151,14 +158,6 @@ async function loadSavedChat(userId, sessionId) {
     console.warn("Could not load the chat history:", err.message);
     return none;
   }
-}
-
-/** Files written before the artifacts bucket existed are still only in the grant bucket. */
-async function readGrantArtifact(key) {
-  const bucket = process.env.ARTIFACTS_BUCKET;
-  const text = await readArtifact(bucket, key);
-  if (text.trim() || !process.env.BUCKET) return { text, bucket };
-  return { text: await readArtifact(process.env.BUCKET, key), bucket: process.env.BUCKET };
 }
 
 async function readArtifact(bucket, key, { optional = false } = {}) {
@@ -191,28 +190,25 @@ async function hasGrantPdf(grantName) {
  * What the model answers from: the grant's extracted text, else its summary.json (no or empty
  * raw-text.txt, a read error, or over the budget), else null.
  */
-async function loadGrantSource(grantName) {
+async function loadChatGrantSource(grantName) {
   if (!process.env.ARTIFACTS_BUCKET || !grantName) return null;
-  const textKey = `${grantName}/raw-text.txt`;
-  const [{ text, bucket }, pageMapText] = await Promise.all([
-    readGrantArtifact(textKey),
+  const [grant, pageMapText] = await Promise.all([
+    loadGrantSource(s3Client, grantName, { maxChars: FULL_TEXT_MAX_CHARS, failSoft: true }),
     readArtifact(process.env.ARTIFACTS_BUCKET, `${grantName}/raw-text-pages.json`, { optional: true }),
   ]);
-  if (text.trim() && text.length <= FULL_TEXT_MAX_CHARS) {
+  if (grant?.kind === "fullText") {
     let pageStarts = null;
     try {
-      pageStarts = pageMapText.trim() ? usablePageMap(JSON.parse(pageMapText), text) : null;
+      pageStarts = pageMapText.trim() ? usablePageMap(JSON.parse(pageMapText), grant.text) : null;
     } catch {
       console.warn(`${grantName}/raw-text-pages.json is not valid JSON`);
     }
-    return { kind: "fullText", text, title: grantName, pageStarts, source: { title: "Grant document", uri: `s3://${bucket}/${textKey}` } };
+    return { kind: "fullText", text: grant.text, title: grantName, pageStarts, source: { title: "Grant document", uri: `s3://${grant.bucket}/${grant.key}` } };
   }
-  if (text.trim()) console.warn(`${textKey} is ${text.length} chars, over the ${FULL_TEXT_MAX_CHARS}-char budget`);
-  const summaryKey = `${grantName}/summary.json`;
-  const summary = await readGrantArtifact(summaryKey);
-  if (summary.text.trim()) {
+  if (grant?.textChars) console.warn(`${grantName}/raw-text.txt is ${grant.textChars} chars, over the ${FULL_TEXT_MAX_CHARS}-char budget`);
+  if (grant) {
     console.warn(`Answering ${grantName} from its summary`);
-    return { kind: "summary", text: summary.text, source: { title: "Grant summary", uri: `s3://${summary.bucket}/${summaryKey}` } };
+    return { kind: "summary", text: grant.text, source: { title: "Grant summary", uri: `s3://${grant.bucket}/${grant.key}` } };
   }
   console.warn(`No raw-text.txt or summary.json for ${grantName}`);
   return null;
@@ -352,7 +348,7 @@ const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
     const capExempt = isAdminScope(callerScope);
     const [withinCap, grantSource, savedChat, grantHasPdf] = await Promise.all([
       capExempt ? true : takeDailyChatMessage(userId),
-      loadGrantSource(grantName),
+      loadChatGrantSource(grantName),
       loadSavedChat(userId, sessionId),
       hasGrantPdf(grantName),
     ]);
@@ -477,7 +473,7 @@ const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
         document_identifier: documentIdentifier,
       });
       if (saved.statusCode !== 200) {
-        console.error("Could not save the chat turn:", saved.error || saved.body || saved.errorMessage);
+        console.error("Could not save the chat turn:", saved.body || saved.errorMessage);
       }
     }
 
@@ -567,27 +563,9 @@ async function answerOnce(claude, system, messages) {
 async function takeDailyChatMessage(userId) {
   const tableName = process.env.DAILY_USAGE_TABLE_NAME;
   if (!tableName) return true;
-  const now = new Date();
-  const day = now.toISOString().slice(0, 10);
-  const expires = Math.floor(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 2) / 1000);
   try {
-    await dynamoClient.send(
-      new UpdateItemCommand({
-        TableName: tableName,
-        Key: { pk: { S: `${userId}#${day}` } },
-        UpdateExpression: "ADD #count :one SET #ttl = :ttl",
-        ConditionExpression: "attribute_not_exists(#count) OR #count < :cap",
-        ExpressionAttributeNames: { "#count": "chat_messages", "#ttl": "ttl" },
-        ExpressionAttributeValues: {
-          ":one": { N: "1" },
-          ":cap": { N: String(CHAT_MESSAGES_PER_DAY) },
-          ":ttl": { N: String(expires) },
-        },
-      })
-    );
-    return true;
+    return Boolean(await takeDailyUsage(dynamoClient, tableName, userId, "chat_messages", CHAT_MESSAGES_PER_DAY));
   } catch (err) {
-    if (err.name === "ConditionalCheckFailedException") return false;
     console.warn(`Could not count the chat message for ${userId}:`, err.message);
     return true;
   }
@@ -597,20 +575,10 @@ async function takeDailyChatMessage(userId) {
 async function refundDailyChatMessage(userId) {
   const tableName = process.env.DAILY_USAGE_TABLE_NAME;
   if (!tableName) return;
-  const day = new Date().toISOString().slice(0, 10);
   try {
-    await dynamoClient.send(
-      new UpdateItemCommand({
-        TableName: tableName,
-        Key: { pk: { S: `${userId}#${day}` } },
-        UpdateExpression: "ADD #count :minus",
-        ConditionExpression: "#count > :zero",
-        ExpressionAttributeNames: { "#count": "chat_messages" },
-        ExpressionAttributeValues: { ":minus": { N: "-1" }, ":zero": { N: "0" } },
-      })
-    );
+    await giveBackDailyUsage(dynamoClient, tableName, dailyUsageKey(userId), "chat_messages");
   } catch (err) {
-    if (err.name !== "ConditionalCheckFailedException") console.warn(`Could not refund the chat message for ${userId}:`, err.message);
+    console.warn(`Could not refund the chat message for ${userId}:`, err.message);
   }
 }
 

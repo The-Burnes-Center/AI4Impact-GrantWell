@@ -5,8 +5,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { requirementKey, REQUIREMENT_CITATIONS_FILE } from "grantwell-shared";
-import { invokeModelJson } from "./bedrock.mjs";
+import { invokeModelJson, requirementKey, REQUIREMENT_CITATIONS_FILE } from "grantwell-shared";
 import { pageAt } from "../extract-text/page-map.mjs";
 
 export const CITATIONS_FILE = REQUIREMENT_CITATIONS_FILE;

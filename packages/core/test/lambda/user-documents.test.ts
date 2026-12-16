@@ -3,7 +3,7 @@ import { DynamoDBClient, PutItemCommand, QueryCommand } from "@aws-sdk/client-dy
 import { ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { docSortKey } from "../../lib/chatbot-api/functions/knowledge-management/document-safeguards/document-relevance.mjs";
+import { docSortKey } from "grantwell-shared";
 
 const s3 = mockClient(S3Client);
 const ddb = mockClient(DynamoDBClient);
@@ -54,6 +54,15 @@ describe("upload URLs", () => {
     ["a trailing slash", "user-1/Bridge Grant/", 400],
   ])("rejects %s", async (_label, key, status) => {
     expect((await ask(key)).statusCode).toBe(status);
+  });
+
+  it("answers JSON through the shared response helper, refusals included", async () => {
+    const signed = (await ask("user-1/Bridge Grant/budget.pdf")) as { headers?: Record<string, string> };
+    const refused = (await upload(event({ fileName: "user-1/a.pdf" }))) as { statusCode: number; body: string; headers?: Record<string, string> };
+    for (const res of [signed, refused]) {
+      expect(res.headers).toEqual({ "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" });
+    }
+    expect(JSON.parse(refused.body)).toEqual({ message: "fileName and fileType are required" });
   });
 
   it("rejects an empty file", async () => {

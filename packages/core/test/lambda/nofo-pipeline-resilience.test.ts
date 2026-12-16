@@ -1,61 +1,38 @@
+import { Readable } from "node:stream";
+import { mockClient } from "aws-sdk-client-mock";
+import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedrock-runtime";
+import { DynamoDBClient, GetItemCommand } from "@aws-sdk/client-dynamodb";
+import { LambdaClient } from "@aws-sdk/client-lambda";
+import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { GetDocumentTextDetectionCommand, StartDocumentTextDetectionCommand, TextractClient } from "@aws-sdk/client-textract";
+import { marshall } from "@aws-sdk/util-dynamodb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BASE_ENV, stubEnv } from "./handler-harness";
 
-const aws = vi.hoisted(() => {
-  class Command {
-    constructor(public input: any) {}
-  }
-  const command = (name: string) => ({ [name]: class extends Command {} })[name];
-  const client = (send: (cmd: any) => unknown) =>
-    class {
-      send = send;
-    };
-  return { command, client, bedrock: vi.fn(), dynamo: vi.fn(), s3: vi.fn(), textract: vi.fn() };
-});
-
-vi.mock("@aws-sdk/client-bedrock-runtime", () => ({
-  BedrockRuntimeClient: aws.client(async (cmd: any) => aws.bedrock(JSON.parse(cmd.input.body))),
-  InvokeModelCommand: aws.command("InvokeModelCommand"),
-}));
-vi.mock("@aws-sdk/client-dynamodb", () => ({
-  DynamoDBClient: aws.client(async (cmd: any) => aws.dynamo(cmd.constructor.name, cmd.input)),
-  GetItemCommand: aws.command("GetItemCommand"),
-  UpdateItemCommand: aws.command("UpdateItemCommand"),
-}));
-vi.mock("@aws-sdk/util-dynamodb", () => ({ marshall: (x: unknown) => x, unmarshall: (x: unknown) => x }));
-vi.mock("@aws-sdk/client-s3", () => ({
-  S3Client: aws.client(async (cmd: any) => aws.s3(cmd.constructor.name, cmd.input)),
-  GetObjectCommand: aws.command("GetObjectCommand"),
-  PutObjectCommand: aws.command("PutObjectCommand"),
-}));
+// The Lambda runtime provides lib-storage and this package doesn't install it.
 vi.mock("@aws-sdk/lib-storage", () => ({
   Upload: class {
     async done() {}
   },
 }));
-vi.mock("@aws-sdk/client-lambda", () => ({
-  LambdaClient: aws.client(async () => ({})),
-  InvokeCommand: aws.command("InvokeCommand"),
-}));
-vi.mock("@aws-sdk/client-textract", () => ({
-  TextractClient: aws.client(async (cmd: any) => aws.textract(cmd.constructor.name, cmd.input)),
-  StartDocumentTextDetectionCommand: aws.command("StartDocumentTextDetectionCommand"),
-  GetDocumentTextDetectionCommand: aws.command("GetDocumentTextDetectionCommand"),
-}));
-vi.mock("grantwell-shared", async () => ({
-  ...(await import("../lib/chatbot-api/functions/layers/js-shared-layer/nodejs/node_modules/grantwell-shared/sections.mjs")),
-  ...(await import("../lib/chatbot-api/functions/layers/js-shared-layer/nodejs/node_modules/grantwell-shared/artifacts.mjs")),
-  ...(await import("../lib/chatbot-api/functions/layers/js-shared-layer/nodejs/node_modules/grantwell-shared/requirement-citations.mjs")),
-}));
 
-process.env.SONNET_MODEL_ID = "sonnet";
-process.env.ARTIFACTS_BUCKET = "grant-artifacts";
-process.env.NOFO_METADATA_TABLE_NAME = "nofos";
+const bedrock = mockClient(BedrockRuntimeClient);
+const ddb = mockClient(DynamoDBClient);
+const s3 = mockClient(S3Client);
+const textractClient = mockClient(TextractClient);
+const lambda = mockClient(LambdaClient);
+/** The model behind every InvokeModel call, given the parsed request body. */
+const model = vi.fn();
+/** Textract, given each command's name and input. */
+const textract = vi.fn();
+const puts = () => s3.commandCalls(PutObjectCommand).map((c) => c.args[0].input);
 
-const fns = "../lib/chatbot-api/functions/nofo-pipeline";
+stubEnv({ ...BASE_ENV, SONNET_MODEL_ID: "sonnet", ARTIFACTS_BUCKET: "grant-artifacts", NOFO_METADATA_TABLE_NAME: "nofos" });
+const fns = "../../lib/chatbot-api/functions/nofo-pipeline";
 const { handler: extractText, MAX_TEXTRACT_WAIT_MS } = await import(`${fns}/extract-text/index.mjs`);
 const { joinLines } = await import(`${fns}/extract-text/page-map.mjs`);
 const { handler: extract } = await import(`${fns}/extract-and-analyze/index.mjs`);
-const { handler: validate } = await import(`${fns}/validate/index.mjs`);
+const { handler: validate } = await import(`${fns}/content-check/index.mjs`);
 const { handler: publish } = await import(`${fns}/publish/index.mjs`);
 const { itemsHash, requirementItems } = await import(`${fns}/shared/cite.mjs`);
 
@@ -87,16 +64,16 @@ const LONG_TEXT = (() => {
   return text.join("");
 })();
 const chunkOf = (body: any) => MARKERS.findIndex((m) => body.messages[0].content.includes(m)) + 1;
-const callsFor = (chunk: number) => aws.bedrock.mock.calls.filter(([body]) => chunkOf(body) === chunk).length;
+const callsFor = (chunk: number) => model.mock.calls.filter(([body]) => chunkOf(body) === chunk).length;
 
 function serveText(text: string) {
-  aws.s3.mockImplementation(async (name: string) => (name === "GetObjectCommand" ? { Body: [Buffer.from(text)] } : {}));
+  s3.on(GetObjectCommand).callsFake(() => ({ Body: Readable.from([Buffer.from(text)]) }));
 }
 
 /** Each chunk answers with its own summary unless `fail(chunk, attempt)` returns a failure. */
 function bedrockByChunk(fail: (chunk: number, attempt: number) => Error | "refusal" | null) {
   const attempts = new Map<number, number>();
-  aws.bedrock.mockImplementation(async (body: any) => {
+  model.mockImplementation(async (body: any) => {
     const chunk = chunkOf(body);
     const attempt = (attempts.get(chunk) ?? 0) + 1;
     attempts.set(chunk, attempt);
@@ -121,10 +98,15 @@ const items = (summary: any) => summary.EligibilityCriteria.map((e: any) => e.it
 
 beforeEach(() => {
   vi.useFakeTimers();
-  aws.bedrock.mockReset();
-  aws.dynamo.mockReset().mockResolvedValue({});
-  aws.s3.mockReset().mockResolvedValue({});
-  aws.textract.mockReset();
+  for (const m of [bedrock, ddb, s3, textractClient, lambda]) m.reset();
+  model.mockReset();
+  textract.mockReset();
+  bedrock.on(InvokeModelCommand).callsFake(async (input) => model(JSON.parse(input.body as string)));
+  textractClient.on(StartDocumentTextDetectionCommand).callsFake(async (input) => textract("StartDocumentTextDetectionCommand", input));
+  textractClient.on(GetDocumentTextDetectionCommand).callsFake(async (input) => textract("GetDocumentTextDetectionCommand", input));
+  ddb.onAnyCommand().resolves({});
+  s3.onAnyCommand().resolves({});
+  lambda.onAnyCommand().resolves({});
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -137,10 +119,10 @@ afterEach(() => {
 
 describe("extract-text Textract poll", () => {
   const pdfEvent = { s3Bucket: "b", documentKey: "G/NOFO-File-PDF", nofoName: "G" };
-  const polls = () => aws.textract.mock.calls.filter(([name]) => name === "GetDocumentTextDetectionCommand").length;
+  const polls = () => textract.mock.calls.filter(([name]) => name === "GetDocumentTextDetectionCommand").length;
 
   it("gives up with a named error before the 15-minute Lambda limit", async () => {
-    aws.textract.mockImplementation(async (name: string) =>
+    textract.mockImplementation(async (name: string) =>
       name === "StartDocumentTextDetectionCommand" ? { JobId: "job-1" } : { JobStatus: "IN_PROGRESS" }
     );
     const started = Date.now();
@@ -156,7 +138,7 @@ describe("extract-text Textract poll", () => {
 
   it("still returns text from a job that finishes inside the cap", async () => {
     let poll = 0;
-    aws.textract.mockImplementation(async (name: string, input: any) => {
+    textract.mockImplementation(async (name: string, input: any) => {
       if (name === "StartDocumentTextDetectionCommand") return { JobId: "job-2" };
       if (input.NextToken === undefined) return { JobStatus: ++poll < 140 ? "IN_PROGRESS" : "SUCCEEDED" };
       return { Blocks: [{ BlockType: "LINE", Text: "grant funding eligibility applicant ".repeat(30) }] };
@@ -183,9 +165,8 @@ describe("extract-text page map", () => {
   });
 
   it("saves the map beside raw-text.txt for a PDF", async () => {
-    aws.s3.mockImplementation(async () => ({}));
     let call = 0;
-    aws.textract.mockImplementation(async (name: string) => {
+    textract.mockImplementation(async (name: string) => {
       if (name === "StartDocumentTextDetectionCommand") return { JobId: "job-3" };
       call += 1;
       if (call === 1) return { JobStatus: "SUCCEEDED" };
@@ -201,9 +182,9 @@ describe("extract-text page map", () => {
     const { error } = await settle(extractText({ s3Bucket: "b", documentKey: "G/NOFO-File-PDF", nofoName: "G" }));
 
     expect(error).toBeNull();
-    const put = aws.s3.mock.calls.find(([name, input]) => name === "PutObjectCommand" && input.Key === "G/raw-text-pages.json");
+    const put = puts().find((input) => input.Key === "G/raw-text-pages.json");
     expect(put).toBeDefined();
-    const map = JSON.parse(put![1].Body);
+    const map = JSON.parse(put!.Body as string);
     const first = "grant funding eligibility applicant ".repeat(10);
     expect(map).toEqual({ chars: first.length + 1 + "award deadline program ".repeat(10).length, pageStarts: [0, first.length + 1] });
   });
@@ -268,12 +249,12 @@ describe("extract-and-analyze chunk failures", () => {
 
   it("fails a short document whose single chunk fails", async () => {
     serveText("A short grant document.");
-    aws.bedrock.mockImplementation(async () => refusal());
+    model.mockImplementation(async () => refusal());
 
     const { error } = await settle(extract(event));
 
     expect(error.name).toBe("BedrockRefusalError");
-    expect(aws.bedrock).toHaveBeenCalledTimes(1);
+    expect(model).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -316,11 +297,10 @@ describe("partial grants in review", () => {
 describe("publish and the review approval record", () => {
   const QUESTIONS = { totalQuestions: 1, questions: [{ id: 1, question: "Describe your need." }] };
   const publishEvent = { nofoName: "G", s3Bucket: "b", documentKey: "G/NOFO-File-PDF", mergedSummary: summaryFor("A"), questionsData: QUESTIONS };
-  const citationPuts = () =>
-    aws.s3.mock.calls.filter(([name, input]) => name === "PutObjectCommand" && input.Key === "G/requirements-citations.json");
+  const citationPuts = () => puts().filter((input) => input.Key === "G/requirements-citations.json");
 
   beforeEach(() => {
-    aws.dynamo.mockImplementation(async (name: string) => (name === "GetItemCommand" ? { Item: { nofo_name: "G", scope: "federal" } } : {}));
+    ddb.on(GetItemCommand).resolves({ Item: marshall({ nofo_name: "G", scope: "federal" }) });
   });
 
   it("publishes a grant that passed every check, with no approval record", async () => {
@@ -330,16 +310,16 @@ describe("publish and the review approval record", () => {
   });
 
   it("records an admin approval against the items it publishes, keeping the saved quotes", async () => {
-    aws.s3.mockImplementation(async (name: string, input: any) =>
-      name === "GetObjectCommand" && input.Key === "G/requirements-citations.json"
-        ? { Body: [Buffer.from(JSON.stringify({ version: 1, itemsHash: "h", items: { k: [{ quote: "q" }] } }))] }
+    s3.on(GetObjectCommand).callsFake((input) =>
+      input.Key === "G/requirements-citations.json"
+        ? { Body: Readable.from([Buffer.from(JSON.stringify({ version: 1, itemsHash: "h", items: { k: [{ quote: "q" }] } }))]) }
         : {}
     );
     const corrections = { EligibilityCriteria: [{ item: "Cities", description: "Cities may apply." }] };
     await publish({ ...publishEvent, corrections, reviewApproval: { reviewId: "r1", by: "admin@example.com", at: "2026-11-04T12:00:00Z" } });
 
-    const [[, put]] = citationPuts();
-    const saved = JSON.parse(put.Body);
+    const [put] = citationPuts();
+    const saved = JSON.parse(put.Body as string);
     expect(saved.items).toEqual({ k: [{ quote: "q" }] });
     expect(saved.approval).toEqual({
       at: "2026-11-04T12:00:00Z",

@@ -11,10 +11,10 @@ from shared.models import SessionOperationRequest, parse_lambda_event_body
 from shared.api_gateway import caller_from_event, json_response, unauthorized_response
 from shared.document_keys import own_document_keys
 
-DDB_TABLE_NAME = os.environ["DDB_TABLE_NAME"]
+CHAT_HISTORY_TABLE_NAME = os.environ.get("CHAT_HISTORY_TABLE_NAME") or os.environ["DDB_TABLE_NAME"]
 
 dynamodb = boto3.resource("dynamodb", region_name=os.environ.get("AWS_REGION", "us-east-1"))
-table = dynamodb.Table(DDB_TABLE_NAME)
+table = dynamodb.Table(CHAT_HISTORY_TABLE_NAME)
 
 # A chat is a header item (keyed by its session_id) plus one item per turn, keyed
 # "<session_id>#turn#<n>". Turn items carry no time_stamp, so the TimeIndex lists headers only.
@@ -111,25 +111,12 @@ def add_session(session_id, user_id, chat_history, title, new_chat_entry, docume
             'turn_count': len(entries),
             'document_keys': selection,
         })
-        return {
-            'statusCode': 200,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'body': json.dumps({'message': 'Session created successfully'})
-        }
+        return json_response(200, {'message': 'Session created successfully'})
     except ClientError as error:
         print("Caught error: DynamoDB error - could not add new session")
         if error.response["Error"]["Code"] == "ResourceNotFoundException":
-            return {
-                'statusCode': 404,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                'body': json.dumps(f"No record found with session id: {session_id}")
-            }
-        else:
-            return {
-                'statusCode': 500,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                'body': json.dumps(str(error))
-            }
+            return json_response(404, {'error': f"No record found with session id: {session_id}"})
+        return json_response(500, {'error': str(error)})
 
 def query_newest_turns(user_id, session_id, before, count):
     """Up to `count` turn items numbered below `before` (all when None), newest first."""
@@ -184,23 +171,10 @@ def get_session(session_id, user_id, cursor=None, limit=PAGE_TURNS):
     except ClientError as error:
         print("Caught error: DynamoDB error - could not get session")
         if error.response["Error"]["Code"] == "ResourceNotFoundException":
-            return {
-                'statusCode': 404,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                'body': json.dumps(f"No record found with session id: {session_id}")
-            }
-        else:
-            return {
-                'statusCode': 500,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                'body': json.dumps('An unexpected error occurred')
-            }
+            return json_response(404, {'error': f"No record found with session id: {session_id}"})
+        return json_response(500, {'error': 'An unexpected error occurred'})
 
-    return {
-        'statusCode': 200,
-        'headers': {'Access-Control-Allow-Origin': '*'},
-        'body': json.dumps(item or {})
-    }
+    return json_response(200, item or {})
 
 def reserve_turns(session_id, user_id, count, title, document_identifier):
     """Claim the next `count` turn numbers; a title also fills in a missing header."""
@@ -233,36 +207,15 @@ def update_session(session_id, user_id, new_chat_entry, title=None, document_ide
                 convert_legacy_session(user_id, session_id, header)
                 last = reserve_turns(session_id, user_id, len(entries), title, document_identifier)
             write_turns(user_id, session_id, entries, last - len(entries) + 1)
-        return {
-            'statusCode': 200,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'body': json.dumps({'message': 'Session updated successfully'})
-        }
+        return json_response(200, {'message': 'Session updated successfully'})
     except ClientError as error:
-        print("Caught error: DynamoDB error - could not update session")
-        error_code = error.response['Error']['Code']
-        if error_code == "ResourceNotFoundException":
-            return {
-                'statusCode': 404,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                'error': str(error),
-                'body': f"No record found with session id: {session_id}"
-            }
-        else:
-            return {
-                'statusCode': 500,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                'error': str(error),
-                'body': 'Failed to update the session due to a database error.'
-            }
+        print(f"Caught error: DynamoDB error - could not update session - {error}")
+        if error.response['Error']['Code'] == "ResourceNotFoundException":
+            return json_response(404, {'error': f"No record found with session id: {session_id}"})
+        return json_response(500, {'error': 'Failed to update the session due to a database error.'})
     except Exception as general_error:
-        print("Caught error: DynamoDB error - could not update session")
-        return {
-            'statusCode': 500,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'error': str(general_error),
-            'body': 'An unexpected error occurred while updating the session.'
-        }
+        print(f"Caught error: could not update session - {general_error}")
+        return json_response(500, {'error': 'An unexpected error occurred while updating the session.'})
 
 def get_document_keys(session_id, user_id):
     """The chat's selected library documents. null with exists=true is a chat from before the
@@ -293,44 +246,15 @@ def delete_session(session_id, user_id):
         table.delete_item(Key={"user_id": user_id, "session_id": session_id})
     except ClientError as error:
         print("Caught error: DynamoDB error - could not delete session")
-        error_code = error.response['Error']['Code']
-        if error_code == "ResourceNotFoundException":
-            return {
-                'statusCode': 404,
-                "id": session_id,
-                "deleted": False,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                "body": json.dumps(f"No record found with session id: {session_id}")
-            }
-        else:
-            return {
-                'statusCode': 500,
-                "id": session_id,
-                "deleted": False,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                "body": json.dumps(f"Error occurred: {error}")
-            }
+        if error.response['Error']['Code'] == "ResourceNotFoundException":
+            return json_response(404, {
+                'id': session_id,
+                'deleted': False,
+                'error': f"No record found with session id: {session_id}",
+            })
+        return json_response(500, {'id': session_id, 'deleted': False, 'error': f"Error occurred: {error}"})
 
-    return {
-        'statusCode': 200,
-        "id": session_id,
-        'headers': {'Access-Control-Allow-Origin': '*'},
-        "deleted": True
-    }
-
-def delete_user_sessions(user_id):
-    try:
-        sessions = list_sessions_by_user_id(user_id)
-        ret_value = []
-
-        for session in sessions:
-            result = delete_session(session["SessionId"], user_id)
-            ret_value.append({"id": session["SessionId"], "deleted": result["deleted"]})
-
-        return ret_value
-
-    except Exception as error:
-        return [{"error": str(error)}]
+    return json_response(200, {'id': session_id, 'deleted': True})
 
 def list_sessions_by_user_id(user_id, document_identifier=None, limit=15):
     items = []
@@ -365,53 +289,23 @@ def list_sessions_by_user_id(user_id, document_identifier=None, limit=15):
         print("Caught error: DynamoDB error - could not list user sessions")
         error_code = error.response['Error']['Code']
         if error_code == "ResourceNotFoundException":
-            return {
-                'statusCode': 404,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                'body': f"No record found for user id: {user_id}"
-            }
-        elif error_code == "ProvisionedThroughputExceededException":
-            return {
-                'statusCode': 429,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                'body': "Request limit exceeded"
-            }
-        elif error_code == "ValidationException":
-            return {
-                'statusCode': 400,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                'body': "Invalid input parameters"
-            }
-        else:
-            return {
-                'statusCode': 500,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                'body': "Internal server error"
-            }
+            return json_response(404, {'error': f"No record found for user id: {user_id}"})
+        if error_code == "ProvisionedThroughputExceededException":
+            return json_response(429, {'error': "Request limit exceeded"})
+        if error_code == "ValidationException":
+            return json_response(400, {'error': "Invalid input parameters"})
+        return json_response(500, {'error': "Internal server error"})
     except KeyError as key_error:
         print("Caught error: DynamoDB error - could not list user sessions")
-        return {
-            'statusCode': 500,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'body': f"Key error: {str(key_error)}"
-        }
+        return json_response(500, {'error': f"Key error: {str(key_error)}"})
     except Exception as general_error:
         print("Caught error: DynamoDB error - could not list user sessions")
-        return {
-            'statusCode': 500,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'body': json.dumps(f"An unexpected error occurred: {str(general_error)}")
-        }
+        return json_response(500, {'error': f"An unexpected error occurred: {str(general_error)}"})
 
     sorted_items = sorted(items, key=lambda x: x['time_stamp'], reverse=True)
     sorted_items = list(map(lambda x: {"time_stamp": x["time_stamp"], "session_id": x["session_id"], "title": x["title"].strip(), "document_identifier": x.get("document_identifier", "")}, sorted_items))
 
-    response = {
-        'statusCode': 200,
-        'headers': {'Access-Control-Allow-Origin': '*'},
-        'body': json.dumps(sorted_items)
-    }
-    return response
+    return json_response(200, sorted_items)
 
 def lambda_handler(event, context):
     try:
@@ -458,37 +352,16 @@ def lambda_handler(event, context):
             return list_sessions_by_user_id(user_id, document_identifier=document_identifier, limit=100)
         elif operation == 'delete_session':
             return delete_session(session_id, user_id)
-        elif operation == 'delete_user_sessions':
-            return delete_user_sessions(user_id)
         else:
-            return {
-                'statusCode': 400,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                'body': json.dumps(f'Operation not found/allowed! Operation Sent: {operation}')
-            }
+            return json_response(400, {'error': f'Operation not found/allowed! Operation Sent: {operation}'})
     except ValidationError as e:
         # A model-level validator reports loc=().
         error_messages = [
             f"{err['loc'][0] if err.get('loc') else 'request'}: {err['msg']}" for err in e.errors()
         ]
-        return {
-            'statusCode': 400,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'body': json.dumps({
-                'error': 'Validation error',
-                'details': error_messages
-            })
-        }
+        return json_response(400, {'error': 'Validation error', 'details': error_messages})
     except ValueError as e:
-        return {
-            'statusCode': 400,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'body': json.dumps({'error': str(e)})
-        }
+        return json_response(400, {'error': str(e)})
     except Exception as e:
         print(f"Unexpected error: {str(e)}")
-        return {
-            'statusCode': 500,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'body': json.dumps('An unexpected error occurred')
-        }
+        return json_response(500, {'error': 'An unexpected error occurred'})

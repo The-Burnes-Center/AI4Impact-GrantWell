@@ -15,22 +15,27 @@
 import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
 import { DynamoDBClient, GetItemCommand, QueryCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { canSeeEveryState, isAdminScope, resolveCallerScope, effectiveStateCode } from 'grantwell-shared';
-import { documentOwnerId } from '../shared/auth.mjs';
-import { putDocumentType } from '../shared/document-types.mjs';
-import { isOwnKey } from '../shared/keys.mjs';
-import { badRequest, conflict, forbidden, notFound, serverError, success, unauthorized } from '../shared/response.mjs';
-import { getS3Client, headObject, signedDownloadUrl, userDocumentsBucket } from '../shared/s3.mjs';
-import { grantFolderName, listLibrary, normalizeEtag } from './supporting-documents.mjs';
 import {
   MAX_REVIEW_NOTE_CHARS,
+  canSeeEveryState,
   cleanDocumentType,
   documentStatuses,
   documentTypeLabel,
+  effectiveStateCode,
+  grantFolderName,
+  isAdminScope,
+  listLibrary,
+  normalizeEtag,
   readRecords,
   relevanceSortKey,
   relevanceStatus,
-} from './document-relevance.mjs';
+  resolveCallerScope,
+  jsonResponse,
+} from 'grantwell-shared';
+import { documentOwnerId } from '../shared/auth.mjs';
+import { putDocumentType } from '../shared/document-types.mjs';
+import { isOwnKey } from '../shared/keys.mjs';
+import { getS3Client, headObject, signedDownloadUrl, userDocumentsBucket } from '../shared/s3.mjs';
 
 const region = process.env.AWS_REGION || 'us-east-1';
 const ddb = new DynamoDBClient({ region });
@@ -77,35 +82,35 @@ async function currentEtag(key) {
 
 async function setType(userId, body) {
   const { key } = body;
-  if (!isOwnKey(key, userId)) return forbidden('You can only describe your own documents');
+  if (!isOwnKey(key, userId)) return jsonResponse(403, { message: 'You can only describe your own documents' });
   const cleaned = cleanDocumentType(body.type, body.description);
-  if (cleaned.error) return badRequest(cleaned.error);
-  if (!(await currentEtag(key))) return notFound('That document is no longer in My documents');
+  if (cleaned.error) return jsonResponse(400, { message: cleaned.error });
+  if (!(await currentEtag(key))) return jsonResponse(404, { message: 'That document is no longer in My documents' });
   await putDocumentType(ddb, table(), userId, key, cleaned);
-  return success({ key, type: cleaned.type, description: cleaned.description ?? undefined, typeLabel: documentTypeLabel(cleaned.type, cleaned.description) });
+  return jsonResponse(200, { key, type: cleaned.type, description: cleaned.description ?? undefined, typeLabel: documentTypeLabel(cleaned.type, cleaned.description) });
 }
 
 async function checkRelevance(userId, body) {
   const grant = grantFolderName(body.documentIdentifier);
-  if (!grant) return badRequest('documentIdentifier is required');
-  if (!Array.isArray(body.documentKeys)) return badRequest('documentKeys must be a list');
+  if (!grant) return jsonResponse(400, { message: 'documentIdentifier is required' });
+  if (!Array.isArray(body.documentKeys)) return jsonResponse(400, { message: 'documentKeys must be a list' });
   const keys = [...new Set(body.documentKeys.filter((k) => isOwnKey(k, userId)))].slice(0, MAX_KEYS);
-  if (!keys.length) return success({ grant, documents: [] });
+  if (!keys.length) return jsonResponse(200, { grant, documents: [] });
   const wanted = new Set(keys);
   const objects = (await listLibrary(getS3Client(), userDocumentsBucket(), userId)).filter((o) => wanted.has(o.key));
   const statuses = await documentStatuses(deps(), { userId, grant, objects, check: body.check !== false });
-  return success({ grant, documents: objects.map((o) => ({ key: o.key, ...statuses.get(o.key) })) });
+  return jsonResponse(200, { grant, documents: objects.map((o) => ({ key: o.key, ...statuses.get(o.key) })) });
 }
 
 async function requestReview(userId, claims, body) {
   const grant = grantFolderName(body.documentIdentifier);
   const { key } = body;
-  if (!grant) return badRequest('documentIdentifier is required');
-  if (!isOwnKey(key, userId)) return forbidden('You can only send your own documents for review');
+  if (!grant) return jsonResponse(400, { message: 'documentIdentifier is required' });
+  if (!isOwnKey(key, userId)) return jsonResponse(403, { message: 'You can only send your own documents for review' });
   const note = cleanNote(body.note);
-  if (note === null) return badRequest(`Keep the note to ${MAX_REVIEW_NOTE_CHARS} characters`);
+  if (note === null) return jsonResponse(400, { message: `Keep the note to ${MAX_REVIEW_NOTE_CHARS} characters` });
   const etag = await currentEtag(key);
-  if (!etag) return notFound('That document is no longer in My documents');
+  if (!etag) return jsonResponse(404, { message: 'That document is no longer in My documents' });
 
   const { doc } = (await readRecords({ ddb, table: table(), userId, grant: null, keys: [key] })).get(key);
   const values = {
@@ -132,10 +137,10 @@ async function requestReview(userId, claims, body) {
       })
     );
     console.log('Document relevance review requested', { grant });
-    return success({ key, ...relevanceStatus(unmarshall(result.Attributes), etag) });
+    return jsonResponse(200, { key, ...relevanceStatus(unmarshall(result.Attributes), etag) });
   } catch (error) {
     if (error?.name === 'ConditionalCheckFailedException') {
-      return conflict('This document has already been sent for review, or it needs checking first.');
+      return jsonResponse(409, { message: 'This document has already been sent for review, or it needs checking first.' });
     }
     throw error;
   }
@@ -189,7 +194,7 @@ async function queryReviews(status, { limit, newestFirst }) {
 
 async function listReviews(event) {
   const scope = adminScope(event);
-  if (!scope) return forbidden('Only admins can review documents');
+  if (!scope) return jsonResponse(403, { message: 'Only admins can review documents' });
   const decided = event.queryStringParameters?.status === 'decided';
   const rows = decided
     ? (await Promise.all(['approved', 'rejected'].map((s) => queryReviews(s, { limit: DECIDED_LIMIT, newestFirst: true }))))
@@ -197,32 +202,32 @@ async function listReviews(event) {
         .sort((a, b) => String(b.decided_at ?? '').localeCompare(String(a.decided_at ?? '')))
     : await queryReviews('pending', { limit: 500, newestFirst: false });
   const visible = rows.filter((row) => inScope(scope, row)).slice(0, decided ? DECIDED_LIMIT : 500);
-  return success({ reviews: visible.map(reviewView) });
+  return jsonResponse(200, { reviews: visible.map(reviewView) });
 }
 
 async function decideReview(event, claims, body) {
   const scope = adminScope(event);
-  if (!scope) return forbidden('Only admins can review documents');
+  if (!scope) return jsonResponse(403, { message: 'Only admins can review documents' });
   const { action, userId, key, grant } = body;
-  if (!['approve', 'reject', 'open'].includes(action)) return badRequest('action must be approve, reject or open');
+  if (!['approve', 'reject', 'open'].includes(action)) return jsonResponse(400, { message: 'action must be approve, reject or open' });
   if (typeof userId !== 'string' || !userId || !isOwnKey(key, userId) || typeof grant !== 'string' || !grant) {
-    return badRequest('userId, key and grant are required');
+    return jsonResponse(400, { message: 'userId, key and grant are required' });
   }
   const found = await ddb.send(
     new GetItemCommand({ TableName: table(), Key: marshall({ user_id: userId, sk: relevanceSortKey(key, grant) }) })
   );
   const row = found.Item ? unmarshall(found.Item) : null;
-  if (!row?.review_status || !inScope(scope, row)) return notFound('No review request for that document');
+  if (!row?.review_status || !inScope(scope, row)) return jsonResponse(404, { message: 'No review request for that document' });
   const admin = String(claims.email || claims['cognito:username'] || '');
 
   if (action === 'open') {
     const url = await signedDownloadUrl({ bucket: userDocumentsBucket(), key, fileName: key.split('/').pop() });
     console.log('Admin opened a document under review', { admin, grant });
-    return success({ url });
+    return jsonResponse(200, { url });
   }
 
   const note = cleanNote(body.note);
-  if (note === null) return badRequest(`Keep the note to ${MAX_REVIEW_NOTE_CHARS} characters`);
+  if (note === null) return jsonResponse(400, { message: `Keep the note to ${MAX_REVIEW_NOTE_CHARS} characters` });
   try {
     const result = await ddb.send(
       new UpdateItemCommand({
@@ -242,9 +247,9 @@ async function decideReview(event, claims, body) {
       })
     );
     console.log('Document relevance review decided', { grant, decision: action });
-    return success({ review: reviewView(unmarshall(result.Attributes)) });
+    return jsonResponse(200, { review: reviewView(unmarshall(result.Attributes)) });
   } catch (error) {
-    if (error?.name === 'ConditionalCheckFailedException') return conflict('This request was already decided.');
+    if (error?.name === 'ConditionalCheckFailedException') return jsonResponse(409, { message: 'This request was already decided.' });
     throw error;
   }
 }
@@ -252,14 +257,14 @@ async function decideReview(event, claims, body) {
 export const handler = async (event) => {
   try {
     const userId = documentOwnerId(event);
-    if (!userId) return unauthorized();
-    if (!table()) return serverError('Document checks are not configured');
+    if (!userId) return jsonResponse(401, { message: 'User not authenticated' });
+    if (!table()) return jsonResponse(500, { message: 'Document checks are not configured' });
     const claims = event.requestContext?.authorizer?.jwt?.claims ?? {};
     const route = event.routeKey ?? '';
     if (route === 'GET /admin/document-reviews') return await listReviews(event);
 
     const body = parseBody(event);
-    if (!body) return badRequest('The request body must be JSON');
+    if (!body) return jsonResponse(400, { message: 'The request body must be JSON' });
     switch (route) {
       case 'POST /user-documents/type':
         return await setType(userId, body);
@@ -270,10 +275,10 @@ export const handler = async (event) => {
       case 'POST /admin/document-reviews':
         return await decideReview(event, claims, body);
       default:
-        return notFound('Unknown route');
+        return jsonResponse(404, { message: 'Unknown route' });
     }
   } catch (error) {
     console.error('Document safeguards request failed:', error?.name, error?.message);
-    return serverError('Unable to complete the request');
+    return jsonResponse(500, { message: 'Unable to complete the request' });
   }
 };

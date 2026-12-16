@@ -3,15 +3,12 @@ import puppeteer from 'puppeteer-core';
 import { S3Client, GetObjectCommand, PutObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { DynamoDBClient, PutItemCommand } from '@aws-sdk/client-dynamodb';
 import { marshall } from '@aws-sdk/util-dynamodb';
-import { randomUUID } from 'crypto';
+import { artifactsBucket, isPendingKey, newReviewItem, pendingDir } from 'grantwell-shared';
 
 const s3Client = new S3Client({ region: process.env.AWS_REGION || 'us-east-1' });
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1' });
-const BUCKET = process.env.BUCKET;
 const REVIEW_TABLE_NAME = process.env.REVIEW_TABLE_NAME;
-const ARTIFACTS_BUCKET = process.env.ARTIFACTS_BUCKET;
-// The staging folder in grantwell-shared (artifacts.mjs), which this function does not load.
-const PENDING_DIR = '_pending';
+const CONVERSION_PREFIX = 'pending-conversion/';
 
 const STUB_MAX_BYTES = 4096;
 const META_REFRESH_RE =
@@ -45,27 +42,7 @@ async function flagForReview(nofoName, errorMessage) {
       new PutItemCommand({
         TableName: REVIEW_TABLE_NAME,
         Item: marshall(
-          {
-            nofo_name: nofoName,
-            review_id: randomUUID(),
-            status: 'pending_review',
-            created_at: new Date().toISOString(),
-            source: 'scraper-dlq',
-            errorMessage,
-            extractedSummary: null,
-            extractedQuestions: null,
-            validationResult: null,
-            qualityScore: 0,
-            retryCount: 0,
-            s3DocumentKey: '',
-            s3RawTextKey: '',
-            documentTextPreview: '',
-            reviewed_by: null,
-            reviewed_at: null,
-            admin_notes: null,
-            corrections: null,
-            adminGuidance: null,
-          },
+          newReviewItem({ nofo_name: nofoName, status: 'pending_review', source: 'html-conversion', errorMessage }),
           { removeUndefinedValues: true }
         ),
       })
@@ -134,7 +111,7 @@ export const handler = async (event) => {
       // Decode the S3 object key - replace + with spaces before decoding (URL form encoding)
       const objectKey = decodeURIComponent((s3Event.object?.key || '').replace(/\+/g, ' '));
 
-      if (!objectKey.startsWith('pending-conversion/') || !objectKey.endsWith('.html')) {
+      if (!objectKey.startsWith(CONVERSION_PREFIX) || !objectKey.endsWith('.html')) {
         console.log(`Skipping ${objectKey}: not an HTML file in pending-conversion/`);
         continue;
       }
@@ -148,7 +125,7 @@ export const handler = async (event) => {
       }
 
       // pending-conversion/_pending/{title}/… is a live grant's new version, which stays staged.
-      const staged = pathParts[1] === PENDING_DIR && pathParts.length > 3;
+      const staged = isPendingKey(objectKey.slice(CONVERSION_PREFIX.length)) && pathParts.length > 3;
       const opportunityTitle = pathParts.slice(staged ? 2 : 1, -1).join('/').replace(/\//g, '-');
 
       const htmlResponse = await s3Client.send(
@@ -196,10 +173,10 @@ export const handler = async (event) => {
         continue;
       }
 
-      const finalPdfKey = `${staged ? `${PENDING_DIR}/` : ''}${opportunityTitle}/NOFO-File-PDF`;
+      const finalPdfKey = `${staged ? pendingDir(opportunityTitle) : `${opportunityTitle}/`}NOFO-File-PDF`;
       await s3Client.send(
         new PutObjectCommand({
-          Bucket: staged ? ARTIFACTS_BUCKET : bucket,
+          Bucket: staged ? artifactsBucket() : bucket,
           Key: finalPdfKey,
           Body: pdfBuffer,
           ContentType: 'application/pdf',

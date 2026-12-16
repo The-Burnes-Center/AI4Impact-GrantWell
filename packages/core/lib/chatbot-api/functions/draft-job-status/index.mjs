@@ -60,24 +60,11 @@ function redactEvent(event) {
  * Handler for the draft generation job status API
  */
 export const handler = async (event) => {
-  const headers = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token',
-    'Access-Control-Allow-Methods': 'OPTIONS,GET',
-    'Content-Type': 'application/json'
-  };
+  // No grantwell-shared layer on this function; the API answers CORS preflight.
+  const headers = { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json' };
   
   try {
     console.log('Event received:', JSON.stringify(redactEvent(event)));
-    
-    // Handle OPTIONS requests (CORS preflight)
-    if (event.requestContext?.http?.method === 'OPTIONS') {
-      return {
-        statusCode: 200,
-        headers,
-        body: JSON.stringify({})
-      };
-    }
     
     // Get job ID from path parameters
     const jobId = event.pathParameters?.jobId;

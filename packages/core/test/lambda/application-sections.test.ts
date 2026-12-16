@@ -48,12 +48,12 @@ beforeAll(async () => {
   vi.stubEnv("SONNET_MODEL_ID", "model-1");
   vi.stubEnv("SUPPORTED_STATES", JSON.stringify([{ code: "MA", name: "Massachusetts" }]));
   const fn = "../../lib/chatbot-api/functions";
-  ({ handler: start } = await import("../../lib/chatbot-api/gateway/api-routes/draft-generation/index.mjs"));
+  ({ handler: start } = await import("../../lib/chatbot-api/functions/draft-generation-api/index.mjs"));
   ({ handler: prepare } = await import(`${fn}/draft-pipeline/prepare/index.mjs`));
   ({ handler: generateSection } = await import(`${fn}/draft-pipeline/generate-section/index.mjs`));
   ({ handler: assemble } = await import(`${fn}/draft-pipeline/assemble/index.mjs`));
   ({ handler: summaryUpdate } = await import(`${fn}/landing-page/nofo-summary-update/index.mjs`));
-  ({ handler: retrieveSummary } = await import(`${fn}/landing-page/retrieveNOFOSummary/index.mjs`));
+  ({ handler: retrieveSummary } = await import(`${fn}/landing-page/retrieve-nofo-summary/index.mjs`));
 });
 
 beforeEach(() => {
@@ -76,6 +76,13 @@ describe("section ids", () => {
 
   it("keep stored ids, and give duplicates and new rows their own", () => {
     expect(withSectionIds(fixture.withIds.input).map((s: { id: string }) => s.id)).toEqual(fixture.withIds.ids);
+  });
+
+  it("merge a keyed row outline first, unlike the Python restore merge", () => {
+    const { sections, sectionOrder, otherOrder, jsOrder } = fixture.keyedOrderMerge;
+    const result = normalizeApplicationSections(sections, sectionOrder, otherOrder);
+    expect(result.sections).toEqual(sections);
+    expect(result.order.map((ref: { id: string }) => ref.id)).toEqual(jsOrder);
   });
 
   it("map an application keyed by name onto the grant's ids, keeping sections the grant no longer lists", () => {
@@ -177,11 +184,11 @@ describe("writing a section", () => {
     } as any);
     s3.on(GetObjectCommand).resolves({ Body: { transformToString: async () => "Grant text." } } as any);
     const out = await generateSection({
-      sectionItem: { id: "need-2", item: "Need", description: "d", index: 2 },
+      sectionItem: { id: "need-2", name: "Need", description: "d", index: 2 },
       documentIdentifier: "Grant A/",
       jobId: "job-1",
       totalSections: 3,
-      sectionNames: ["Need", "Budget", "Need"],
+      outline: [{ id: "need", name: "Need" }, { id: "budget-narrative", name: "Budget" }, { id: "need-2", name: "Need" }],
     });
     expect(out).toEqual({ sectionId: "need-2", sectionName: "Need", status: "completed" });
     const input = ddb.commandCalls(UpdateItemCommand)[0].args[0].input;

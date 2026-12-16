@@ -1,8 +1,8 @@
 import { EXTRACTION_PROMPT } from "./prompts.mjs";
-import { updateProcessingStatus } from "../shared/status.mjs";
+import { setProcessingStage } from "../shared/status.mjs";
 import { readRawText } from "../shared/s3.mjs";
-import { invokeStructuredOutput, isRetryableError } from "../shared/bedrock.mjs";
-import { validateMergedSummary, countItems, isPlaceholderText, SUMMARY_ARRAY_FIELDS } from "../shared/json.mjs";
+import { invokeStructuredOutput, isRetryableError } from "grantwell-shared";
+import { validateMergedSummary, countItems, isPlaceholderText, SUMMARY_ARRAY_FIELDS } from "../shared/summary.mjs";
 import { EXTRACTION_SCHEMA } from "../shared/schemas.mjs";
 
 const SONNET_MODEL = process.env.SONNET_MODEL_ID;
@@ -20,7 +20,7 @@ const SPARSE_MAX_ITEMS = 3;
 export const handler = async (event, context) => {
   const { s3Bucket, rawTextKey, nofoName } = event;
 
-  await updateProcessingStatus(nofoName, "extracting");
+  await setProcessingStage(nofoName, "extracting");
 
   const rawText = await readRawText(s3Bucket, rawTextKey);
   const chunks = rawText.length <= CHUNK_SIZE ? [rawText] : splitIntoChunks(rawText, CHUNK_SIZE, CHUNK_OVERLAP);

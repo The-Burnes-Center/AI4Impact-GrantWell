@@ -3,19 +3,18 @@ import {
   QueryCommand,
   ScanCommand,
 } from "@aws-sdk/client-dynamodb";
-import {
-  CognitoIdentityProviderClient,
-  ListUsersCommand,
-} from "@aws-sdk/client-cognito-identity-provider";
+import { CognitoIdentityProviderClient } from "@aws-sdk/client-cognito-identity-provider";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import {
+  effectiveStateCode,
+  getSupportedStateCodes,
+  jsonResponse,
+  listCognitoUsers,
+  PROFILE_SK,
   requireAdmin,
   resolveCallerScope,
-  getSupportedStateCodes,
   stateNameFromCode,
-  effectiveStateCode,
   supportedStateCode,
-  PROFILE_SK,
 } from "grantwell-shared";
 
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || "us-east-1" });
@@ -40,22 +39,12 @@ const DRAFT_FUNNEL_STAGES = [
   "submitted",
 ];
 
-const headers = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token",
-  "Access-Control-Allow-Methods": "OPTIONS,GET",
-  "Content-Type": "application/json",
-};
-
 export const handler = async (event) => {
-  if (event.requestContext?.http?.method === "OPTIONS") {
-    return respond(200, {});
-  }
   const forbidden = requireAdmin(event);
   if (forbidden) return forbidden;
 
   if (!TABLE_NAME) {
-    return respond(500, { message: "Analytics is not configured" });
+    return jsonResponse(500, { message: "Analytics is not configured" });
   }
 
   try {
@@ -88,7 +77,7 @@ export const handler = async (event) => {
       ? drafts.filter((d) => (profileByUser.get(d.user_id)?.state || "") === stateFilter)
       : drafts;
 
-    return respond(200, {
+    return jsonResponse(200, {
       window: windowDays,
       generatedAt: new Date().toISOString(),
       usersByState: buildUsersByState(registered, scopedProfiles, windowDays, stateFilter),
@@ -106,7 +95,7 @@ export const handler = async (event) => {
     });
   } catch (error) {
     console.error("Analytics error:", error);
-    return respond(500, { message: error?.message || "Analytics request failed" });
+    return jsonResponse(500, { message: error?.message || "Analytics request failed" });
   }
 };
 
@@ -222,28 +211,16 @@ async function scanDraftStatuses() {
 async function countRegisteredByState() {
   if (!USER_POOL_ID) return {};
   const counts = {};
-  let paginationToken;
-  let pages = 0;
-  do {
-    const response = await cognitoClient.send(
-      new ListUsersCommand({
-        UserPoolId: USER_POOL_ID,
-        Limit: 60,
-        ...(paginationToken ? { PaginationToken: paginationToken } : {}),
-      })
+  const { users, truncated } = await listCognitoUsers(cognitoClient, USER_POOL_ID, { maxPages: MAX_LIST_PAGES });
+  for (const user of users) {
+    const attrs = Object.fromEntries(
+      (user.Attributes || []).map((a) => [a.Name, a.Value || ""])
     );
-    for (const user of response.Users || []) {
-      const attrs = Object.fromEntries(
-        (user.Attributes || []).map((a) => [a.Name, a.Value || ""])
-      );
-      const state = effectiveStateCode(attrs["custom:state"]);
-      const key = state || "UNASSIGNED";
-      counts[key] = (counts[key] || 0) + 1;
-    }
-    paginationToken = response.PaginationToken;
-    pages += 1;
-  } while (paginationToken && pages < MAX_LIST_PAGES);
-  if (pages >= MAX_LIST_PAGES && paginationToken) {
+    const state = effectiveStateCode(attrs["custom:state"]);
+    const key = state || "UNASSIGNED";
+    counts[key] = (counts[key] || 0) + 1;
+  }
+  if (truncated) {
     console.warn(`countRegisteredByState hit the ${MAX_LIST_PAGES}-page cap; counts may be truncated.`);
   }
   return counts;
@@ -359,8 +336,4 @@ function lastNDays(n) {
     days.push(d.toISOString().slice(0, 10));
   }
   return days;
-}
-
-function respond(statusCode, body) {
-  return { statusCode, headers, body: JSON.stringify(body) };
 }

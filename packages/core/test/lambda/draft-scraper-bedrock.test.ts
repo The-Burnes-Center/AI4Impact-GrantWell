@@ -1,67 +1,19 @@
+import { mockClient } from "aws-sdk-client-mock";
+import { BedrockAgentRuntimeClient, RetrieveCommand } from "@aws-sdk/client-bedrock-agent-runtime";
+import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedrock-runtime";
+import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
+import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { BASE_ENV, stubEnv } from "./handler-harness";
 
-const bedrock = vi.hoisted(() => ({ inputs: [] as any[], responses: [] as any[] }));
-const s3 = vi.hoisted(() => ({ puts: [] as any[] }));
+vi.mock("../../lib/chatbot-api/functions/nofo-scraper/opportunity-processor/download.mjs", () => import("../fetch-backed-download"));
 
-vi.mock("../lib/chatbot-api/functions/nofo-scraper/opportunity-processor/download.mjs", () => import("./fetch-backed-download"));
-vi.mock("@aws-sdk/client-bedrock-runtime", () => ({
-  BedrockRuntimeClient: class {
-    async send(cmd: any) {
-      bedrock.inputs.push(cmd.input);
-      const next = bedrock.responses.shift();
-      if (!next) throw new Error("no queued Bedrock response");
-      return { body: new TextEncoder().encode(JSON.stringify(next)) };
-    }
-  },
-  InvokeModelCommand: class {
-    constructor(public input: any) {}
-  },
-}));
-vi.mock("@aws-sdk/client-bedrock-agent-runtime", () => ({
-  BedrockAgentRuntimeClient: class {
-    async send() {
-      return { retrievalResults: [] };
-    }
-  },
-  RetrieveCommand: class {
-    constructor(public input: any) {}
-  },
-}));
-vi.mock("@aws-sdk/client-dynamodb", () => ({
-  DynamoDBClient: class {
-    async send() {
-      return {};
-    }
-  },
-  UpdateItemCommand: class {},
-  GetItemCommand: class {},
-  PutItemCommand: class {},
-}));
-vi.mock("@aws-sdk/util-dynamodb", () => ({ marshall: (x: any) => x, unmarshall: (x: any) => x }));
-vi.mock("@aws-sdk/client-s3", () => ({
-  S3Client: class {
-    async send(cmd: any) {
-      if (cmd.kind === "put") s3.puts.push(cmd.input);
-      if (cmd.kind === "get") {
-        if (!cmd.input.Key.endsWith("/raw-text.txt")) throw Object.assign(new Error("NoSuchKey"), { name: "NoSuchKey" });
-        return { Body: { transformToString: async () => "Section 2. The project narrative must describe need." } };
-      }
-      return {};
-    }
-  },
-  GetObjectCommand: class {
-    kind = "get";
-    constructor(public input: any) {}
-  },
-  PutObjectCommand: class {
-    kind = "put";
-    constructor(public input: any) {}
-  },
-  ListObjectsV2Command: class {
-    kind = "list";
-    constructor(public input: any) {}
-  },
-}));
+const bedrockClient = mockClient(BedrockRuntimeClient);
+const agentClient = mockClient(BedrockAgentRuntimeClient);
+const ddbClient = mockClient(DynamoDBClient);
+const s3Client = mockClient(S3Client);
+const bedrock = { inputs: [] as any[], responses: [] as any[] };
+const s3 = { puts: [] as any[] };
 
 const UNSUPPORTED = [
   "minLength", "maxLength", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
@@ -134,21 +86,42 @@ let generateSection: (event: any) => Promise<any>;
 let processOpportunities: (event: any) => Promise<{ batchItemFailures: any[] }>;
 
 beforeAll(async () => {
-  process.env.SONNET_MODEL_ID = "arn:aws:bedrock:us-east-1:111111111111:application-inference-profile/sonnet";
-  process.env.HAIKU_MODEL_ID = "arn:aws:bedrock:us-east-1:111111111111:application-inference-profile/haiku";
-  process.env.GRANTS_GOV_API_KEY = "key";
-  process.env.BUCKET = "bucket";
-  process.env.ARTIFACTS_BUCKET = "artifacts";
-  delete process.env.DRAFT_GENERATION_JOBS_TABLE_NAME;
-  delete process.env.ENABLE_DYNAMODB_CACHE;
-  ({ handler: generateSection } = await import("../lib/chatbot-api/functions/draft-pipeline/generate-section/index.mjs"));
-  ({ handler: processOpportunities } = await import("../lib/chatbot-api/functions/nofo-scraper/opportunity-processor/index.mjs"));
+  stubEnv({
+    ...BASE_ENV,
+    SONNET_MODEL_ID: "arn:aws:bedrock:us-east-1:111111111111:application-inference-profile/sonnet",
+    HAIKU_MODEL_ID: "arn:aws:bedrock:us-east-1:111111111111:application-inference-profile/haiku",
+    GRANTS_GOV_API_KEY: "key",
+    BUCKET: "bucket",
+    ARTIFACTS_BUCKET: "artifacts",
+  });
+  vi.stubEnv("DRAFT_GENERATION_JOBS_TABLE_NAME", undefined);
+  ({ handler: generateSection } = await import("../../lib/chatbot-api/functions/draft-pipeline/generate-section/index.mjs"));
+  ({ handler: processOpportunities } = await import("../../lib/chatbot-api/functions/nofo-scraper/opportunity-processor/index.mjs"));
 });
 
 beforeEach(() => {
   bedrock.inputs = [];
   bedrock.responses = [];
   s3.puts = [];
+  for (const m of [bedrockClient, agentClient, ddbClient, s3Client]) m.reset();
+  bedrockClient.on(InvokeModelCommand).callsFake(async (input) => {
+    bedrock.inputs.push(input);
+    const next = bedrock.responses.shift();
+    if (!next) throw new Error("no queued Bedrock response");
+    if (next instanceof Error) throw next;
+    return { body: new TextEncoder().encode(JSON.stringify(next)) };
+  });
+  agentClient.on(RetrieveCommand).resolves({ retrievalResults: [] });
+  ddbClient.onAnyCommand().resolves({});
+  s3Client.onAnyCommand().resolves({});
+  s3Client.on(PutObjectCommand).callsFake(async (input) => {
+    s3.puts.push(input);
+    return {};
+  });
+  s3Client.on(GetObjectCommand).callsFake(async (input) => {
+    if (!input.Key.endsWith("/raw-text.txt")) throw Object.assign(new Error("NoSuchKey"), { name: "NoSuchKey" });
+    return { Body: { transformToString: async () => "Section 2. The project narrative must describe need." } };
+  });
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -158,6 +131,7 @@ beforeEach(() => {
 const sectionEvent = (description = "Describe the project need. Not to exceed 2 pages.") => ({
   sectionItem: { item: "Project Narrative", description, index: 0 },
   jobId: "job-1",
+  documentIdentifier: "Rural Roads Program/",
   query: "Draft it",
   projectBasics: { name: "Rural Roads" },
   questionnaire: {},
@@ -200,12 +174,24 @@ describe("draft generate-section on Sonnet 5.5", () => {
 
   it("throws on a refusal, naming the category", async () => {
     bedrock.responses.push(refusal);
-    await expect(generateSection(sectionEvent())).rejects.toThrow(/declined.*general_harms/);
+    await expect(generateSection(sectionEvent())).rejects.toThrow(/refused.*general_harms/);
   });
 
   it("throws on truncation instead of saving partial output", async () => {
     bedrock.responses.push({ ...truncated, usage: { output_tokens: 6000 } });
-    await expect(generateSection(sectionEvent())).rejects.toThrow(/token ceiling/);
+    await expect(generateSection(sectionEvent())).rejects.toThrow(/truncated at max_tokens/);
+  });
+
+  it("logs the section's token use", async () => {
+    bedrock.responses.push({ ...reply({ content: "Body text" }), usage: { input_tokens: 900, cache_read_input_tokens: 800, output_tokens: 40 } });
+    await generateSection(sectionEvent());
+    expect(console.log).toHaveBeenCalledWith('GenerateSection: section "Project Narrative" tokens in=900 cacheRead=800 cacheWrite=0 out=40');
+  });
+
+  it("leaves a throttled section to the state machine's retry", async () => {
+    bedrock.responses.push(Object.assign(new Error("slow down"), { name: "ThrottlingException" }));
+    await expect(generateSection(sectionEvent())).rejects.toMatchObject({ name: "ThrottlingException" });
+    expect(bedrock.inputs).toHaveLength(1);
   });
 
   it("throws when no text block comes back", async () => {

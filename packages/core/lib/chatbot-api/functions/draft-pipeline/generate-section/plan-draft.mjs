@@ -12,6 +12,7 @@ import {
   numberedQuestions,
   parseMatch,
   planSections,
+  sectionTitle,
   SUMMARY_TITLE,
 } from './material-match.mjs';
 
@@ -36,7 +37,7 @@ export async function planDraft(state, deps) {
     plan = planSections(sections, verdicts, { priorMain });
     for (const s of sections) {
       const v = verdicts.get(s.id);
-      console.log(`Plan: "${s.item}" summary=${v.summary} material=${v.material} sources=${JSON.stringify(v.sources)}`);
+      console.log(`Plan: "${sectionTitle(s)}" summary=${v.summary} material=${v.material} sources=${JSON.stringify(v.sources)}`);
     }
   } catch (error) {
     console.warn(`Plan: the material check failed (${error?.name}: ${error?.message}); drafting every section`);
@@ -49,7 +50,7 @@ export async function planDraft(state, deps) {
       (Object.keys(plan.sectionsSkipped).length ? `; skips ${Object.keys(plan.sectionsSkipped).join(', ')}` : '')
   );
   await deps.saveJobPlan({
-    sectionNames: sections.map((s) => s.item),
+    sectionNames: sections.map(sectionTitle),
     sectionIds: sections.map((s) => s.id),
     totalSections: drafting.length,
     sectionsSkipped: plan.sectionsSkipped,

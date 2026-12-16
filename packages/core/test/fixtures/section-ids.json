@@ -18,5 +18,12 @@
       { "item": "Renamed later", "id": "kept-id" }
     ],
     "ids": ["statement-of-need", "kept-id", "statement-of-need-2", "goals-objectives", "renamed-later"]
+  },
+  "keyedOrderMerge": {
+    "sections": { "need": "A", "annex": "B" },
+    "sectionOrder": [{ "id": "annex", "name": "Annex" }, { "id": "need", "name": "Statement of Need" }],
+    "otherOrder": [{ "id": "need", "name": "Statement of Need" }, { "id": "goals", "name": "Goals" }],
+    "jsOrder": ["need", "goals", "annex"],
+    "pythonOrder": ["annex", "need", "goals"]
   }
 }

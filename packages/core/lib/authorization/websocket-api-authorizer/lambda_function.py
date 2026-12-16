@@ -41,11 +41,10 @@ def lambda_handler(event, context):
             raise Exception("Wrong audience")
                 
         principalId = claims['sub']
-        role = claims.get('custom:role','')
 
         policy_document = {
             'principalId': principalId,
-            'context' : {"role" : role, "userId": principalId},
+            'context': {"userId": principalId},
             'policyDocument': {
                 'Version': '2012-10-17',
                 'Statement': [{

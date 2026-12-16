@@ -112,8 +112,9 @@ describe("NOFO pipeline dispatcher", () => {
 
     await handler({ Records: [sqsRecord("m1", "Grant/NOFO-File-PDF")] });
 
-    const superseded = updates().filter((u) => u.TableName === "reviews").map((u) => unmarshall(u.Key!).review_id);
-    expect(superseded).toEqual(["r1"]);
+    const superseded = updates().filter((u) => u.TableName === "reviews");
+    expect(superseded.map((u) => unmarshall(u.Key!).review_id)).toEqual(["r1"]);
+    expect(unmarshall(superseded[0].ExpressionAttributeValues!)).toEqual({ ":status": "superseded", ":notes": "Superseded by reprocessing" });
   });
 
   describe("a grant that is already live", () => {

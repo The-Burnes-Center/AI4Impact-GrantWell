@@ -8,6 +8,8 @@
 
 import { createRequire } from 'module';
 import {
+  corsHeaders,
+  jsonResponse,
   markdownToContentHtml,
   sanitizeContentHtml,
   recordEvent,
@@ -178,19 +180,11 @@ export const handler = async (event) => {
     const draftData = coverDraftData(body.draftData || {}, body.includeContactDetails);
 
     if (!draftData || Object.keys(draftData).length === 0) {
-      return {
-        statusCode: 400,
-        headers: { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ error: 'draftData is required' }),
-      };
+      return jsonResponse(400, { error: 'draftData is required' });
     }
 
     if (!draftData.sections || Object.keys(draftData.sections).length === 0) {
-      return {
-        statusCode: 400,
-        headers: { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ error: 'draftData.sections is required' }),
-      };
+      return jsonResponse(400, { error: 'draftData.sections is required' });
     }
 
     console.log('Generating HTML from draft data');
@@ -225,9 +219,7 @@ export const handler = async (event) => {
     return {
       statusCode: 200,
       headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': 'Content-Type',
-        'Access-Control-Allow-Methods': 'POST, OPTIONS',
+        ...corsHeaders,
         'Content-Type':
           'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         'Content-Disposition': 'attachment; filename="grant-application.docx"',
@@ -237,10 +229,6 @@ export const handler = async (event) => {
     };
   } catch (error) {
     console.error('Error generating DOCX:', error);
-    return {
-      statusCode: 500,
-      headers: { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ error: 'Failed to generate DOCX', message: error.message }),
-    };
+    return jsonResponse(500, { error: 'Failed to generate DOCX', message: error.message });
   }
 };

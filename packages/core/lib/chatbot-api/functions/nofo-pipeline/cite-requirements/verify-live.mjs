@@ -14,7 +14,7 @@ import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { putArtifact } from "grantwell-shared";
 import { pageMapKey, pageStartsFrom } from "../extract-text/page-map.mjs";
 import { findDocumentKey, readOptional } from "../shared/s3.mjs";
-import { safeJsonParse } from "../shared/json.mjs";
+import { safeJsonParse } from "../shared/summary.mjs";
 import { LIVE_STATUSES } from "../shared/live.mjs";
 import { readMetadataRow } from "../shared/status.mjs";
 import { CITATIONS_FILE, itemsHash, requirementItems } from "../shared/cite.mjs";

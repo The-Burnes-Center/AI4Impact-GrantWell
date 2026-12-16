@@ -1,9 +1,7 @@
 import { S3Client, DeleteObjectCommand } from '@aws-sdk/client-s3';
-import { DynamoDBClient, DeleteItemCommand, GetItemCommand } from '@aws-sdk/client-dynamodb';
-import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { requireAdmin, nofoEditDenial, deleteArtifacts, deletePending, listKeys } from 'grantwell-shared';
-
-const scopeDeps = { client: new DynamoDBClient(), GetItemCommand, marshall, unmarshall };
+import { DynamoDBClient, DeleteItemCommand } from '@aws-sdk/client-dynamodb';
+import { marshall } from '@aws-sdk/util-dynamodb';
+import { requireAdmin, grantEditDenial, deleteArtifacts, deletePending, jsonResponse, listKeys } from 'grantwell-shared';
 
 export const handler = async (event) => {
   const s3Bucket = process.env.BUCKET;
@@ -19,14 +17,10 @@ export const handler = async (event) => {
     const { nofoName } = requestBody;
 
     if (!nofoName) {
-      return {
-        statusCode: 400,
-        headers: { 'Access-Control-Allow-Origin': '*' },
-        body: JSON.stringify({ message: "Missing 'nofoName' in request body" }),
-      };
+      return jsonResponse(400, { message: "Missing 'nofoName' in request body" });
     }
 
-    const denied = await nofoEditDenial(event, scopeDeps, tableName, nofoName);
+    const denied = await grantEditDenial(event, tableName, nofoName);
     if (denied) return denied;
 
     // DynamoDB may store names with "/" but S3 uses "-", so try both.
@@ -49,53 +43,30 @@ export const handler = async (event) => {
     // Always remove the DynamoDB row even when S3 has no objects: the dashboard
     // lists NOFOs from DynamoDB, so an orphaned metadata row (S3 already gone)
     // would otherwise be undeletable — every retry 404s before reaching this step.
-    const enableDynamoDBCache = process.env.ENABLE_DYNAMODB_CACHE === 'true';
     let dynamoDeleted = false;
-
-    if (enableDynamoDBCache && tableName) {
-      try {
-        const dynamoClient = new DynamoDBClient();
-        const deleteCommand = new DeleteItemCommand({
-          TableName: tableName,
-          Key: marshall({
-            nofo_name: nofoName,
-          }),
-          ReturnValues: 'ALL_OLD',
-        });
-
-        const deleteResult = await dynamoClient.send(deleteCommand);
-        dynamoDeleted = Boolean(deleteResult.Attributes);
-        console.log(`Deleted NOFO '${nofoName}' from DynamoDB (existed: ${dynamoDeleted})`);
-      } catch (dynamoError) {
-        console.error(`Failed to delete from DynamoDB for '${nofoName}' (non-critical):`, dynamoError);
-      }
+    try {
+      const deleteResult = await new DynamoDBClient().send(new DeleteItemCommand({
+        TableName: tableName,
+        Key: marshall({ nofo_name: nofoName }),
+        ReturnValues: 'ALL_OLD',
+      }));
+      dynamoDeleted = Boolean(deleteResult.Attributes);
+      console.log(`Deleted NOFO '${nofoName}' from DynamoDB (existed: ${dynamoDeleted})`);
+    } catch (dynamoError) {
+      console.error(`Failed to delete from DynamoDB for '${nofoName}' (non-critical):`, dynamoError);
     }
 
     if (keys.length === 0 && artifactCount === 0 && !dynamoDeleted) {
-      return {
-        statusCode: 404,
-        headers: { 'Access-Control-Allow-Origin': '*' },
-        body: JSON.stringify({ message: `Folder '${nofoName}' not found or already deleted` }),
-      };
+      return jsonResponse(404, { message: `Grant '${nofoName}' not found or already deleted` });
     }
 
-    return {
-      statusCode: 200,
-      headers: { 'Access-Control-Allow-Origin': '*' },
-      body: JSON.stringify({
-        message: `Successfully deleted folder '${nofoName}' and all its contents (${keys.length} objects)`,
-      }),
-    };
+    return jsonResponse(200, { message: `Deleted grant '${nofoName}'` });
   } catch (error) {
     console.error("Error deleting NOFO folder:", error);
 
-    return {
-      statusCode: 500,
-      headers: { 'Access-Control-Allow-Origin': '*' },
-      body: JSON.stringify({
-        message: 'Failed to delete grant. Internal Server Error.',
-        error: error.message,
-      }),
-    };
+    return jsonResponse(500, {
+      message: 'Failed to delete grant. Internal Server Error.',
+      error: error.message,
+    });
   }
 }; 

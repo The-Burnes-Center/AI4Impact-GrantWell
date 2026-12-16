@@ -1,5 +1,6 @@
 import { mockClient } from "aws-sdk-client-mock";
 import { DynamoDBClient, PutItemCommand } from "@aws-sdk/client-dynamodb";
+import { unmarshall } from "@aws-sdk/util-dynamodb";
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -36,6 +37,7 @@ const ddb = mockClient(DynamoDBClient);
 let handler: (event: any) => Promise<unknown>;
 beforeAll(async () => {
   vi.stubEnv("BUCKET", "nofos");
+  vi.stubEnv("ARTIFACTS_BUCKET", "grant-artifacts");
   vi.stubEnv("REVIEW_TABLE_NAME", "reviews");
   vi.stubEnv("AWS_REGION", "us-east-1");
   vi.stubEnv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE");
@@ -59,9 +61,9 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
-const convert = () =>
+const convert = (key = "pending-conversion/Bridge+Grant/NOFO-File-HTML.html") =>
   handler({
-    Records: [{ s3: { bucket: { name: "nofos" }, object: { key: "pending-conversion/Bridge+Grant/NOFO-File-HTML.html" } } }],
+    Records: [{ s3: { bucket: { name: "nofos" }, object: { key } } }],
   });
 
 describe("scraped HTML to PDF", () => {
@@ -99,6 +101,35 @@ describe("scraped HTML to PDF", () => {
       Key: "Bridge Grant/NOFO-File-PDF",
       ContentType: "application/pdf",
     });
+    expect(s3.commandCalls(DeleteObjectCommand)[0].args[0].input.Key).toBe("pending-conversion/Bridge Grant/NOFO-File-HTML.html");
+  });
+
+  it("stages a live grant's new version under _pending/ in the artifacts bucket", async () => {
+    await convert("pending-conversion/_pending/Bridge+Grant/NOFO-File-HTML.html");
+    expect(s3.commandCalls(PutObjectCommand)[0].args[0].input).toMatchObject({
+      Bucket: "grant-artifacts",
+      Key: "_pending/Bridge Grant/NOFO-File-PDF",
+    });
+  });
+
+  it("flags a redirect stub for review as an HTML conversion failure", async () => {
+    s3.on(GetObjectCommand).resolves({
+      Body: (async function* () {
+        yield Buffer.from('<html><head><meta http-equiv="refresh" content="0; url=https://agency.gov/notice"></head><body></body></html>');
+      })() as any,
+    });
+    await convert();
+    const row = unmarshall(ddb.commandCalls(PutItemCommand)[0].args[0].input.Item!);
+    expect(row).toMatchObject({
+      nofo_name: "Bridge Grant",
+      status: "pending_review",
+      source: "html-conversion",
+      extractedSummary: null,
+      admin_notes: null,
+    });
+    expect(row.errorMessage).toMatch(/redirect stub/);
+    expect(row.review_id).toEqual(expect.any(String));
+    expect(s3.commandCalls(PutObjectCommand)).toHaveLength(0);
     expect(s3.commandCalls(DeleteObjectCommand)[0].args[0].input.Key).toBe("pending-conversion/Bridge Grant/NOFO-File-HTML.html");
   });
 });

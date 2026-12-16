@@ -4,7 +4,7 @@ import {
   UpdateItemCommand,
 } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
-import { callerIdentity, httpError, parseJsonBody, profileKey, touchLastActive } from "grantwell-shared";
+import { callerIdentity, httpError, jsonResponse, parseJsonBody, profileKey, touchLastActive } from "grantwell-shared";
 
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || "us-east-1" });
 
@@ -19,20 +19,10 @@ const FORM = process.env.PROFILE_FORM ? JSON.parse(process.env.PROFILE_FORM) : n
 const MAX_RECENTLY_VIEWED = 6;
 const MAX_RECENTLY_VIEWED_INPUT = 25;
 
-const headers = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token",
-  "Access-Control-Allow-Methods": "OPTIONS,GET,PUT",
-  "Content-Type": "application/json",
-};
-
 export const handler = async (event) => {
   try {
-    if (event.requestContext?.http?.method === "OPTIONS") {
-      return respond(200, {});
-    }
     if (!TABLE_NAME) {
-      return respond(500, { message: "User profile is not configured" });
+      return jsonResponse(500, { message: "User profile is not configured" });
     }
 
     const { userId, state } = callerIdentity(event);
@@ -42,7 +32,7 @@ export const handler = async (event) => {
 
     if (isRecentlyViewed) {
       if (method === "GET") {
-        return respond(200, { items: await getRecentlyViewed(userId) });
+        return jsonResponse(200, { items: await getRecentlyViewed(userId) });
       }
       if (method === "PUT") {
         const body = parseJsonBody(event.body);
@@ -52,26 +42,26 @@ export const handler = async (event) => {
             ? incoming.slice(0, MAX_RECENTLY_VIEWED)
             : mergeRecentlyViewed(incoming, await getRecentlyViewed(userId));
         await putRecentlyViewed(userId, items);
-        return respond(200, { items });
+        return jsonResponse(200, { items });
       }
-      return respond(405, { message: "Method not allowed" });
+      return jsonResponse(405, { message: "Method not allowed" });
     }
 
     if (method === "GET") {
       // Reading the profile is a real sign of life; keep last_active fresh here.
       await touchLastActive(userId, state);
-      return respond(200, await getProfile(userId));
+      return jsonResponse(200, await getProfile(userId));
     }
     if (method === "PUT") {
       const body = parseJsonBody(event.body);
       const fields = validateProfile(body);
       await putProfile(userId, { ...fields, state });
-      return respond(200, await getProfile(userId));
+      return jsonResponse(200, await getProfile(userId));
     }
-    return respond(405, { message: "Method not allowed" });
+    return jsonResponse(405, { message: "Method not allowed" });
   } catch (error) {
     console.error("User profile error:", error);
-    return respond(error?.statusCode || 500, {
+    return jsonResponse(error?.statusCode || 500, {
       message: error?.message || "User profile request failed",
     });
   }
@@ -282,8 +272,4 @@ async function putRecentlyViewed(userId, items) {
       ),
     })
   );
-}
-
-function respond(statusCode, body) {
-  return { statusCode, headers, body: JSON.stringify(body) };
 }

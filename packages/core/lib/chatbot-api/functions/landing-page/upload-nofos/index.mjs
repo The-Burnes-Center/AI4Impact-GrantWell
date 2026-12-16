@@ -1,13 +1,14 @@
 import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
-import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
+import { DynamoDBClient, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
+import { marshall } from "@aws-sdk/util-dynamodb";
 import {
   artifactsBucket,
-  nofoEditDenial,
-  canEditAnyNofo,
+  assertCanEditGrant,
+  grantEditDenial,
   canSeeEveryState,
   grantNameProblem,
+  jsonResponse,
   pendingDir,
   resolveCallerScope,
   stagesNewVersion,
@@ -40,8 +41,6 @@ const s3 = new S3Client({
 });
 
 const ddb = new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1' });
-const scopeDeps = { client: ddb, GetItemCommand, marshall, unmarshall };
-
 // `keepScope`: an existing row's scope and state must already be the ones being written.
 async function recordScopeInMetadataTable(documentIdentifier, scope, stateCode, keepScope) {
   const tableName = process.env.NOFO_METADATA_TABLE_NAME;
@@ -93,63 +92,27 @@ async function recordScopeInMetadataTable(documentIdentifier, scope, stateCode, 
   }
 }
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers":
-    "Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token",
-  "Access-Control-Allow-Methods": "OPTIONS,POST",
-};
-
-function respond(statusCode, body) {
-  return {
-    statusCode,
-    headers: { ...corsHeaders, "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  };
-}
-
-function assertCanUpload(callerScope, scope, state) {
-  if (canEditAnyNofo(callerScope)) return;
-  if (callerScope.role === "stateAdmin") {
-    if (scope === "state" && state === callerScope.state) return;
-    const err = new Error(
-      scope === "federal"
-        ? "State admins cannot upload federal grants."
-        : "State admins can only upload grants for their own state."
-    );
-    err.statusCode = 403;
-    throw err;
-  }
-  const err = new Error("Not authorized to upload grants.");
-  err.statusCode = 403;
-  throw err;
-}
-
 export const handler = async (event) => {
   try {
-    if (event?.requestContext?.http?.method === "OPTIONS") {
-      return respond(200, {});
-    }
-
     const body = event.body ? JSON.parse(event.body) : {};
     const { fileName, fileType } = body;
     if (!fileName || !fileType) {
-      return respond(400, { message: "fileName and fileType are required" });
+      return jsonResponse(400, { message: "fileName and fileType are required" });
     }
 
     if (!isSafeKey(fileName)) {
-      return respond(400, {
+      return jsonResponse(400, {
         message:
           "Invalid fileName: must match '<folder>/NOFO-File-(PDF|TXT|DOCX)' with safe characters",
       });
     }
     if (!ALLOWED_CONTENT_TYPES.has(fileType)) {
-      return respond(400, { message: "Unsupported fileType" });
+      return jsonResponse(400, { message: "Unsupported fileType" });
     }
 
     const scope = String(body.scope || "").trim().toLowerCase();
     if (scope !== "federal" && scope !== "state") {
-      return respond(400, {
+      return jsonResponse(400, {
         message: "scope must be 'federal' or 'state'",
       });
     }
@@ -158,14 +121,14 @@ export const handler = async (event) => {
     if (scope === "state") {
       stateCode = supportedStateCode(body.state);
       if (!stateCode) {
-        return respond(400, {
+        return jsonResponse(400, {
           message: "state must be a supported state code when scope=state",
         });
       }
     }
 
     const callerScope = resolveCallerScope(event);
-    assertCanUpload(callerScope, scope, stateCode);
+    assertCanEditGrant(callerScope, scope, stateCode, "upload");
 
     const bucket = process.env.BUCKET;
 
@@ -177,8 +140,8 @@ export const handler = async (event) => {
 
     const keepScope = !canSeeEveryState(callerScope);
     if (keepScope) {
-      const denied = await nofoEditDenial(
-        event, scopeDeps, process.env.NOFO_METADATA_TABLE_NAME, documentIdentifier, { allowMissingRow: true }
+      const denied = await grantEditDenial(
+        event, process.env.NOFO_METADATA_TABLE_NAME, documentIdentifier, { allowMissingRow: true }
       );
       if (denied) return denied;
     }
@@ -221,11 +184,11 @@ export const handler = async (event) => {
       { expiresIn: URL_EXPIRATION_SECONDS }
     );
 
-    return respond(200, { signedUrl });
+    return jsonResponse(200, { signedUrl });
   } catch (error) {
     console.error("Error generating upload URL:", error);
     const statusCode = error?.statusCode || 500;
-    return respond(statusCode, {
+    return jsonResponse(statusCode, {
       message:
         statusCode === 500
           ? "An error occurred while generating the upload URL"

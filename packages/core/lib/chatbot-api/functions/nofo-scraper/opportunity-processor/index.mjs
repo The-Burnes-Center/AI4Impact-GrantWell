@@ -22,13 +22,11 @@ import {
   HAIKU_MODEL_ID,
 } from '../shared/utils.mjs';
 import { downloadFile } from './download.mjs';
+import { GRANT_KEYWORDS, PENDING_PREFIX, stagesNewVersion } from 'grantwell-shared';
 
 const API_KEY = process.env.GRANTS_GOV_API_KEY;
 const S3_BUCKET = process.env.BUCKET;
 const ARTIFACTS_BUCKET = process.env.ARTIFACTS_BUCKET;
-// As in grantwell-shared (artifacts.mjs), which this function does not load.
-const PENDING_PREFIX = '_pending/';
-const LIVE_STATUSES = ['active', 'archived'];
 const METADATA_TABLE = process.env.NOFO_METADATA_TABLE_NAME;
 
 const s3Client = new S3Client({ region: process.env.AWS_REGION || 'us-east-1' });
@@ -288,11 +286,6 @@ function htmlToText(html) {
     .replace(/\s+/g, ' ')
     .trim();
 }
-
-const GRANT_KEYWORDS = [
-  'grant', 'funding', 'applicant', 'eligib', 'award', 'nofo', 'notice',
-  'opportunity', 'program', 'federal', 'application', 'deadline', 'narrative', 'budget',
-];
 
 // Loose keywords ("award", "application", "program") appear in the navigation
 // menus of every agency site, so they can't distinguish a real NOFO from chrome.
@@ -622,7 +615,7 @@ export const handler = async (event) => {
       const contentChanged = newHash !== storedHash;
       // An update of a grant that may be live is staged, so its published files stay up until
       // the new version passes or is approved. An unreadable row counts as live.
-      const staged = existingItem === undefined || LIVE_STATUSES.includes(existingItem?.status);
+      const staged = existingItem === undefined || stagesNewVersion(existingItem?.status);
       const folder = staged ? `${PENDING_PREFIX}${folderName}` : folderName;
       let s3Key;
       let contentType;
@@ -634,7 +627,7 @@ export const handler = async (event) => {
         s3Key = `${folder}/NOFO-File-TXT`;
         contentType = 'text/plain; charset=utf-8';
       } else if (resolved.kind === 'docx') {
-        // docx-to-text-converter replaces it with NOFO-File-TXT, which starts the pipeline.
+        // The docx-to-text converter replaces it with NOFO-File-TXT, which starts the pipeline.
         s3Key = `${folder}/NOFO-File-DOCX`;
         contentType = DOCX_CONTENT_TYPE;
       } else {

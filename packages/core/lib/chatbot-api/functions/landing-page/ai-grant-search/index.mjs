@@ -8,11 +8,12 @@
  */
 
 import { BedrockRuntimeClient, InvokeModelCommand } from '@aws-sdk/client-bedrock-runtime';
-import { DynamoDBClient, GetItemCommand, ScanCommand } from '@aws-sdk/client-dynamodb';
+import { DynamoDBClient, ScanCommand } from '@aws-sdk/client-dynamodb';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
 import {
   canViewGrant,
+  getFeatureAccess,
   grantHeldFrom,
   isMissingObject,
   isRolling,
@@ -22,15 +23,13 @@ import {
   touchLastActive,
   effectiveStateCode,
 } from 'grantwell-shared';
-import { EMBEDDING_DIM, POINTER_KEY, decodeIndex, editDistance, rankHybrid } from './search-core.mjs';
+import { POINTER_KEY, QUERY_STOP_WORDS, decodeIndex, editDistance, embeddingRequest, rankHybrid } from './search-core.mjs';
 
 const REGION = process.env.AWS_REGION || 'us-east-1';
-const INDEX_BUCKET = process.env.SEARCH_INDEX_BUCKET;
+const INDEX_BUCKET = process.env.ARTIFACTS_BUCKET || process.env.SEARCH_INDEX_BUCKET;
 const FEATURE_ROLLOUT_TABLE = process.env.FEATURE_ROLLOUT_TABLE_NAME;
 const METADATA_TABLE = process.env.NOFO_METADATA_TABLE_NAME;
 const FEATURE_KEY = 'ai-grant-search';
-const CONFIG_SUBJECT_KEY = 'CONFIG';
-const FEATURE_ROLLOUT_MODES = new Set(['all', 'allowlisted', 'disabled']);
 
 const TITAN_MODEL_ID = process.env.TITAN_MODEL_ID;
 const MAX_RESULTS = 50;
@@ -60,13 +59,6 @@ const CATEGORY_LOOKUP = new Map(GRANT_CATEGORIES.map((c) => [c.toLowerCase(), c]
 const SINGLE_WORD_CATEGORIES = new Map(
   GRANT_CATEGORIES.filter((c) => !c.includes(' ') && c !== 'Other').map((c) => [c.toLowerCase(), c])
 );
-
-const STOP_WORDS = new Set([
-  'a', 'an', 'the', 'for', 'in', 'of', 'to', 'and', 'on', 'with', 'by',
-  'grants', 'grant', 'funding', 'fund', 'funds', 'opportunities', 'opportunity',
-  'programs', 'program', 'support', 'related',
-  'federal', 'state', 'local', 'national', 'government',
-]);
 
 // Intent filter terms — stripped from the search text and used to filter results.
 const OPEN_TERMS = new Set(['open', 'active', 'current', 'available', 'accepting']);
@@ -295,35 +287,11 @@ export const handler = async (event) => {
 
 async function canUseSearch(email) {
   if (!FEATURE_ROLLOUT_TABLE) return false;
-
-  const [configResponse, userResponse] = await Promise.all([
-    dynamoClient.send(
-      new GetItemCommand({
-        TableName: FEATURE_ROLLOUT_TABLE,
-        Key: { featureKey: { S: FEATURE_KEY }, subjectKey: { S: CONFIG_SUBJECT_KEY } },
-      })
-    ),
-    dynamoClient.send(
-      new GetItemCommand({
-        TableName: FEATURE_ROLLOUT_TABLE,
-        Key: { featureKey: { S: FEATURE_KEY }, subjectKey: { S: `USER#${normalizeEmail(email)}` } },
-      })
-    ),
-  ]);
-
-  const config = configResponse.Item ? unmarshall(configResponse.Item) : null;
-  const mode = resolveFeatureRolloutMode(config);
-  return mode === 'all' || (mode === 'allowlisted' && Boolean(userResponse.Item));
+  return (await getFeatureAccess(dynamoClient, FEATURE_ROLLOUT_TABLE, FEATURE_KEY, email)).canUse;
 }
 
 function normalizeEmail(value) {
   return String(value || '').trim().toLowerCase();
-}
-
-function resolveFeatureRolloutMode(config) {
-  if (config && FEATURE_ROLLOUT_MODES.has(config.mode)) return config.mode;
-  if (config?.enabled === true) return 'allowlisted';
-  return 'disabled';
 }
 
 function fuzzyMatchCategory(word, lookup) {
@@ -339,7 +307,10 @@ function fuzzyMatchCategory(word, lookup) {
 }
 
 function matchCategory(query) {
-  const words = query.toLowerCase().split(/\s+/).filter((w) => !STOP_WORDS.has(w) && w.length > 1);
+  const words = query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w.length > 1 && (CATEGORY_LOOKUP.has(w) || !QUERY_STOP_WORDS.has(w)));
   if (words.length === 0) return [];
 
   const phrase = words.join(' ');
@@ -499,12 +470,7 @@ function matchGrantsByName(metaMap, query, isVisible) {
 }
 
 async function generateEmbedding(text) {
-  const command = new InvokeModelCommand({
-    modelId: TITAN_MODEL_ID,
-    contentType: 'application/json',
-    accept: 'application/json',
-    body: JSON.stringify({ inputText: text, dimensions: EMBEDDING_DIM, normalize: true }),
-  });
+  const command = new InvokeModelCommand({ modelId: TITAN_MODEL_ID, ...embeddingRequest(text) });
 
   const response = await bedrockClient.send(command);
   return JSON.parse(new TextDecoder().decode(response.body)).embedding;
@@ -517,7 +483,7 @@ let inflightIndex = null;
 const isNotModified = (e) => e?.name === 'NotModified' || e?.$metadata?.httpStatusCode === 304;
 
 async function refreshSearchIndex() {
-  if (!INDEX_BUCKET) throw new Error('SEARCH_INDEX_BUCKET not set');
+  if (!INDEX_BUCKET) throw new Error('ARTIFACTS_BUCKET not set');
   let pointerRes;
   try {
     pointerRes = await s3Client.send(new GetObjectCommand({

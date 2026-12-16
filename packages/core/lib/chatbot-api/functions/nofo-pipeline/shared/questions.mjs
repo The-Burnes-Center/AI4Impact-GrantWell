@@ -1,5 +1,5 @@
-import { invokeStructuredOutput } from "./bedrock.mjs";
-import { validateQuestions, SUMMARY_ARRAY_FIELDS } from "./json.mjs";
+import { invokeStructuredOutput } from "grantwell-shared";
+import { validateQuestions, SUMMARY_ARRAY_FIELDS } from "./summary.mjs";
 import { QUESTIONS_SCHEMA } from "./schemas.mjs";
 
 const QUESTION_GENERATION_PROMPT = `<role>

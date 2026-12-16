@@ -5,8 +5,7 @@
  * checks. Nothing is ever dropped: an item the rewrite says to remove stays, and stays failing.
  */
 
-import { sourceKeys, unsupportedFacts } from "grantwell-shared";
-import { invokeModelJson, toStrictSchema } from "./bedrock.mjs";
+import { invokeModelJson, sourceKeys, toStrictSchema, unsupportedFacts } from "grantwell-shared";
 import { citeItems, citationsFile, oneLine, quotesOf, requirementItems, MAX_TEXT_CHARS } from "./cite.mjs";
 
 const MEANING_BATCH = 40;

@@ -27,6 +27,7 @@ import {
   GetSecretValueCommand,
 } from "@aws-sdk/client-secrets-manager";
 import {
+  brandEnv,
   buildDigest,
   selectDigestSections,
   makeUnsubscribeToken,
@@ -55,10 +56,7 @@ const SEND_LOG_TTL_DAYS = 90;
 
 // From the instance config at deploy, so the email matches the UI.
 const BRANDING = {
-  appName: process.env.DIGEST_APP_NAME || "",
-  brandColor: process.env.DIGEST_BRAND_COLOR || "",
-  logoUrl: process.env.DIGEST_LOGO_URL || "",
-  logoWidth: process.env.DIGEST_LOGO_WIDTH || "",
+  ...brandEnv(),
   orgName: process.env.DIGEST_ORG_NAME || "",
   postalAddress: process.env.DIGEST_POSTAL_ADDRESS || "",
   supportEmail: process.env.DIGEST_SUPPORT_EMAIL || "",

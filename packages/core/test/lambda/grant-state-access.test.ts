@@ -48,9 +48,9 @@ beforeAll(async () => {
   vi.stubEnv("BUCKET", "nofo-bucket");
   vi.stubEnv("ARTIFACTS_BUCKET", "grant-artifacts");
   ({ handler: chatHandler } = await import("../../lib/chatbot-api/functions/websocket-chat/index.mjs"));
-  ({ handler: draftHandler } = await import("../../lib/chatbot-api/gateway/api-routes/draft-generation/index.mjs"));
-  ({ handler: summaryHandler } = await import("../../lib/chatbot-api/functions/landing-page/retrieveNOFOSummary/index.mjs"));
-  ({ handler: questionsHandler } = await import("../../lib/chatbot-api/functions/landing-page/retrieveNOFOQuestions/index.mjs"));
+  ({ handler: draftHandler } = await import("../../lib/chatbot-api/functions/draft-generation-api/index.mjs"));
+  ({ handler: summaryHandler } = await import("../../lib/chatbot-api/functions/landing-page/retrieve-nofo-summary/index.mjs"));
+  ({ handler: questionsHandler } = await import("../../lib/chatbot-api/functions/landing-page/retrieve-nofo-questions/index.mjs"));
 });
 
 const answer = () => ({
@@ -328,8 +328,8 @@ describe("grants held for review", () => {
       vi.stubEnv("SINGLE_STATE", "MA");
       vi.resetModules();
       ({ handler: chatOn } = await import("../../lib/chatbot-api/functions/websocket-chat/index.mjs"));
-      ({ handler: draftOn } = await import("../../lib/chatbot-api/gateway/api-routes/draft-generation/index.mjs"));
-      ({ handler: summaryOn } = await import("../../lib/chatbot-api/functions/landing-page/retrieveNOFOSummary/index.mjs"));
+      ({ handler: draftOn } = await import("../../lib/chatbot-api/functions/draft-generation-api/index.mjs"));
+      ({ handler: summaryOn } = await import("../../lib/chatbot-api/functions/landing-page/retrieve-nofo-summary/index.mjs"));
     });
     afterAll(() => {
       vi.stubEnv("SINGLE_STATE", "");
@@ -456,5 +456,51 @@ describe("grants held for review", () => {
       expect(JSON.parse(res.body).data).toEqual(HELD_QUESTIONS);
     }
     expect((await landing(questionsHandler, signedInAs("Admin", "MA"), "Held Grant/questions.json")).statusCode).toBe(409);
+  });
+});
+
+describe("grant summary facts", () => {
+  const serve = (row: Record<string, unknown>) => {
+    ddb.on(GetItemCommand).callsFake((input) => (input.Key?.nofo_name?.S === row.nofo_name ? { Item: marshall(row) } : {}));
+    s3.on(GetObjectCommand).callsFake(() => ({
+      Body: Readable.from([Buffer.from(JSON.stringify({ GrantName: String(row.nofo_name), ProjectNarrativeSections: [] }))]),
+    }));
+  };
+
+  it("adds the grant's type and deadline from its metadata row beside the summary", async () => {
+    serve({ nofo_name: "Dated Grant", scope: "federal", grant_type: "federal", expiration_date: "2027-01-15", is_rolling: "false" });
+    const res = await landing(summaryHandler, signedInAs(null, "MA"), "Dated Grant/summary.json");
+    expect(res.statusCode).toBe(200);
+    const body = JSON.parse(res.body);
+    expect(body).toMatchObject({ grant_type: "federal", expiration_date: "2027-01-15", is_rolling: false });
+    expect(body.data.GrantName).toBe("Dated Grant");
+    expect(body.data).not.toHaveProperty("grant_type");
+  });
+
+  it("reports a rolling grant, and nulls for a row that records neither", async () => {
+    serve({ nofo_name: "Rolling Grant", scope: "federal", is_rolling: "true" });
+    const body = JSON.parse((await landing(summaryHandler, signedInAs(null, "MA"), "Rolling Grant/summary.json")).body);
+    expect(body).toMatchObject({ grant_type: null, expiration_date: null, is_rolling: true });
+  });
+
+  it("adds them for an application on a grant in review too", async () => {
+    serve({ nofo_name: "Held Dated", scope: "federal", status: "quarantined", grant_type: "state", expiration_date: "2027-02-01" });
+    const res = await summaryHandler({
+      queryStringParameters: { documentKey: "Held Dated/summary.json", for: "application" },
+      requestContext: { authorizer: { jwt: { claims: { sub: "user-1", ...signedInAs(null, "MA") } } } },
+    });
+    expect(JSON.parse(res.body)).toMatchObject({ inReview: true, grant_type: "state", expiration_date: "2027-02-01", is_rolling: false });
+  });
+
+  it("answers a failed read in grant wording, as JSON", async () => {
+    serve({ nofo_name: "Dated Grant", scope: "federal" });
+    s3.on(GetObjectCommand).rejects(new Error("AccessDenied"));
+    const summary = await landing(summaryHandler, signedInAs(null, "MA"), "Dated Grant/summary.json");
+    expect(summary.statusCode).toBe(500);
+    expect(summary.headers["Content-Type"]).toBe("application/json");
+    expect(JSON.parse(summary.body).message).toBe("Couldn't load this grant's requirements. Try again.");
+    const questions = await landing(questionsHandler, signedInAs(null, "MA"), "Dated Grant/questions.json");
+    expect(questions.statusCode).toBe(500);
+    expect(JSON.parse(questions.body).message).toBe("Couldn't load this grant's questions. Try again.");
   });
 });

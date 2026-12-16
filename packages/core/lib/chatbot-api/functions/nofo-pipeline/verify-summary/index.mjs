@@ -8,8 +8,8 @@
 import { S3Client } from "@aws-sdk/client-s3";
 import { artifactDirOf, putArtifact, sourceVersionMetadata } from "grantwell-shared";
 import { readOptional, readRawText } from "../shared/s3.mjs";
-import { safeJsonParse } from "../shared/json.mjs";
-import { updateProcessingStatus } from "../shared/status.mjs";
+import { safeJsonParse } from "../shared/summary.mjs";
+import { setProcessingStage } from "../shared/status.mjs";
 import { CITATIONS_FILE } from "../shared/cite.mjs";
 import { PAGE_MAP_FILE, pageStartsFrom } from "../extract-text/page-map.mjs";
 import { verifyRequirements } from "../shared/verify-requirements.mjs";
@@ -21,7 +21,7 @@ export const handler = async (event) => {
   // A staged run writes beside its document; the approval record is read from the published file.
   const dir = artifactDirOf(nofoName, documentKey);
 
-  await updateProcessingStatus(nofoName, "checking_sources");
+  await setProcessingStage(nofoName, "checking_sources");
 
   const [rawText, mapText, existingText] = await Promise.all([
     readRawText(s3Bucket, rawTextKey),

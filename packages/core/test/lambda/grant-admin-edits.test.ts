@@ -1,7 +1,7 @@
 import { Readable } from "node:stream";
 import { mockClient } from "aws-sdk-client-mock";
-import { DynamoDBClient, GetItemCommand, PutItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
-import { CopyObjectCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteItemCommand, DynamoDBClient, GetItemCommand, PutItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
+import { CopyObjectCommand, DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BASE_ENV, claims as as, loadHandler, post } from "./handler-harness";
@@ -62,6 +62,76 @@ describe("changing a grant's status", () => {
     rows["Old Grant"] = { nofo_name: "Old Grant", status: "active" };
     expect((await setStatus(as(["Developer"]), "Old Grant")).statusCode).toBe(200);
     expect((await setStatus(as(["Moderator"]), "Old Grant")).statusCode).toBe(200);
+  });
+
+  it("always writes the change to the grant's metadata row, answering JSON without per-function CORS headers", async () => {
+    rows["MA Grant"] = { nofo_name: "MA Grant", status: "active", scope: "state", state: "MA", category: "Health" };
+    const res = await setStatus(as(["Admin"], "MA"), "MA Grant");
+    expect(res.statusCode).toBe(200);
+    expect(res.headers).toEqual({ "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" });
+    const update = ddb.commandCalls(UpdateItemCommand)[0].args[0].input;
+    expect(update.TableName).toBe("nofos");
+    expect(unmarshall(update.ExpressionAttributeValues!)[":status"]).toBe("archived");
+  });
+});
+
+describe("deleting a grant", () => {
+  const remove = async (nofoName: string) => (await load("nofo-delete"))(post(as(["Developer"]), { nofoName }));
+
+  beforeEach(() => {
+    s3.on(ListObjectsV2Command).resolves({});
+    s3.on(DeleteObjectsCommand).resolves({});
+    s3.on(DeleteObjectCommand).resolves({});
+  });
+
+  it("always removes the metadata row, even with no files left", async () => {
+    ddb.on(DeleteItemCommand).resolves({ Attributes: marshall({ nofo_name: "Orphan" }) });
+    const res = await remove("Orphan");
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).message).toBe("Deleted grant 'Orphan'");
+    expect(unmarshall(ddb.commandCalls(DeleteItemCommand)[0].args[0].input.Key!)).toEqual({ nofo_name: "Orphan" });
+  });
+
+  it("says a grant that is already gone was not found", async () => {
+    ddb.on(DeleteItemCommand).resolves({});
+    const res = await remove("Ghost");
+    expect(res.statusCode).toBe(404);
+    expect(JSON.parse(res.body).message).toBe("Grant 'Ghost' not found or already deleted");
+  });
+});
+
+describe("renaming a grant", () => {
+  const rename = async (oldName: string, newName: string) =>
+    (await load("nofo-rename"))(post(as(["Developer"]), { oldName, newName }));
+
+  it("says a grant with files but no metadata row was not found, copying nothing", async () => {
+    s3.on(ListObjectsV2Command).callsFake(({ Prefix }) => ({ Contents: Prefix === "Ghost/" ? [{ Key: "Ghost/NOFO-File-PDF" }] : [] }));
+    const res = await rename("Ghost", "Renamed");
+    expect(res.statusCode).toBe(404);
+    expect(JSON.parse(res.body).message).toBe("Grant 'Ghost' not found");
+    expect(s3.commandCalls(CopyObjectCommand)).toHaveLength(0);
+  });
+
+  it("says a grant with no files was not found", async () => {
+    s3.on(ListObjectsV2Command).resolves({});
+    const res = await rename("Ghost", "Renamed");
+    expect(res.statusCode).toBe(404);
+    expect(JSON.parse(res.body).message).toBe("Grant 'Ghost' not found");
+  });
+
+  it("always claims the new metadata row and drops the old one", async () => {
+    rows["Mine"] = { nofo_name: "Mine", status: "active" };
+    s3.on(ListObjectsV2Command).callsFake(({ Prefix }) => ({ Contents: Prefix === "Mine/" ? [{ Key: "Mine/NOFO-File-PDF" }] : [] }));
+    s3.on(DeleteObjectCommand).resolves({});
+    s3.on(DeleteObjectsCommand).resolves({});
+    ddb.on(DeleteItemCommand).resolves({});
+    const res = await rename("Mine", "Renamed");
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).message).toBe("Renamed grant 'Mine' to 'Renamed'");
+    const put = ddb.commandCalls(PutItemCommand)[0].args[0].input;
+    expect(unmarshall(put.Item!).nofo_name).toBe("Renamed");
+    expect(put.ConditionExpression).toBe("attribute_not_exists(nofo_name)");
+    expect(unmarshall(ddb.commandCalls(DeleteItemCommand)[0].args[0].input.Key!)).toEqual({ nofo_name: "Mine" });
   });
 });
 
