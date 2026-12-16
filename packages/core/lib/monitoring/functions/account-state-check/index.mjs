@@ -4,7 +4,7 @@
  * Accounts that haven't confirmed their email are skipped: sign-up saves the state at confirmation.
  */
 import { CognitoIdentityProviderClient, ListUsersCommand } from "@aws-sdk/client-cognito-identity-provider";
-import { accountStateProblem, viewerRoles } from "grantwell-shared";
+import { accountStateProblem, parseRoles } from "grantwell-shared";
 
 /** Pinned in LOG_MARKERS.accountStateBroken: rewording it disarms the alarm. */
 export const FAILURE_MARKER = "Account state check failed for";
@@ -23,7 +23,7 @@ export async function handler() {
       if (user.UserStatus === "UNCONFIRMED") continue;
       checked++;
       const attrs = Object.fromEntries((user.Attributes ?? []).map((a) => [a.Name, a.Value]));
-      const problem = accountStateProblem(viewerRoles(attrs["custom:role"]), attrs["custom:state"]);
+      const problem = accountStateProblem(parseRoles(attrs["custom:role"]), attrs["custom:state"]);
       if (problem) {
         broken++;
         console.error(`${FAILURE_MARKER} ${attrs.sub ?? user.Username}: ${problem}`);

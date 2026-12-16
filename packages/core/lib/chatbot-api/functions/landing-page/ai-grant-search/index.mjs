@@ -11,7 +11,7 @@ import { BedrockRuntimeClient, InvokeModelCommand } from '@aws-sdk/client-bedroc
 import { DynamoDBClient, GetItemCommand, ScanCommand } from '@aws-sdk/client-dynamodb';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
-import { canEditAnyNofo, grantViewerScope as resolveCallerScope, recordEvent, touchLastActive, stateCodeOf } from 'grantwell-shared';
+import { canViewGrant, grantHeldFrom, recordEvent, resolveCallerScope, touchLastActive, effectiveStateCode } from 'grantwell-shared';
 import { EMBEDDING_DIM, POINTER_KEY, decodeIndex, rankHybrid } from './search-core.mjs';
 
 const REGION = process.env.AWS_REGION || 'us-east-1';
@@ -166,7 +166,7 @@ export const handler = async (event) => {
     // search; debounced-as-you-type calls omit it. Best-effort; never affects search results.
     const analytics = claims.sub && committed === true
       ? (async () => {
-        const state = stateCodeOf(claims['custom:state']);
+        const state = effectiveStateCode(claims['custom:state']);
         await recordEvent({ eventType: 'search', userId: claims.sub, state, queryText: trimmedQuery });
         await touchLastActive(claims.sub, state);
       })()
@@ -190,7 +190,10 @@ export const handler = async (event) => {
       timed('indexMs', loadSearchIndex()),
       analytics,
     ]);
-    const isVisible = (name) => callerCanSeeGrant(callerScope, metaMap.get(name));
+    const isVisible = (name) => {
+      const meta = metaMap.get(name);
+      return canViewGrant(callerScope, meta) && !grantHeldFrom(callerScope, meta);
+    };
 
     const rankStart = Date.now();
     const hybridResults = loaded.index ? hybridSearch(loaded.index, searchQuery, embedding, isVisible, callerScope.state) : [];
@@ -282,21 +285,6 @@ export const handler = async (event) => {
     return respond(500, { message, results: [], query: '', searchTimeMs: 0 });
   }
 };
-
-// ── Caller scope — same rule as the grant list (retrieve-nofos) ──
-
-function callerCanSeeGrant(callerScope, meta) {
-  if (callerScope.role === 'developer' || callerScope.role === 'moderator') return true;
-  if (!meta) return false;
-  const scope = meta.scope || 'federal';
-  const ownState = scope === 'state' && Boolean(meta.state) && meta.state === callerScope.state;
-  // A grant held for review shows only to those who may open it: its own state's admins, or any
-  // admin of a single-state site (canEditAnyNofo).
-  if (meta.status === 'quarantined' || meta.status === 'processing') {
-    return callerScope.role === 'stateAdmin' && (ownState || canEditAnyNofo(callerScope));
-  }
-  return scope === 'federal' || ownState;
-}
 
 // ── Feature access ──
 

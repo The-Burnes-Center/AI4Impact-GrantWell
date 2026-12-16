@@ -27,7 +27,7 @@ import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as logs from "aws-cdk-lib/aws-logs";
 import * as path from "path";
 import { usStatesEnv } from "../config/us-states";
-import { InstanceConfig, allowedOrigins, limits, profileForm, regions, singleState, supportedStatesEnv } from "../config/instance-config";
+import { InstanceConfig, allowedOrigins, limits, profileForm, regions, stateEnv } from "../config/instance-config";
 
 export interface ChatbotAPIProps {
   readonly config: InstanceConfig;
@@ -46,8 +46,7 @@ export class ChatBotApi extends Construct {
   constructor(scope: Construct, id: string, props: ChatbotAPIProps) {
     super(scope, id);
 
-    const SUPPORTED_STATES_ENV = supportedStatesEnv(props.config);
-    const SINGLE_STATE_ENV: Record<string, string> = singleState(props.config) ? { SINGLE_STATE: singleState(props.config)!.code } : {};
+    const STATE_ENV = stateEnv(props.config);
     const tables = new TableStack(this, "TableStack");
     const origins = allowedOrigins(props.config);
     const buckets = new S3BucketStack(this, "BucketStack", { allowedOrigins: origins });
@@ -383,8 +382,7 @@ export class ChatBotApi extends Construct {
         DRAFT_GENERATION_STATE_MACHINE_ARN: lambdaFunctions.draftGenerationStateMachine.stateMachineArn,
         DRAFT_GENERATION_JOBS_TABLE_NAME: tables.draftGenerationJobsTable.tableName,
         NOFO_METADATA_TABLE_NAME: tables.nofoMetadataTable.tableName,
-        SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-        ...SINGLE_STATE_ENV,
+        ...STATE_ENV,
         DAILY_USAGE_TABLE_NAME: tables.dailyUsageTable.tableName,
         APPLICATIONS_PER_DAY: String(instanceLimits.applicationsPerDay),
       },
@@ -452,9 +450,8 @@ export class ChatBotApi extends Construct {
       layers: [lambdaFunctions.jsSharedLayer],
       environment: {
         USER_POOL_ID: props.authentication.userPool.userPoolId,
-        SUPPORTED_STATES: SUPPORTED_STATES_ENV,
+        ...STATE_ENV,
         US_STATES: usStatesEnv(),
-        ...SINGLE_STATE_ENV,
         ...(regions(props.config).length && { REGIONS_ENABLED: "true" }),
         ...(profileForm(props.config) && { PROFILE_FORM_ENABLED: "true" }),
         CHAT_HISTORY_TABLE_NAME: tables.historyTable.tableName,
@@ -607,8 +604,7 @@ export class ChatBotApi extends Construct {
       layers: [lambdaFunctions.jsSharedLayer],
       environment: {
         USER_NOTIFICATION_PREFS_TABLE_NAME: tables.userNotificationPrefsTable.tableName,
-        SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-        ...SINGLE_STATE_ENV,
+        ...STATE_ENV,
       },
       timeout: cdk.Duration.seconds(30),
     });

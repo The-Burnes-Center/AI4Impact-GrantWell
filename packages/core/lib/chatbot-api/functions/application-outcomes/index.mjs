@@ -19,11 +19,11 @@ import { CognitoIdentityProviderClient, ListUsersCommand } from "@aws-sdk/client
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import {
   getAuthenticatedUserId,
-  getSupportedStateCodes,
   jsonResponse,
   requireAdmin,
   resolveCallerScope,
-  stateCodeOf,
+  effectiveStateCode,
+  supportedStateCode,
 } from "grantwell-shared";
 
 const region = process.env.AWS_REGION || "us-east-1";
@@ -75,7 +75,8 @@ export const handler = async (event) => {
     }
     if (route === "PUT /application-outcomes/{sessionId}") {
       const sessionId = decodeURIComponent(event.pathParameters?.sessionId || "");
-      return await recordOutcome(userId, callerState(event), sessionId, parseBody(event.body));
+      const state = effectiveStateCode(event.requestContext?.authorizer?.jwt?.claims?.["custom:state"]);
+      return await recordOutcome(userId, state, sessionId, parseBody(event.body));
     }
     return jsonResponse(404, { message: "Not found" });
   } catch (error) {
@@ -100,12 +101,6 @@ function parseBody(body) {
   } catch {
     throw badRequest("Body is not JSON");
   }
-}
-
-// Single-state deployments give every user the state at sign-in, so the claim is enough there too.
-function callerState(event) {
-  const state = stateCodeOf(event.requestContext?.authorizer?.jwt?.claims?.["custom:state"]);
-  return getSupportedStateCodes().has(state) ? state : "";
 }
 
 async function queryAll(input) {
@@ -367,9 +362,8 @@ async function adminList(event) {
   const forbidden = requireAdmin(event);
   if (forbidden) return forbidden;
   const scope = resolveCallerScope(event);
-  const requested = String(event.queryStringParameters?.state || "").trim().toUpperCase();
   const stateFilter =
-    scope.role === "stateAdmin" ? scope.state : getSupportedStateCodes().has(requested) ? requested : null;
+    scope.role === "stateAdmin" ? scope.state : supportedStateCode(event.queryStringParameters?.state) || null;
 
   const [rows, emails] = await Promise.all([scanOutcomes(), emailsBySub()]);
   const outcomes = rows

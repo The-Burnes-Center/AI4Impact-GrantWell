@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { LuKeyRound, LuTrash, LuUserPlus } from "react-icons/lu";
 import type { ApiClient } from "../../../common/api-client/api-client";
 import type { ManagedUser, UserRolePreset } from "../../../common/types/user-management";
-import { SUPPORTED_STATES, US_STATES } from "../../../common/types/user-management";
 import { MFA_ENABLED, PROFILE_FORM, REGIONS, SINGLE_STATE } from "../../../common/instance";
+import { SUPPORTED_STATES, US_STATES, isSupportedState } from "../../../common/states";
 import { LiveStatus } from "../../../components/common/LiveStatus";
 import { Modal } from "../../../components/common/Modal";
 import PaginationControls from "../../../components/common/PaginationControls";
@@ -67,11 +67,12 @@ const USER_STATE_ERROR = "Choose a state for this user.";
 // any US state, a developer any or none; a moderator has none, which the server clears itself.
 function stateProblem(role: UserRolePreset, state: string): string | null {
   if (SINGLE_STATE || role === "developer" || role === "moderator") return null;
-  if (role === "admin") return SUPPORTED_STATES.some((s) => s.code === state) ? null : ADMIN_STATE_ERROR;
+  if (role === "admin") return isSupportedState(state) ? null : ADMIN_STATE_ERROR;
   return state ? null : USER_STATE_ERROR;
 }
 
-const stateChoices = (role: UserRolePreset) => (role === "admin" ? SUPPORTED_STATES : US_STATES);
+const stateChoices = (role: UserRolePreset) =>
+  role === "moderator" ? [] : role === "admin" ? SUPPORTED_STATES : US_STATES;
 const stateIsOptional = (role: UserRolePreset) => role === "developer" || role === "moderator";
 
 function compareUsers(a: ManagedUser, b: ManagedUser) {
@@ -390,8 +391,7 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
   const addStateFixed = isStateAdmin || addRole === "moderator";
   const addStateRequired = !SINGLE_STATE && !isStateAdmin && !stateIsOptional(addRole);
   const addStateProblem = isStateAdmin ? null : stateProblem(addRole, addState);
-  const addStateMissing = Boolean(addStateProblem);
-  const addStateInvalid = addEmailAttempted && addStateMissing;
+  const addStateInvalid = addEmailAttempted && Boolean(addStateProblem);
   const addStateHint = isStateAdmin
     ? `New users are added to your state (${userState}) and cannot be changed.`
     : addRole === "moderator"
@@ -512,7 +512,7 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
                 const isSaving = savingUsername === user.username;
                 const hasChanges = draftRole !== currentRole || draftState !== currentState;
                 const isSelf = user.username === currentUsername;
-                const missingState = stateProblem(currentRole, currentState);
+                const stateIssue = stateProblem(currentRole, currentState);
                 const developerOnly = !canAssignDeveloper && (currentRole === "developer" || currentRole === "moderator");
                 // Confirming sign-up sets the state the person asks for, so roles wait until then.
                 const unconfirmed = user.status === "UNCONFIRMED";
@@ -520,11 +520,11 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
                   ? "Role and state can be changed once they confirm their email."
                   : developerOnly
                     ? "Only a developer can change this account."
-                    : missingState === ADMIN_STATE_ERROR
-                      ? "No state, so this admin has no admin access. Choose a state."
-                      : missingState
-                        ? "No state. Choose one."
-                        : "";
+                    : stateIssue
+                      ? currentRole === "admin"
+                        ? "No state, so this admin has no admin access. Choose a state."
+                        : "No state. Choose a state."
+                      : "";
                 const roleNoteId = `role-note-${user.username}`;
 
                 return (
@@ -592,7 +592,7 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
                         <option value="" disabled={!stateIsOptional(draftRole)}>
                           {stateIsOptional(draftRole) ? "Not assigned" : "Choose a state"}
                         </option>
-                        {(draftRole === "moderator" ? [] : stateChoices(draftRole)).map((s) => (
+                        {stateChoices(draftRole).map((s) => (
                           <option key={s.code} value={s.code}>
                             {s.name}
                           </option>
@@ -699,7 +699,7 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
               onChange={(e) => {
                 const role = e.target.value as UserRolePreset;
                 setAddRole(role);
-                if (role === "moderator" || !stateChoices(role).some((s) => s.code === addState)) setAddState("");
+                if (!stateChoices(role).some((s) => s.code === addState)) setAddState("");
               }}
             >
               {inviteRoleOptions.map((option) => (
@@ -728,7 +728,7 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
                   {addStateRequired ? "Choose a state" : "Not assigned"}
                 </option>
               )}
-              {(isStateAdmin ? SUPPORTED_STATES : addRole === "moderator" ? [] : stateChoices(addRole)).map((s) => (
+              {(isStateAdmin ? SUPPORTED_STATES : stateChoices(addRole)).map((s) => (
                 <option key={s.code} value={s.code}>
                   {s.name}
                 </option>
@@ -757,7 +757,7 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
               className="gw-btn gw-btn--primary modal-button primary"
               onClick={() => {
                 if (isCreating) return;
-                if (!addEmailValid || addStateMissing) {
+                if (!addEmailValid || addStateProblem) {
                   setAddEmailAttempted(true);
                   (addEmailValid ? addStateRef : addEmailRef).current?.focus();
                   return;

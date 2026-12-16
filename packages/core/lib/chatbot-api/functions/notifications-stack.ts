@@ -46,8 +46,7 @@ export interface NotificationsStackProps extends cdk.NestedStackProps {
   readonly unsubscribeSecret: secretsmanager.ISecret;
   /** Undefined when the deployment has no SES: the digest then neither sends nor runs on a schedule. */
   readonly notificationSender?: string;
-  readonly supportedStatesEnv: string;
-  readonly singleStateEnv: Record<string, string>;
+  readonly stateEnv: Record<string, string>;
   readonly siteUrl: string;
   readonly branding: Branding;
   /** Email header logo width at 28 px high. */
@@ -99,8 +98,7 @@ export class NotificationsStack extends cdk.NestedStack {
           DIGEST_SEND_LOG_TABLE_NAME: props.digestSendLogTable.tableName,
           DIGEST_SUPPRESSION_TABLE_NAME: props.digestSuppressionTable.tableName,
           SES_CONFIGURATION_SET: props.sesConfigurationSet.configurationSetName,
-          SUPPORTED_STATES: props.supportedStatesEnv,
-          ...props.singleStateEnv,
+          ...props.stateEnv,
           ...digestBrandEnv,
         },
         timeout: cdk.Duration.minutes(15),

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Form } from "react-bootstrap";
 import { US_STATES } from "../../../common/states";
-import { STATE_SITES } from "../../../common/instance";
+import { stateSiteFor } from "../../../common/state-sites";
 
 interface StateFieldProps {
   id: string;
@@ -17,7 +17,7 @@ interface StateFieldProps {
 /** The user's state, required on a multi-state deployment: any US state, DC or territory. */
 export default function StateField({ id, value, disabled, onChange, errorId, withoutStateSites, children }: StateFieldProps) {
   const helpId = `${id}-help`;
-  const states = withoutStateSites ? US_STATES.filter((s) => !STATE_SITES.some((site) => site.state === s.code)) : US_STATES;
+  const states = withoutStateSites ? US_STATES.filter((s) => !stateSiteFor(s.code)) : US_STATES;
   return (
     <Form.Group className="mb-3">
       <Form.Label className="form-label" htmlFor={id}>
@@ -35,13 +35,13 @@ export default function StateField({ id, value, disabled, onChange, errorId, wit
         aria-invalid={errorId ? true : undefined}
         aria-describedby={errorId ? `${errorId} ${helpId}` : helpId}
       >
-        <option value="">Select your state</option>
+        <option value="">Choose your state</option>
         {states.map((s) => (
           <option key={s.code} value={s.code}>{s.name}</option>
         ))}
       </Form.Select>
       <Form.Text id={helpId} muted>
-        Pick your state to see federal grants plus state-specific grants for that state.
+        Choose your state to see federal grants plus state-specific grants for that state.
       </Form.Text>
       {children}
     </Form.Group>

@@ -7,7 +7,7 @@
 import { S3Client, ListObjectsV2Command, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { DynamoDBClient, DeleteItemCommand, GetItemCommand } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { requireAdmin, assertCanEditNofoOr403, deleteArtifacts, deletePending } from 'grantwell-shared';
+import { requireAdmin, nofoEditDenial, deleteArtifacts, deletePending } from 'grantwell-shared';
 
 const scopeDeps = { client: new DynamoDBClient(), GetItemCommand, marshall, unmarshall };
 
@@ -33,7 +33,7 @@ export const handler = async (event) => {
     }
 
     const tableNameForAuth = process.env.NOFO_METADATA_TABLE_NAME;
-    const denied = await assertCanEditNofoOr403(event, scopeDeps, tableNameForAuth, nofoName);
+    const denied = await nofoEditDenial(event, scopeDeps, tableNameForAuth, nofoName);
     if (denied) return denied;
 
     // Collect S3 objects under this NOFO's folder prefix.

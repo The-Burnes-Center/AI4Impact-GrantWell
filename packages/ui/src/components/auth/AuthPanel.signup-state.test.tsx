@@ -31,7 +31,7 @@ describe("a user's state at sign-up", () => {
     expect(screen.getByRole("option", { name: "Texas" })).toBeInTheDocument();
 
     await user.click(within(signUpForm()).getByRole("button", { name: "Create account" }));
-    expect((await screen.findAllByText("Select your state.")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("Choose your state.")).length).toBeGreaterThan(0);
     expect(state).toHaveAttribute("aria-invalid", "true");
     expect(auth.signUp).not.toHaveBeenCalled();
   });
@@ -66,7 +66,7 @@ describe("a user's state at sign-up", () => {
     expect(screen.queryByRole("option", { name: "Colorado" })).toBeNull();
     await user.type(screen.getByLabelText(/Verification code/), "123456");
     await user.click(screen.getByRole("button", { name: "Verify email" }));
-    expect((await screen.findAllByText("Select your state.")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("Choose your state.")).length).toBeGreaterThan(0);
     expect(auth.confirmSignUp).not.toHaveBeenCalled();
 
     await user.selectOptions(state, "MA");

@@ -3,7 +3,7 @@ import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import { DynamoDBClient, UpdateItemCommand, QueryCommand, GetItemCommand } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { httpResponse } from "../shared/json.mjs";
-import { requireAdmin, assertCanEditNofoOr403, artifactsBucket, pendingDir } from "grantwell-shared";
+import { requireAdmin, nofoEditDenial, artifactsBucket, pendingDir } from "grantwell-shared";
 
 const s3Client = new S3Client();
 const sqsClient = new SQSClient();
@@ -30,7 +30,7 @@ export const handler = async (event) => {
   const metadataTable = process.env.NOFO_METADATA_TABLE_NAME;
 
   // Reprocessing re-runs the pipeline for this NOFO; state admins may only reprocess their own.
-  const denied = await assertCanEditNofoOr403(event, scopeDeps, metadataTable, nofoName);
+  const denied = await nofoEditDenial(event, scopeDeps, metadataTable, nofoName);
   if (denied) return denied;
 
   const bucket = process.env.BUCKET;

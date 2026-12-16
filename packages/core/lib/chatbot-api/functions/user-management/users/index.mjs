@@ -9,7 +9,7 @@ import {
 } from "@aws-sdk/client-cognito-identity-provider";
 import { BatchGetItemCommand, DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
-import { ACCOUNT_STATE_MESSAGES, accountStateProblem, scopeFromRoles, supportedStateCode, usStateCode, viewerRoles } from "grantwell-shared";
+import { accountStateProblem, effectiveStateCode, isAdminScope, parseRoles, resolveCallerScope, usStateCode } from "grantwell-shared";
 import { deleteUserData } from "./user-data.mjs";
 
 const cognitoClient = new CognitoIdentityProviderClient({
@@ -30,14 +30,8 @@ const ALLOWED_ROLE_PRESETS = new Map([
   ["developer", ["Developer"]],
 ]);
 
-// Who only a developer may create, change or delete.
-function isDeveloperManaged(roles) {
-  return hasRole(roles, "Developer") || hasRole(roles, "Moderator");
-}
-
-
 // A single-state deployment: every user belongs to this state, and there is no Moderator.
-const SINGLE_STATE = String(process.env.SINGLE_STATE || "").toUpperCase();
+const SINGLE_STATE = String(process.env.SINGLE_STATE || "").trim().toUpperCase();
 
 // ListUsers returns users in no defined order, can't filter by custom attributes and can't match
 // substrings, so the list is built from every page, then filtered and sorted in memory.
@@ -68,7 +62,7 @@ export const handler = async (event, context) => {
     }
 
     const actor = getActorContext(event);
-    const scope = requireUserManager(actor);
+    const scope = requireUserManager(event);
 
     const method = event.requestContext?.http?.method || "GET";
 
@@ -101,7 +95,7 @@ export const handler = async (event, context) => {
 async function handleList(scope, event, context) {
   const query = normalizeSearchQuery(event.queryStringParameters?.query);
   const { users, truncated } = await scanUsers(
-    (user) => (scope.kind !== "stateAdmin" || (SINGLE_STATE || user.state) === scope.state) && matchesSearchQuery(user, query),
+    (user) => (scope.role !== "stateAdmin" || effectiveStateCode(user.state) === scope.state) && matchesSearchQuery(user, query),
     context
   );
   return respond(200, { users, nextPaginationToken: null, pageSize: users.length, truncated });
@@ -118,15 +112,9 @@ async function handleCreate(scope, body) {
   if (!roles) {
     return respond(400, { message: ROLE_PRESET_MESSAGE });
   }
-  if (SINGLE_STATE && rolePreset === "moderator") {
-    return respond(400, { message: ACCOUNT_STATE_MESSAGES.noModerator });
-  }
   requireRoleAssignmentPermission(scope, rolePreset);
 
   const stateCode = resolveCreateState(scope, body.state);
-  if (rolePreset === "moderator" && stateCode) {
-    return respond(400, { message: ACCOUNT_STATE_MESSAGES.moderatorState });
-  }
   const createProblem = accountStateProblem(roles, stateCode);
   if (createProblem) {
     return respond(400, { message: createProblem });
@@ -205,9 +193,6 @@ async function handleUpdate(scope, actor, event, context) {
     if (!nextRoles) {
       return respond(400, { message: ROLE_PRESET_MESSAGE });
     }
-    if (SINGLE_STATE && rolePreset === "moderator") {
-      return respond(400, { message: ACCOUNT_STATE_MESSAGES.noModerator });
-    }
     requireRoleAssignmentPermission(scope, rolePreset);
     userAttributes.push({ Name: "custom:role", Value: JSON.stringify(nextRoles) });
   }
@@ -227,7 +212,7 @@ async function handleUpdate(scope, actor, event, context) {
     if (requested && !usStateCode(requested)) {
       return respond(400, { message: STATE_CODE_MESSAGE });
     }
-    if (scope.kind === "stateAdmin" && requested !== scope.state) {
+    if (scope.role === "stateAdmin" && requested !== scope.state) {
       return respond(403, { message: "State admins cannot change a user's state" });
     }
     nextState = requested;
@@ -235,15 +220,12 @@ async function handleUpdate(scope, actor, event, context) {
   }
 
   // A state admin's writes always pin the user to their own state, even on a role-only change.
-  if (scope.kind === "stateAdmin" && nextState === undefined) {
+  if (scope.role === "stateAdmin" && nextState === undefined) {
     nextState = scope.state;
     userAttributes.push({ Name: "custom:state", Value: nextState });
   }
 
   // A moderator has no state; a leftover one would only mislead.
-  if (nextRoles?.includes("Moderator") && nextState) {
-    return respond(400, { message: ACCOUNT_STATE_MESSAGES.moderatorState });
-  }
   if (nextRoles?.includes("Moderator") && nextState === undefined && target.state) {
     nextState = "";
     userAttributes.push({ Name: "custom:state", Value: "" });
@@ -350,21 +332,12 @@ function getActorContext(event) {
   return {
     username: String(claims["cognito:username"] || "").trim(),
     sub: String(claims.sub || "").trim(),
-    roles: viewerRoles(claims["custom:role"]),
-    state: supportedStateCode(claims["custom:state"]),
   };
 }
 
-// The same scope every other handler uses; a plain user manages no one.
-function getActorScope(actor) {
-  const { role, state } = scopeFromRoles(actor.roles, actor.state);
-  if (role === "user") return { kind: "none", state: "" };
-  return { kind: role, state: role === "stateAdmin" ? state : "" };
-}
-
-function requireUserManager(actor) {
-  const scope = getActorScope(actor);
-  if (scope.kind === "none") {
+function requireUserManager(event) {
+  const scope = resolveCallerScope(event);
+  if (!isAdminScope(scope)) {
     const error = new Error("User is not authorized to manage users");
     error.statusCode = 403;
     throw error;
@@ -383,7 +356,7 @@ function isSelf(actor, target) {
 }
 
 function assertCanManageTarget(scope, target) {
-  if (scope.kind === "developer") {
+  if (scope.role === "developer") {
     return;
   }
 
@@ -393,13 +366,13 @@ function assertCanManageTarget(scope, target) {
     error.statusCode = 403;
     throw error;
   }
-  if (isDeveloperManaged(target.roles)) {
+  if (hasRole(target.roles, "Moderator")) {
     const error = new Error("Only developers can manage moderator accounts");
     error.statusCode = 403;
     throw error;
   }
 
-  if (scope.kind === "stateAdmin" && (SINGLE_STATE || target.state) !== scope.state) {
+  if (scope.role === "stateAdmin" && effectiveStateCode(target.state) !== scope.state) {
     const error = new Error("You can only manage users in your state");
     error.statusCode = 403;
     throw error;
@@ -407,13 +380,13 @@ function assertCanManageTarget(scope, target) {
 }
 
 function requireRoleAssignmentPermission(scope, rolePreset) {
-  if (rolePreset === "developer" && scope.kind !== "developer") {
+  if (rolePreset === "developer" && scope.role !== "developer") {
     const error = new Error("Only developers can assign developer access");
     error.statusCode = 403;
     throw error;
   }
   // A moderator has authority over every state, so only a developer may grant it.
-  if (rolePreset === "moderator" && scope.kind !== "developer") {
+  if (rolePreset === "moderator" && scope.role !== "developer") {
     const error = new Error("Only developers can assign moderator access");
     error.statusCode = 403;
     throw error;
@@ -489,7 +462,7 @@ function outOfTime(context) {
 
 function resolveCreateState(scope, rawState) {
   if (SINGLE_STATE) return SINGLE_STATE;
-  if (scope.kind === "stateAdmin") {
+  if (scope.role === "stateAdmin") {
     return scope.state;
   }
 
@@ -636,7 +609,7 @@ function mapAttributes(username, status, enabled, rawAttributes) {
     email: String(attributes.email || "").trim().toLowerCase(),
     status: status || "UNKNOWN",
     enabled: enabled !== false,
-    roles: viewerRoles(attributes["custom:role"]),
+    roles: parseRoles(attributes["custom:role"]),
     state: usStateCode(attributes["custom:state"]),
   };
 }

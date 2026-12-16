@@ -9,7 +9,7 @@ import { S3Client } from '@aws-sdk/client-s3';
 import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
 import { DynamoDBClient, UpdateItemCommand, GetItemCommand } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { requireAdmin, assertCanEditNofoOr403, withSectionIds, getArtifact, putArtifact } from 'grantwell-shared';
+import { requireAdmin, nofoEditDenial, withSectionIds, getArtifact, putArtifact } from 'grantwell-shared';
 
 const scopeDeps = { client: new DynamoDBClient(), GetItemCommand, marshall, unmarshall };
 
@@ -106,7 +106,7 @@ export const handler = async (event) => {
       };
     }
 
-    const denied = await assertCanEditNofoOr403(event, scopeDeps, tableName, nofoName);
+    const denied = await nofoEditDenial(event, scopeDeps, tableName, nofoName);
     if (denied) return denied;
 
     if (!summary || typeof summary !== 'object') {

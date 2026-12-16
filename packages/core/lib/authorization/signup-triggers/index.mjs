@@ -14,7 +14,7 @@ const cognitoClient = new CognitoIdentityProviderClient({
 });
 
 const SUPPORTED_STATES = JSON.parse(process.env.SUPPORTED_STATES || "[]");
-// A user's state may be any US state (accountStateProblem in grantwell-shared, which this stack doesn't attach).
+// Same as usStateCode in grantwell-shared; this stack doesn't attach the layer.
 const US_STATE_CODES = new Set(
   [...JSON.parse(process.env.US_STATES || "[]"), ...SUPPORTED_STATES].map((s) => String(s.code).toUpperCase())
 );
@@ -51,10 +51,10 @@ export const handler = async (event) => {
     const requested = normalizeState(event.request.clientMetadata);
     if (SINGLE_STATE) {
       if (String(event.request.clientMetadata?.state ?? "").trim() && requested !== SINGLE_STATE) {
-        throw new Error("Select a supported state.");
+        throw new Error("Choose a supported state.");
       }
     } else if (!requested) {
-      throw new Error("Select your state.");
+      throw new Error("Choose your state.");
     }
     const site = STATE_SITES.get(requested);
     if (site) throw new Error(`${site.name} has its own GrantWell site. Create your account at ${site.url}.`);
@@ -82,6 +82,7 @@ export const handler = async (event) => {
     const requested = normalizeState(event.request.clientMetadata);
     const state = SINGLE_STATE || (STATE_SITES.has(requested) ? "" : requested);
     if (!state) {
+      // Logged as a failure on purpose: it trips LOG_MARKERS.accountSetupFailed, so an account left without a state alarms.
       console.error("Failed to set custom:state at confirmation", { username: event.userName, error: "no usable state was sent" });
       return event;
     }

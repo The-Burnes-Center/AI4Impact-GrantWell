@@ -19,7 +19,7 @@
 import { S3Client, ListObjectsV2Command, CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { DynamoDBClient, GetItemCommand, PutItemCommand, DeleteItemCommand, QueryCommand, BatchWriteItemCommand } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { requireAdmin, assertCanEditNofoOr403, copyArtifacts, deleteArtifacts, deletePending, grantNameProblem } from 'grantwell-shared';
+import { requireAdmin, nofoEditDenial, copyArtifacts, deleteArtifacts, deletePending, grantNameProblem } from 'grantwell-shared';
 
 const dynamoClient = new DynamoDBClient();
 const scopeDeps = { client: dynamoClient, GetItemCommand, marshall, unmarshall };
@@ -61,7 +61,7 @@ export const handler = async (event) => {
     if (nameProblem) return response(400, { message: nameProblem });
 
     // A rename mutates the source NOFO; a state admin may only rename their own state's.
-    const denied = await assertCanEditNofoOr403(
+    const denied = await nofoEditDenial(
       event, scopeDeps, METADATA_TABLE, oldName
     );
     if (denied) return denied;

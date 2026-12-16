@@ -44,8 +44,7 @@ export interface DraftGenerationStackProps extends cdk.NestedStackProps {
   /** Holds each document's per-grant relevance verdict; a section step checks a document that has none. */
   readonly userDocumentTable: Table;
   readonly haikuDocCheckProfileArn: string;
-  readonly supportedStatesEnv: string;
-  readonly singleStateEnv: Record<string, string>;
+  readonly stateEnv: Record<string, string>;
   /** Haiku profile for the plan step's check of which sections have material. */
   readonly haikuDraftPlanProfileArn: string;
   /** Assemble gives back the day's application when a draft had nothing to write from. */
@@ -110,8 +109,7 @@ export class DraftGenerationStack extends cdk.NestedStack {
           DRAFT_GENERATION_JOBS_TABLE_NAME: props.draftGenerationJobsTable.tableName,
           USER_DOCUMENT_TABLE_NAME: props.userDocumentTable.tableName,
           DOC_CHECK_MODEL_ID: props.haikuDocCheckProfileArn,
-          SUPPORTED_STATES: props.supportedStatesEnv,
-          ...props.singleStateEnv,
+          ...props.stateEnv,
           MATCH_MODEL_ID: props.haikuDraftPlanProfileArn,
           DRAFT_TABLE_NAME: props.draftTable.tableName,
         },

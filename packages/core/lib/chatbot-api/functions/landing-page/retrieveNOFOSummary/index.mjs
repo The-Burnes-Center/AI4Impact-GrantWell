@@ -4,8 +4,6 @@ import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 import {
   getArtifact,
   GRANT_IN_REVIEW_MESSAGE,
-  IN_REVIEW_STATUSES,
-  opensGrantInReview,
   isMissingObject,
   recordEvent,
   touchLastActive,
@@ -14,8 +12,10 @@ import {
   REQUIREMENT_CITATIONS_FILE,
   canViewGrant,
   effectiveGrantScope,
-  grantViewerScope,
+  grantAccessDeniedBody,
+  grantHeldFrom,
   readGrantRow,
+  resolveCallerScope,
   stateNameFromCode,
 } from 'grantwell-shared';
 
@@ -63,28 +63,17 @@ export const handler = async (event) => {
 
     const existingScope = await readGrantRow(process.env.NOFO_METADATA_TABLE_NAME, basePath);
     const effectiveScope = effectiveGrantScope(existingScope);
-    const effectiveState = existingScope?.state || null;
 
-    const callerScope = grantViewerScope(event);
+    const callerScope = resolveCallerScope(event);
     if (!canViewGrant(callerScope, existingScope)) {
-      const stateName = effectiveState ? stateNameFromCode(effectiveState) : "another state";
       return {
         statusCode: 403,
         headers: corsHeaders,
-        body: JSON.stringify({
-          error: "ACCESS_DENIED_STATE",
-          message: existingScope
-            ? `This grant is specific to ${stateName}. Please contact an administrator to request access.`
-            : "We couldn't confirm your access to this grant. Please contact an administrator to request access.",
-          userState: callerScope.state || null,
-          nofoState: effectiveState,
-          cta: { label: "Go back to home", target: "/home" },
-        }),
+        body: JSON.stringify(grantAccessDeniedBody(callerScope, existingScope)),
       };
     }
 
-    const inReview =
-      IN_REVIEW_STATUSES.has(existingScope?.status) && !opensGrantInReview(callerScope, effectiveScope, effectiveState);
+    const inReview = grantHeldFrom(callerScope, existingScope);
     // The applicant's own application stays editable while its grant is reviewed, so the editor
     // still gets the grant's name and narrative section names; nothing else is served.
     const forApplication = event.queryStringParameters?.for === "application";

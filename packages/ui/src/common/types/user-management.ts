@@ -1,7 +1,5 @@
 export type UserRolePreset = "user" | "admin" | "moderator" | "developer";
 
-export { SUPPORTED_STATES, US_STATES, stateNameFromCode } from "../states";
-
 export interface ManagedUser {
   username: string;
   email: string;

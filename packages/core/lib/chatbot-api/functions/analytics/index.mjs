@@ -13,7 +13,8 @@ import {
   resolveCallerScope,
   getSupportedStateCodes,
   stateNameFromCode,
-  stateCodeOf,
+  effectiveStateCode,
+  supportedStateCode,
 } from "grantwell-shared";
 
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || "us-east-1" });
@@ -61,14 +62,8 @@ export const handler = async (event) => {
     const windowDays = normalizeWindow(event.queryStringParameters?.window);
     // A state admin is always locked to their own state. Developers and moderators default to all
     // states, but may narrow to one via ?state=XX (ignored if not a supported code).
-    const supported = getSupportedStateCodes();
-    const requestedState = String(event.queryStringParameters?.state || "").trim().toUpperCase();
     const stateFilter =
-      scope.role === "stateAdmin"
-        ? scope.state
-        : supported.has(requestedState)
-        ? requestedState
-        : null;
+      scope.role === "stateAdmin" ? scope.state : supportedStateCode(event.queryStringParameters?.state) || null;
 
     // Each slice is independently guarded so one failing read degrades to empty rather than 500ing
     // the whole tab (matches nofo-pipeline/admin getMetrics resilience).
@@ -243,7 +238,7 @@ async function countRegisteredByState() {
       const attrs = Object.fromEntries(
         (user.Attributes || []).map((a) => [a.Name, a.Value || ""])
       );
-      const state = stateCodeOf(attrs["custom:state"]);
+      const state = effectiveStateCode(attrs["custom:state"]);
       const key = state || "UNASSIGNED";
       counts[key] = (counts[key] || 0) + 1;
     }

@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { fetchAuthSession } from "aws-amplify/auth";
 import { hasRole, parseRoleClaim } from "../common/helpers/auth-roles";
-import { SINGLE_STATE, SUPPORTED_STATES } from "../common/states";
+import { SINGLE_STATE, isSupportedState } from "../common/states";
 
 export function useAdminCheck(): {
   isAdmin: boolean;
@@ -32,16 +32,16 @@ export function useAdminCheck(): {
         const parsedRoles = parseRoleClaim(payload["custom:role"]);
         const claimedState = String(payload["custom:state"] || "").trim().toUpperCase();
         // An old full name or a state this deployment dropped counts as no state, as on the server.
-        const stateClaim = SINGLE_STATE?.code || (SUPPORTED_STATES.some((s) => s.code === claimedState) ? claimedState : "");
+        const userState = SINGLE_STATE?.code || (isSupportedState(claimedState) ? claimedState : "");
         const usernameClaim = String(payload["cognito:username"] || "").trim();
         const hasDeveloperRole = hasRole(parsedRoles, "Developer");
         const hasAdminRole = hasRole(parsedRoles, "Admin");
         const hasModeratorRole = hasRole(parsedRoles, "Moderator");
         // An admin's authority is their state; with none they have no admin access.
-        const hasStateAdminRole = hasAdminRole && !!stateClaim;
+        const hasStateAdminRole = hasAdminRole && !!userState;
         if (!cancelled) {
           setRoles(parsedRoles);
-          setUserState(stateClaim);
+          setUserState(userState);
           setUsername(usernameClaim);
           setIsAdmin(hasStateAdminRole || hasDeveloperRole || hasModeratorRole);
           setIsDeveloper(hasDeveloperRole);

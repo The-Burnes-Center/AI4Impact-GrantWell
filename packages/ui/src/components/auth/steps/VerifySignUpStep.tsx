@@ -13,7 +13,10 @@ interface VerifySignUpStepProps {
   verificationCodeErrorId?: string;
   turnstile?: ReactNode;
   /** Set when this browser lost the state picked at sign-up, so it's asked again here. */
-  stateField?: { value: string; onChange: (value: string) => void; errorId?: string };
+  askState: boolean;
+  stateCode: string;
+  onStateChange: (value: string) => void;
+  stateErrorId?: string;
 }
 
 export default function VerifySignUpStep({
@@ -26,7 +29,10 @@ export default function VerifySignUpStep({
   onBackToSignUp,
   verificationCodeErrorId,
   turnstile,
-  stateField,
+  askState,
+  stateCode,
+  onStateChange,
+  stateErrorId,
 }: VerifySignUpStepProps) {
   return (
     <div className="login-form" role="region" aria-labelledby="auth-card-title">
@@ -55,13 +61,13 @@ export default function VerifySignUpStep({
             aria-describedby={verificationCodeErrorId}
           />
         </Form.Group>
-        {stateField && (
+        {askState && (
           <StateField
             id="verify-state-select"
-            value={stateField.value}
+            value={stateCode}
             disabled={loading}
-            onChange={stateField.onChange}
-            errorId={stateField.errorId}
+            onChange={onStateChange}
+            errorId={stateErrorId}
             withoutStateSites
           />
         )}

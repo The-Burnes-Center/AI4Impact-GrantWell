@@ -20,14 +20,14 @@ import { CHECK_MARKER, verifyAnswer } from "./verify.mjs";
 import { NEXT_SENTINEL, nextQuestions } from "./next-questions.mjs";
 import {
   canViewGrant,
+  grantAccessDeniedBody,
+  grantHeldFrom,
   grantNameProblem,
   GRANT_IN_REVIEW_MESSAGE,
-  IN_REVIEW_STATUSES,
   isAdminScope,
-  opensGrantInReview,
+  parseRoles,
   readGrantRow,
-  stateNameFromCode,
-  viewerScope,
+  scopeFromRoles,
 } from "grantwell-shared";
 
 const ENDPOINT = process.env.WEBSOCKET_API_ENDPOINT;
@@ -43,9 +43,6 @@ const CHAT_MESSAGES_PER_DAY = Number(process.env.CHAT_MESSAGES_PER_DAY) || 100;
 const CHAT_CAP_MARKER = "Daily chat message limit reached";
 
 const REFUSAL_MESSAGE = "I can't help with that request.";
-
-const NO_GRANT_RECORD_MESSAGE =
-  "We couldn't confirm your access to this grant. Please contact an administrator to request access.";
 
 const CUT_OFF_NOTICE = "This answer was cut off. Ask me to continue.";
 
@@ -81,7 +78,7 @@ const GRANT_UNAVAILABLE_MESSAGE =
 // we resolve the caller's scope via AdminGetUser per message. Latency is acceptable
 // (~50-150ms) since chat responses already take seconds.
 async function resolveUserScope(userId) {
-  if (!userId || !process.env.USER_POOL_ID) return viewerScope("", "");
+  if (!userId || !process.env.USER_POOL_ID) return scopeFromRoles([], "");
   try {
     const result = await cognitoClient.send(
       new AdminGetUserCommand({
@@ -91,34 +88,11 @@ async function resolveUserScope(userId) {
     );
     const attrs = result.UserAttributes || [];
     const attr = (name) => attrs.find((a) => a.Name === name)?.Value || "";
-    return viewerScope(attr("custom:role"), attr("custom:state"));
+    return scopeFromRoles(parseRoles(attr("custom:role")), attr("custom:state"));
   } catch (err) {
     console.warn(`Could not resolve attributes for user ${userId}:`, err.message);
-    return viewerScope("", "");
+    return scopeFromRoles([], "");
   }
-}
-
-function grantInReviewFor(callerScope, row) {
-  return IN_REVIEW_STATUSES.has(row?.status) && !opensGrantInReview(callerScope, row?.scope, row?.state);
-}
-
-// Returns null when allowed, else a payload for the client.
-function checkPerNofoAccess(callerScope, nofoName, row) {
-  if (!nofoName) return null;
-  const validName = !grantNameProblem(nofoName);
-  if (validName && canViewGrant(callerScope, row)) return null;
-  const known = validName && row;
-  const nofoState = (known && row.state) || null;
-  const stateLabel = nofoState ? stateNameFromCode(nofoState) : "another state";
-  return {
-    error: "ACCESS_DENIED_STATE",
-    message: known
-      ? `This grant is specific to ${stateLabel}. Please contact an administrator to request access.`
-      : NO_GRANT_RECORD_MESSAGE,
-    userState: callerScope.state || null,
-    nofoState,
-    cta: { label: "Go back to home", target: "/home" },
-  };
 }
 
 async function invokeSessionHandler(request) {
@@ -354,18 +328,19 @@ const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
     const documentIdentifier = data.documentIdentifier;
     const grantName = (documentIdentifier || "").replace(/\/+$/, "");
 
+    const validName = Boolean(grantName) && !grantNameProblem(grantName);
+
     const [callerScope, nofoRow] = await Promise.all([
       resolveUserScope(userId),
-      grantName && !grantNameProblem(grantName) ? readGrantRow(process.env.NOFO_METADATA_TABLE_NAME, grantName) : null,
+      validName ? readGrantRow(process.env.NOFO_METADATA_TABLE_NAME, grantName) : null,
     ]);
     const userState = callerScope.state;
 
-    const accessDenied = checkPerNofoAccess(callerScope, grantName, nofoRow);
-    if (accessDenied) {
+    if (grantName && !(validName && canViewGrant(callerScope, nofoRow))) {
       try {
         await wsConnectionClient.send(new PostToConnectionCommand({
           ConnectionId: id,
-          Data: `<!ACCESS_DENIED!>${JSON.stringify(accessDenied)}`,
+          Data: `<!ACCESS_DENIED!>${JSON.stringify(grantAccessDeniedBody(callerScope, nofoRow))}`,
         }));
         await wsConnectionClient.send(new PostToConnectionCommand({
           ConnectionId: id,
@@ -379,7 +354,7 @@ const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
     }
 
     // Before the daily cap is taken, and the turn is not saved.
-    if (grantName && grantInReviewFor(callerScope, nofoRow)) {
+    if (grantName && grantHeldFrom(callerScope, nofoRow)) {
       try {
         await wsConnectionClient.send(new PostToConnectionCommand({ ConnectionId: id, Data: GRANT_IN_REVIEW_MESSAGE }));
         await wsConnectionClient.send(new PostToConnectionCommand({ ConnectionId: id, Data: "!<|EOF_STREAM|>!" }));
@@ -391,14 +366,13 @@ const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
       return;
     }
 
-    const nofoName = grantName;
     // The cap is taken only once access is confirmed, alongside the loads the answer needs.
     const capExempt = isAdminScope(callerScope);
     const [withinCap, grantSource, savedChat, grantHasPdf] = await Promise.all([
       capExempt ? true : takeDailyChatMessage(userId),
-      loadGrantSource(nofoName),
+      loadGrantSource(grantName),
       loadSavedChat(userId, sessionId),
-      hasGrantPdf(nofoName),
+      hasGrantPdf(grantName),
     ]);
 
     if (!withinCap) {
@@ -448,7 +422,7 @@ const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
       const omitted = savedChat.earlierOmitted
         ? "\n\nEarlier turns of this chat are not shown here. Don't say the user didn't ask something or that something wasn't discussed: it may be in those turns."
         : "";
-      const context = `Active grant (documentIdentifier): ${documentIdentifier}\n${grantLinkContext(nofoName, { hasPdf: grantHasPdf })}${uploadedFilesList}${omitted}\n\nToday's date is ${today} (US Eastern). Use it only to tell whether a date the grant states has passed, and mention it or a date's status only when the answer is about dates or deadlines.`;
+      const context = `Active grant (documentIdentifier): ${documentIdentifier}\n${grantLinkContext(grantName, { hasPdf: grantHasPdf })}${uploadedFilesList}${omitted}\n\nToday's date is ${today} (US Eastern). Use it only to tell whether a date the grant states has passed, and mention it or a date's status only when the answer is about dates or deadlines.`;
       const { system, messages } = buildChatRequest({
         instructions: getPromptText(userState, { source: grantSource.kind }),
         grantText: grantSource.text,

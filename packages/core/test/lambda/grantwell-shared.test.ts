@@ -32,12 +32,23 @@ describe("requireAdmin", () => {
     for (const claim of [roles("User"), undefined, "Admin", "not json"]) {
       const res = shared.requireAdmin(http({ "custom:role": claim }));
       expect(res?.statusCode, String(claim)).toBe(403);
-      expect(JSON.parse(res.body)).toEqual({ error: "Forbidden: Admin role required" });
+      expect(JSON.parse(res.body)).toEqual({ message: "Forbidden: Admin role required" });
     }
   });
 
   it("passes scheduled invocations, which carry no requestContext", () => {
     expect(shared.requireAdmin({ source: "aws.events" })).toBeNull();
+  });
+});
+
+describe("parseRoles", () => {
+  it("reads a JSON list, takes a bare claim as one role, and drops anything else", () => {
+    expect(shared.parseRoles(roles("Admin", "User"))).toEqual(["Admin", "User"]);
+    expect(shared.parseRoles(["Admin", 3, null])).toEqual(["Admin"]);
+    expect(shared.parseRoles("Admin")).toEqual(["Admin"]);
+    for (const raw of [undefined, null, "", "  ", '{"role":"Admin"}', "42", 42]) {
+      expect(shared.parseRoles(raw), String(raw)).toEqual([]);
+    }
   });
 });
 
@@ -80,18 +91,16 @@ describe("assertCanEditNofo", () => {
   });
 
   it("denies users with a 403", () => {
-    for (const role of ["user"]) {
-      try {
-        shared.assertCanEditNofo({ role, state: "" }, "federal", null);
-        expect.unreachable(role);
-      } catch (err: any) {
-        expect(err.statusCode).toBe(403);
-      }
+    try {
+      shared.assertCanEditNofo({ role: "user", state: "" }, "federal", null);
+      expect.unreachable("user");
+    } catch (err: any) {
+      expect(err.statusCode).toBe(403);
     }
   });
 });
 
-describe("assertCanEditNofoOr403", () => {
+describe("nofoEditDenial", () => {
   const ddb = mockClient(DynamoDBClient);
   const deps = () => ({ client: new DynamoDBClient({}), GetItemCommand, marshall, unmarshall });
   const stateAdmin = http({ "custom:role": roles("Admin"), "custom:state": "MA" });
@@ -102,32 +111,32 @@ describe("assertCanEditNofoOr403", () => {
     ddb.on(GetItemCommand, { TableName: "nofos", Key: marshall({ nofo_name: "Ma Grant" }) }).resolves({
       Item: marshall({ nofo_name: "Ma Grant", scope: "state", state: "MA" }),
     });
-    await expect(shared.assertCanEditNofoOr403(stateAdmin, deps(), "nofos", "Ma Grant")).resolves.toBeNull();
+    await expect(shared.nofoEditDenial(stateAdmin, deps(), "nofos", "Ma Grant")).resolves.toBeNull();
   });
 
   it("fails closed for a state admin when the NOFO's scope can't be read", async () => {
     ddb.on(GetItemCommand).rejects(Object.assign(new Error("throttled"), { name: "ThrottlingException" }));
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    const res = await shared.assertCanEditNofoOr403(stateAdmin, deps(), "nofos", "Ma Grant");
+    const res = await shared.nofoEditDenial(stateAdmin, deps(), "nofos", "Ma Grant");
     expect(res.statusCode).toBe(403);
     expect(JSON.parse(res.body).message).toMatch(/Cannot verify NOFO scope/);
   });
 
   it("lets the create path through on a missing row only when asked", async () => {
     ddb.on(GetItemCommand).resolves({});
-    expect((await shared.assertCanEditNofoOr403(stateAdmin, deps(), "nofos", "New"))?.statusCode).toBe(403);
+    expect((await shared.nofoEditDenial(stateAdmin, deps(), "nofos", "New"))?.statusCode).toBe(403);
     await expect(
-      shared.assertCanEditNofoOr403(stateAdmin, deps(), "nofos", "New", { allowMissingRow: true })
+      shared.nofoEditDenial(stateAdmin, deps(), "nofos", "New", { allowMissingRow: true })
     ).resolves.toBeNull();
   });
 
   it("still denies a state admin an existing row with no scope, or an unreadable one, on the create path", async () => {
     ddb.on(GetItemCommand).resolves({ Item: marshall({ nofo_name: "Old" }) });
     const opts = { allowMissingRow: true };
-    expect((await shared.assertCanEditNofoOr403(stateAdmin, deps(), "nofos", "Old", opts))?.statusCode).toBe(403);
+    expect((await shared.nofoEditDenial(stateAdmin, deps(), "nofos", "Old", opts))?.statusCode).toBe(403);
     ddb.on(GetItemCommand).rejects(new Error("throttled"));
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    expect((await shared.assertCanEditNofoOr403(stateAdmin, deps(), "nofos", "Old", opts))?.statusCode).toBe(403);
+    expect((await shared.nofoEditDenial(stateAdmin, deps(), "nofos", "Old", opts))?.statusCode).toBe(403);
   });
 });
 
@@ -143,17 +152,19 @@ describe("accountStateProblem", () => {
     expect(problem(["Admin"], "")).toBe("Choose a state for an admin.");
     expect(problem(["Moderator"], "")).toBeNull();
     expect(problem(["Moderator", "PlatformAdmin"], undefined)).toBeNull();
-    expect(problem(["Moderator"], "MA")).toBe("Moderators cannot be scoped to a state");
+    expect(problem(["Moderator"], "MA")).toBe("Moderators can't have a state.");
     expect(problem(["Developer"], "")).toBeNull();
     expect(problem(["Developer"], "TX")).toBeNull();
     expect(problem(["Developer"], "Texas")).toBe("Choose a state for this user.");
   });
+});
 
+describe("US states", () => {
   it("names any US state, and gives no scope for one this deployment doesn't serve", () => {
     expect(shared.usStateCode(" tx ")).toBe("TX");
     expect(shared.usStateCode("Texas")).toBe("");
     expect(shared.stateNameFromCode("TX")).toBe("Texas");
-    expect(shared.stateCodeOf("TX")).toBe("");
+    expect(shared.effectiveStateCode("TX")).toBe("");
     expect(shared.resolveCallerScope(http({ "custom:role": roles("User"), "custom:state": "TX" }))).toEqual({ role: "user", state: "" });
   });
 });
@@ -176,7 +187,7 @@ describe("single-state deployment", () => {
     expect(() => single.assertCanEditNofo(maAdmin, "federal", null)).not.toThrow();
     ddb.on(GetItemCommand).resolves({ Item: marshall({ nofo_name: "Old Grant" }) });
     const event = http({ "custom:role": roles("Admin"), "custom:state": "MA" });
-    await expect(single.assertCanEditNofoOr403(event, deps(), "nofos", "Old Grant")).resolves.toBeNull();
+    await expect(single.nofoEditDenial(event, deps(), "nofos", "Old Grant")).resolves.toBeNull();
   });
 
   it("still denies users, and changes nothing on a multi-state deployment", () => {
@@ -187,14 +198,14 @@ describe("single-state deployment", () => {
   it("needs no stored state, and allows no moderator", () => {
     expect(single.accountStateProblem([], "")).toBeNull();
     expect(single.accountStateProblem(["Admin"], undefined)).toBeNull();
-    expect(single.accountStateProblem(["Moderator"], "")).toBe("Moderator isn't available on a single-state deployment");
+    expect(single.accountStateProblem(["Moderator"], "")).toBe("Moderator isn't available on a single-state deployment.");
   });
 
   it("puts everyone in the state, whatever their stored state says", () => {
-    for (const stored of [undefined, "", "Massachusetts", "RI"]) expect(single.stateCodeOf(stored)).toBe("MA");
+    for (const stored of [undefined, "", "Massachusetts", "RI"]) expect(single.effectiveStateCode(stored)).toBe("MA");
     expect(single.resolveCallerScope(http({ "custom:role": roles("Admin") }))).toEqual({ role: "stateAdmin", state: "MA" });
     expect(single.resolveCallerScope(http({ "custom:role": roles("User") }))).toEqual({ role: "user", state: "MA" });
-    expect(shared.stateCodeOf("Massachusetts")).toBe("");
+    expect(shared.effectiveStateCode("Massachusetts")).toBe("");
   });
 });
 

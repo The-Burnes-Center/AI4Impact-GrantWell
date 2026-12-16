@@ -5,7 +5,7 @@ import { USER_EMAIL, appUrl, requireEnv } from "./config";
 /**
  * Stands in for Cloudflare's widget script, handing the form the dev bypass token. The real widget
  * refuses automated browsers, and the sign-in form won't submit without a token. Only the login
- * journey installs this, and that journey isn't traced, so the token never lands in an artifact.
+ * journey installs this, and that journey isn't traced, so the token never lands in a trace.
  */
 export async function stubTurnstile(page: Page): Promise<void> {
   const token = requireEnv("E2E_RESOLVED_BYPASS_TOKEN", "The Turnstile bypass token (read from SSM by global setup)");

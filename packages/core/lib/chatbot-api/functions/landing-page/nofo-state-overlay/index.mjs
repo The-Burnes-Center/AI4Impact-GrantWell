@@ -28,7 +28,7 @@ import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { randomUUID } from "node:crypto";
 import {
   requireAdmin, resolveCallerScope, readNofoScope, assertCanEditNofo,
-  jsonResponse, sanitizeContentHtml,
+  jsonResponse, sanitizeContentHtml, supportedStateCode,
 } from "grantwell-shared";
 
 const dynamoClient = new DynamoDBClient();
@@ -61,8 +61,6 @@ export const handler = async (event) => {
 
     const { scope, state: nofoState } = await readNofoScope(scopeDeps, METADATA_TABLE, nofoName);
 
-    // A PUT carrying customQuestions targets a *state* NOFO's row: the state is the NOFO's own, and
-    // edit authority is enforced with assertCanEditNofo (dev/moderator any; state admin own only).
     const body = method === "PUT" ? parseBody(event.body) : {};
     if (method === "PUT" && Array.isArray(body.customQuestions)) {
       return await handleCustomQuestionsPut(nofoName, scope, nofoState, callerScope, body);
@@ -76,8 +74,6 @@ export const handler = async (event) => {
       return jsonResponse(200, await getOverlay(nofoName, nofoState));
     }
 
-    // note-overlay path: applies only to federal NOFOs. `state` is the caller's (or ?state= for
-    // developers and moderators), never the NOFO's.
     const targetState = resolveTargetState(event, callerScope);
     if (!targetState) {
       return jsonResponse(400, {
@@ -160,9 +156,7 @@ function readNofoName(event, method) {
 
 function resolveTargetState(event, callerScope) {
   if (callerScope.role === "stateAdmin") return callerScope.state;
-  // developer / moderator may target any state explicitly.
-  const requested = String(event.queryStringParameters?.state || "").trim().toUpperCase();
-  return requested || "";
+  return supportedStateCode(event.queryStringParameters?.state);
 }
 
 function parseBody(body) {

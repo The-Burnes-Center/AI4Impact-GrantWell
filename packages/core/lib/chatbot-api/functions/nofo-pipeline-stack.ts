@@ -61,8 +61,7 @@ export interface NofoPipelineStackProps extends cdk.NestedStackProps {
   readonly nofoProcessingDlqUrl: string;
   readonly scraperDownloadDlqArn: string;
   readonly scraperDownloadDlqUrl: string;
-  readonly supportedStatesEnv: string;
-  readonly singleStateEnv: Record<string, string>;
+  readonly stateEnv: Record<string, string>;
   readonly stackName: string;
 }
 
@@ -418,8 +417,7 @@ export class NofoPipelineStack extends cdk.NestedStack {
         ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
         PUBLISH_FUNCTION_NAME: publishFunction.functionName,
         HAIKU_MODEL_ID: props.haikuNofoProfileArn,
-        SUPPORTED_STATES: props.supportedStatesEnv,
-        ...props.singleStateEnv,
+        ...props.stateEnv,
       },
       timeout: cdk.Duration.seconds(30),
       memorySize: 256,

@@ -10,13 +10,11 @@ import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {
   canViewGrant,
-  effectiveGrantScope,
-  grantViewerScope,
-  IN_REVIEW_STATUSES,
+  grantHeldFrom,
+  grantNameProblem,
   isMissingObject,
-  opensGrantInReview,
-  PENDING_PREFIX,
   readGrantRow,
+  resolveCallerScope,
 } from 'grantwell-shared';
 import { success, badRequest, serverError } from '../shared/response.mjs';
 import { getS3Client } from '../shared/s3.mjs';
@@ -28,14 +26,6 @@ const notFound = () => ({
   headers: { 'Access-Control-Allow-Origin': '*' },
   body: JSON.stringify({ message: 'No PDF for this grant' }),
 });
-
-const isGrantName = (name) =>
-  typeof name === 'string' &&
-  name.trim() !== '' &&
-  !name.includes('/') &&
-  name !== '.' &&
-  name !== '..' &&
-  !`${name}/`.startsWith(PENDING_PREFIX);
 
 async function exists(bucket, key) {
   try {
@@ -50,15 +40,12 @@ async function exists(bucket, key) {
 export async function grantPdfUrl(event) {
   const grant = event.queryStringParameters?.grant;
   if (!grant) return badRequest('grant is required');
-  if (!isGrantName(grant)) return notFound();
+  if (grantNameProblem(grant)) return notFound();
 
   try {
     const row = await readGrantRow(process.env.NOFO_METADATA_TABLE_NAME, grant);
-    const viewer = grantViewerScope(event);
-    if (!canViewGrant(viewer, row)) return notFound();
-    if (IN_REVIEW_STATUSES.has(row?.status) && !opensGrantInReview(viewer, effectiveGrantScope(row), row?.state || null)) {
-      return notFound();
-    }
+    const viewer = resolveCallerScope(event);
+    if (!canViewGrant(viewer, row) || grantHeldFrom(viewer, row)) return notFound();
 
     const bucket = process.env.NOFO_BUCKET;
     const pdfKey = `${grant}/NOFO-File-PDF`;

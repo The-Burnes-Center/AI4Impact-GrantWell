@@ -16,8 +16,7 @@ import {
   profileForm,
   profileFormEnv,
   sesEmail,
-  singleState,
-  supportedStatesEnv,
+  stateEnv,
 } from "../../config/instance-config";
 
 // Import Lambda L2 construct
@@ -148,8 +147,7 @@ export class LambdaFunctionStack extends cdk.Stack {
 
     const { config } = props;
     const stackName = config.aws.stackName;
-    const SUPPORTED_STATES_ENV = supportedStatesEnv(config);
-    const SINGLE_STATE_ENV: Record<string, string> = singleState(config) ? { SINGLE_STATE: singleState(config)!.code } : {};
+    const STATE_ENV = stateEnv(config);
 
     const SONNET_MODEL_ID = "us.anthropic.claude-sonnet-5-5";
     const HAIKU_MODEL_ID = "us.anthropic.claude-haiku-5-5";
@@ -279,8 +277,7 @@ export class LambdaFunctionStack extends cdk.Stack {
           DRAFT_TABLE_NAME: props.draftTable.tableName,
           DRAFT_VERSION_TABLE_NAME: props.draftVersionTable.tableName,
           ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
-          SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-          ...SINGLE_STATE_ENV,
+          ...STATE_ENV,
         },
         timeout: cdk.Duration.seconds(30),
         logGroup: new logs.LogGroup(scope, "DraftHandlerFunctionLogGroup", {
@@ -402,8 +399,7 @@ export class LambdaFunctionStack extends cdk.Stack {
           VERIFY_MODEL_ID: sonnetChatVerifyProfile.attrInferenceProfileArn,
           NEXT_QUESTIONS_MODEL_ID: haikuNofoProfile.attrInferenceProfileArn,
           USER_POOL_ID: props.userPool.userPoolId,
-          SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-          ...SINGLE_STATE_ENV,
+          ...STATE_ENV,
           DAILY_USAGE_TABLE_NAME: props.dailyUsageTable.tableName,
           CHAT_MESSAGES_PER_DAY: String(limits(config).chatMessagesPerDay),
           ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
@@ -561,8 +557,7 @@ export class LambdaFunctionStack extends cdk.Stack {
           ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
           NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
           ENABLE_DYNAMODB_CACHE: "true",
-          SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-          ...SINGLE_STATE_ENV,
+          ...STATE_ENV,
         },
         timeout: cdk.Duration.minutes(3),
       }
@@ -641,8 +636,7 @@ export class LambdaFunctionStack extends cdk.Stack {
       nofoProcessingDlqUrl: nofoProcessingDLQ.queueUrl,
       scraperDownloadDlqArn: scraperDownloadDLQ.queueArn,
       scraperDownloadDlqUrl: scraperDownloadDLQ.queueUrl,
-      supportedStatesEnv: SUPPORTED_STATES_ENV,
-      singleStateEnv: SINGLE_STATE_ENV,
+      stateEnv: STATE_ENV,
     });
 
     this.nofoProcessingStateMachine = nofoPipeline.nofoProcessingStateMachine;
@@ -689,8 +683,7 @@ export class LambdaFunctionStack extends cdk.Stack {
         QUEUE_URL: nofoProcessingQueue.queueUrl,
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
         REVIEW_TABLE_NAME: props.nofoProcessingReviewTable.tableName,
-        SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-      ...SINGLE_STATE_ENV,
+        ...STATE_ENV,
       },
       timeout: cdk.Duration.seconds(30),
       memorySize: 256,
@@ -718,14 +711,13 @@ export class LambdaFunctionStack extends cdk.Stack {
           path.join(__dirname, "landing-page/retrieveNOFOSummary")
         ),
         handler: "index.handler",
-        layers: [jsSharedLayer], // for recordEvent / touchLastActive
+        layers: [jsSharedLayer],
         environment: {
           BUCKET: props.ffioNofosBucket.bucketName,
           ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
           NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
           NOFO_STATE_OVERLAY_TABLE_NAME: props.nofoStateOverlayTable.tableName,
-          SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-          ...SINGLE_STATE_ENV,
+          ...STATE_ENV,
           ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
         },
         timeout: cdk.Duration.minutes(2),
@@ -754,8 +746,7 @@ export class LambdaFunctionStack extends cdk.Stack {
           ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
           NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
           NOFO_STATE_OVERLAY_TABLE_NAME: props.nofoStateOverlayTable.tableName,
-          SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-          ...SINGLE_STATE_ENV,
+          ...STATE_ENV,
         },
         timeout: cdk.Duration.minutes(2),
       }
@@ -779,8 +770,7 @@ export class LambdaFunctionStack extends cdk.Stack {
         layers: [jsSharedLayer],
         environment: {
           BUCKET: props.ffioNofosBucket.bucketName,
-          SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-          ...SINGLE_STATE_ENV,
+          ...STATE_ENV,
           NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
           ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
         },
@@ -825,8 +815,7 @@ export class LambdaFunctionStack extends cdk.Stack {
           ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
           NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
           ENABLE_DYNAMODB_CACHE: "true",
-          SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-        ...SINGLE_STATE_ENV,
+          ...STATE_ENV,
         },
         timeout: cdk.Duration.seconds(30),
       }
@@ -872,8 +861,7 @@ export class LambdaFunctionStack extends cdk.Stack {
           ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
           NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
           ENABLE_DYNAMODB_CACHE: "true",
-          SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-        ...SINGLE_STATE_ENV,
+          ...STATE_ENV,
           CITE_REQUIREMENTS_FUNCTION_NAME: `${stackName}-citeRequirementsFunction`,
         },
         timeout: cdk.Duration.seconds(30),
@@ -922,8 +910,7 @@ export class LambdaFunctionStack extends cdk.Stack {
       environment: {
         NOFO_STATE_OVERLAY_TABLE_NAME: props.nofoStateOverlayTable.tableName,
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-        SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-        ...SINGLE_STATE_ENV,
+        ...STATE_ENV,
       },
       timeout: cdk.Duration.seconds(30),
     });
@@ -941,8 +928,7 @@ export class LambdaFunctionStack extends cdk.Stack {
         BUCKET: props.ffioNofosBucket.bucketName,
         ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-        SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-        ...SINGLE_STATE_ENV,
+        ...STATE_ENV,
       },
       timeout: cdk.Duration.seconds(60),
     });
@@ -970,8 +956,7 @@ export class LambdaFunctionStack extends cdk.Stack {
           NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
           NOFO_STATE_OVERLAY_TABLE_NAME: props.nofoStateOverlayTable.tableName,
           ENABLE_DYNAMODB_CACHE: "true",
-          SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-        ...SINGLE_STATE_ENV,
+          ...STATE_ENV,
         },
         timeout: cdk.Duration.seconds(60),
       }
@@ -1027,8 +1012,7 @@ export class LambdaFunctionStack extends cdk.Stack {
           ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
           NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
           ENABLE_DYNAMODB_CACHE: "true",
-          SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-        ...SINGLE_STATE_ENV,
+          ...STATE_ENV,
         },
         timeout: cdk.Duration.seconds(60),
       }
@@ -1106,8 +1090,7 @@ export class LambdaFunctionStack extends cdk.Stack {
           USER_DOCUMENTS_BUCKET: props.userDocumentsBucket.bucketName,
           NOFO_BUCKET: props.ffioNofosBucket.bucketName,
           NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-          SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-          ...SINGLE_STATE_ENV,
+          ...STATE_ENV,
         },
         timeout: cdk.Duration.seconds(30),
       }
@@ -1144,8 +1127,7 @@ export class LambdaFunctionStack extends cdk.Stack {
         USER_DOCUMENTS_BUCKET: props.userDocumentsBucket.bucketName,
         ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
         BUCKET: props.ffioNofosBucket.bucketName,
-        SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-        ...SINGLE_STATE_ENV,
+        ...STATE_ENV,
         ...DOC_CHECK_ENV,
       },
       // HTTP API integrations time out at 30 s; each check gives up at 20 s.
@@ -1175,8 +1157,7 @@ export class LambdaFunctionStack extends cdk.Stack {
       sonnetDraftProfileArn: sonnetDraftProfile.attrInferenceProfileArn,
       userDocumentTable: props.userDocumentTable,
       haikuDocCheckProfileArn: haikuNofo.modelId,
-      supportedStatesEnv: SUPPORTED_STATES_ENV,
-      singleStateEnv: SINGLE_STATE_ENV,
+      stateEnv: STATE_ENV,
       // Shares the NOFO pipeline's Haiku profile (and its cost tag).
       haikuDraftPlanProfileArn: haikuNofoProfile.attrInferenceProfileArn,
       dailyUsageTable: props.dailyUsageTable,
@@ -1199,8 +1180,7 @@ export class LambdaFunctionStack extends cdk.Stack {
       haikuScraperProfileArn: haikuScraperProfile.attrInferenceProfileArn,
       scraperDownloadQueueArn: scraperDownloadQueue.queueArn,
       scraperDownloadQueueUrl: scraperDownloadQueue.queueUrl,
-      supportedStatesEnv: SUPPORTED_STATES_ENV,
-      singleStateEnv: SINGLE_STATE_ENV,
+      stateEnv: STATE_ENV,
     });
 
     this.scraperCoordinatorFunction = scraper.scraperCoordinatorFunction;
@@ -1220,8 +1200,7 @@ export class LambdaFunctionStack extends cdk.Stack {
         jsSharedLayer: jsSharedLayer,
         nofoProcessingReviewTable: props.nofoProcessingReviewTable,
         draftGenerationJobsTable: props.draftGenerationJobsTable,
-        supportedStatesEnv: SUPPORTED_STATES_ENV,
-        singleStateEnv: SINGLE_STATE_ENV,
+        stateEnv: STATE_ENV,
       }
     );
 
@@ -1330,8 +1309,7 @@ export class LambdaFunctionStack extends cdk.Stack {
       sesFeedbackTopicArn: sesFeedbackTopic.topicArn,
       unsubscribeSecret: unsubscribeSecret,
       notificationSender: notificationSender,
-      supportedStatesEnv: SUPPORTED_STATES_ENV,
-      singleStateEnv: SINGLE_STATE_ENV,
+      stateEnv: STATE_ENV,
       nofoProcessingReviewTable: props.nofoProcessingReviewTable,
       processingQueueEmail: processingQueueEmailEnabled(config)
         ? { recipientsParameter: queueEmailRecipientsParameter(config), deploymentId: config.id }
@@ -1372,15 +1350,14 @@ export class LambdaFunctionStack extends cdk.Stack {
           path.join(__dirname, "landing-page/ai-grant-search")
         ),
         handler: "index.handler",
-        layers: [jsSharedLayer], // for recordEvent / touchLastActive
+        layers: [jsSharedLayer],
         environment: {
           SEARCH_INDEX_BUCKET: props.grantArtifactsBucket.bucketName,
           NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
           FEATURE_ROLLOUT_TABLE_NAME: props.featureRolloutTable.tableName,
           TITAN_MODEL_ID: titanSearchProfile.attrInferenceProfileArn,
           ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
-          SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-          ...SINGLE_STATE_ENV,
+          ...STATE_ENV,
         },
         timeout: cdk.Duration.seconds(30),
         // Holds the decoded index (about 8 MB for 2,000 grants); more memory also means more CPU for ranking.
@@ -1546,8 +1523,7 @@ export class LambdaFunctionStack extends cdk.Stack {
       layers: [jsSharedLayer],
       environment: {
         ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
-        SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-        ...SINGLE_STATE_ENV,
+        ...STATE_ENV,
         ...(regions(config).length && { REGIONS: JSON.stringify(regions(config)) }),
         ...(profileForm(config) && { PROFILE_FORM: profileFormEnv(config) }),
       },
@@ -1568,8 +1544,7 @@ export class LambdaFunctionStack extends cdk.Stack {
         ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
         DRAFT_TABLE_NAME: props.draftTable.tableName,
         USER_POOL_ID: props.userPool.userPoolId,
-        SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-        ...SINGLE_STATE_ENV,
+        ...STATE_ENV,
       },
       timeout: cdk.Duration.seconds(60),
       memorySize: 512,
@@ -1591,8 +1566,7 @@ export class LambdaFunctionStack extends cdk.Stack {
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
         ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
         USER_POOL_ID: props.userPool.userPoolId,
-        SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-        ...SINGLE_STATE_ENV,
+        ...STATE_ENV,
       },
       timeout: cdk.Duration.seconds(30),
       memorySize: 512,

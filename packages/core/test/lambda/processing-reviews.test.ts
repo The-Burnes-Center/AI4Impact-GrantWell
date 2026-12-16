@@ -5,15 +5,18 @@ import {
   ConditionalCheckFailedException,
   DeleteItemCommand,
   DynamoDBClient,
+  GetItemCommand,
   PutItemCommand,
   QueryCommand,
   ScanCommand,
   UpdateItemCommand,
 } from "@aws-sdk/client-dynamodb";
+import { S3Client } from "@aws-sdk/client-s3";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const ddb = mockClient(DynamoDBClient);
+const s3 = mockClient(S3Client);
 
 const ENV = {
   REVIEW_TABLE_NAME: "reviews",
@@ -81,7 +84,7 @@ function serve(reviews: Review[] = REVIEWS, meta: Meta[] = META) {
 const event = (
   method: string,
   path: string,
-  opts: { roles?: string[]; state?: string; query?: Record<string, string> } = {}
+  opts: { roles?: string[]; state?: string; query?: Record<string, string>; body?: Record<string, unknown> } = {}
 ) => ({
   requestContext: {
     http: { method, path },
@@ -96,6 +99,7 @@ const event = (
     },
   },
   queryStringParameters: opts.query,
+  body: opts.body && JSON.stringify(opts.body),
 });
 
 const list = async (handler: any, opts = {}) => {
@@ -111,6 +115,7 @@ const updates = () => ddb.commandCalls(UpdateItemCommand).map((c) => c.args[0].i
 
 beforeEach(() => {
   ddb.reset();
+  s3.reset();
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-10-09T14:00:00Z"));
   vi.spyOn(console, "log").mockImplementation(() => {});
@@ -313,6 +318,24 @@ describe("GET /admin/processing-metrics", () => {
       const res = await metrics(await load(env), opts);
       expect(res.statusCode).toBe(200);
       expect(JSON.parse(res.body)).toHaveProperty("metrics.pendingCount");
+    }
+  });
+});
+
+describe("POST /admin/processing-reviews/{nofoName}/reject", () => {
+  it("does nothing destructive for a review id that doesn't exist", async () => {
+    ddb.on(GetItemCommand).callsFake(({ TableName }) =>
+      TableName === "nofos"
+        ? { Item: marshall({ nofo_name: "Mine", scope: "state", state: "MA", status: "quarantined" }) }
+        : {}
+    );
+    const res = await (await load())(
+      event("POST", "/admin/processing-reviews/Mine/reject", { state: "MA", body: { reviewId: "made-up" } })
+    );
+    expect(res.statusCode).toBe(404);
+    expect(s3.calls()).toHaveLength(0);
+    for (const cmd of [UpdateItemCommand, DeleteItemCommand, BatchWriteItemCommand]) {
+      expect(ddb.commandCalls(cmd)).toHaveLength(0);
     }
   });
 });

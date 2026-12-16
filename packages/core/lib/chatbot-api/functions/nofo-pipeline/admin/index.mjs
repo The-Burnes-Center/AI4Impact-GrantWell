@@ -21,8 +21,9 @@ import { documentSampleOf, generateQuestions, hasQuestions } from "../shared/que
 import { liveStatusOf } from "../shared/live.mjs";
 import {
   requireAdmin,
-  assertCanEditNofoOr403,
+  nofoEditDenial,
   canEditAnyNofo,
+  isAdminScope,
   resolveCallerScope,
   grantDeadline,
   compareByDeadline,
@@ -47,7 +48,7 @@ const scopeDeps = { client: dynamoClient, GetItemCommand, marshall, unmarshall }
 // metadata row, written at presign time — so its scope is enforceable even while quarantined.
 // State admins may only act on their own state's NOFOs. Unknown scope fails closed.
 function guardNofoScope(event, nofoName) {
-  return assertCanEditNofoOr403(event, scopeDeps, process.env.NOFO_METADATA_TABLE_NAME, nofoName);
+  return nofoEditDenial(event, scopeDeps, process.env.NOFO_METADATA_TABLE_NAME, nofoName);
 }
 
 export const handler = async (event) => {
@@ -233,7 +234,7 @@ function approverOf(event) {
  */
 async function closeExpiredReviews(event) {
   const callerScope = resolveCallerScope(event);
-  if (callerScope.role !== "developer" && callerScope.role !== "moderator" && callerScope.role !== "stateAdmin") {
+  if (!isAdminScope(callerScope)) {
     return httpResponse(403, { message: "Not authorized to modify NOFOs." });
   }
   const now = new Date();

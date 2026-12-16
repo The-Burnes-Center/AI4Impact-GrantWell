@@ -917,11 +917,10 @@ export default function AuthPanel({
             onBackToSignUp={switchToSignUp}
             verificationCodeErrorId={fieldErrorId("verificationCode")}
             turnstile={password ? turnstileSlot("verify-sign-up") : null}
-            stateField={
-              SINGLE_STATE || readPendingSignupState(normalizedEmail)
-                ? undefined
-                : { value: signupState, onChange: setSignupState, errorId: fieldErrorId("state") }
-            }
+            askState={!SINGLE_STATE && !readPendingSignupState(normalizedEmail)}
+            stateCode={signupState}
+            onStateChange={setSignupState}
+            stateErrorId={fieldErrorId("state")}
           />
         );
       case "mfa-challenge":

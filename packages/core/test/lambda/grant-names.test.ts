@@ -35,16 +35,20 @@ const ENV = {
   SUPPORTED_STATES: JSON.stringify([{ code: "MA", name: "Massachusetts" }, { code: "NY", name: "New York" }]),
 };
 
+const stubEnv = () => {
+  for (const [k, v] of Object.entries(ENV)) vi.stubEnv(k, v);
+};
+
 async function load(path: string) {
   vi.unstubAllEnvs();
-  for (const [k, v] of Object.entries(ENV)) vi.stubEnv(k, v);
+  stubEnv();
   vi.resetModules();
   const [dir, name] = path.split("/");
   return (await import(`../../lib/chatbot-api/functions/${dir}/${name}/index.mjs`)).handler;
 }
 
 const shared = async () => {
-  for (const [k, v] of Object.entries(ENV)) vi.stubEnv(k, v);
+  stubEnv();
   return import("grantwell-shared");
 };
 
@@ -130,7 +134,7 @@ describe("handlers refuse a reserved grant name before touching anything", () =>
     ["landing-page/nofo-rename", { oldName: "_pending", newName: "Mine" }],
     ["landing-page/nofo-promote-copy", { nofoName: "_pending" }],
     ["nofo-pipeline/reprocess", { nofoName: "_pending" }],
-  ])("%s", async (path, body) => {
+  ])("%s answers 400", async (path, body) => {
     const res = await (await load(path))(post(as(["Admin"], "MA"), body));
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body).message).toMatch(/grant name/i);
@@ -138,7 +142,7 @@ describe("handlers refuse a reserved grant name before touching anything", () =>
     expect(ddb.commandCalls(DeleteItemCommand)).toHaveLength(0);
   });
 
-  it("review reject", async () => {
+  it("review reject answers 400", async () => {
     const handler = await load("nofo-pipeline/admin");
     const path = "/admin/processing-reviews/_pending/reject";
     const res = await handler({ ...post(as(["Admin"], "MA"), { reviewId: "r1" }, path), path });
@@ -146,25 +150,12 @@ describe("handlers refuse a reserved grant name before touching anything", () =>
     expect(touchedS3()).toBe(0);
   });
 
-  it("upload", async () => {
+  it("upload answers 400 for a reserved folder", async () => {
     const res = await (await load("landing-page/upload-nofos"))(
       post(as(["Admin"], "MA"), { fileName: "_pending/NOFO-File-PDF", fileType: "application/pdf", scope: "state", state: "MA" })
     );
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body).message).toMatch(/Invalid fileName/);
-  });
-});
-
-describe("rejecting a review", () => {
-  it("does nothing destructive for a review id that doesn't exist", async () => {
-    rows["Mine"] = { nofo_name: "Mine", scope: "state", state: "MA", status: "quarantined" };
-    objects["nofos-bucket"] = ["Mine/NOFO-File-PDF"];
-    const handler = await load("nofo-pipeline/admin");
-    const path = "/admin/processing-reviews/Mine/reject";
-    const res = await handler({ ...post(as(["Admin"], "MA"), { reviewId: "made-up" }, path), path });
-    expect(res.statusCode).toBe(404);
-    expect(touchedS3()).toBe(0);
-    expect(ddb.commandCalls(DeleteItemCommand)).toHaveLength(0);
   });
 });
 

@@ -31,7 +31,7 @@ import * as apigwv2 from "aws-cdk-lib/aws-apigatewayv2";
 import * as cf from "aws-cdk-lib/aws-cloudfront";
 import * as cr from "aws-cdk-lib/custom-resources";
 import * as cognito from "aws-cdk-lib/aws-cognito";
-import { InstanceConfig, monitoringPrefix, sesEmail, singleState, supportedStatesEnv, turnstileEnabled } from "../config/instance-config";
+import { InstanceConfig, monitoringPrefix, sesEmail, stateEnv, turnstileEnabled } from "../config/instance-config";
 import { usStatesEnv } from "../config/us-states";
 import type { BedrockModelUse } from "../chatbot-api/functions/functions";
 
@@ -544,9 +544,9 @@ export class MonitoringStack extends cdk.NestedStack {
       threshold: 5,
     });
 
-    this.alarm("NofoRunRefusedAlarm", {
+    this.alarm("PipelineRunRefusedAlarm", {
       severity: "medium",
-      name: "NOFO upload refused",
+      name: "grant document refused",
       description:
         "A document landed for a grant whose row records no scope, so it wasn't processed. Either an upload path skipped writing the row, or someone uploaded around the admin checks.",
       metric: this.markerMetric("PipelineRunRefused", pipeline.dispatcher, LOG_MARKERS.pipelineRunRefused, cdk.Duration.minutes(15)),
@@ -843,9 +843,8 @@ export class MonitoringStack extends cdk.NestedStack {
       retryAttempts: 0,
       environment: {
         USER_POOL_ID: props.userPool.userPoolId,
-        SUPPORTED_STATES: supportedStatesEnv(props.config),
+        ...stateEnv(props.config),
         US_STATES: usStatesEnv(),
-        ...(singleState(props.config) && { SINGLE_STATE: singleState(props.config)!.code }),
       },
       description: "Checks every account has the state its role needs",
     });

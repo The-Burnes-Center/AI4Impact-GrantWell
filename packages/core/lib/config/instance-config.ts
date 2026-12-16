@@ -505,3 +505,8 @@ export function stateSites(config: InstanceConfig): StateSite[] {
 export function supportedStatesEnv(config: InstanceConfig): string {
   return JSON.stringify(config.states.map((s) => ({ code: s.code, name: s.name })));
 }
+
+export function stateEnv(config: InstanceConfig): Record<string, string> {
+  const single = singleState(config);
+  return { SUPPORTED_STATES: supportedStatesEnv(config), ...(single && { SINGLE_STATE: single.code }) };
+}

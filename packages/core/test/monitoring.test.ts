@@ -39,7 +39,7 @@ const COMMON_ALARMS: [string, string, number][] = [
   ["NOFO step failing: synthesis", "medium", 2],
   ["NOFO step failing: content check", "medium", 2],
   ["NOFO uploads not starting", "medium", 5],
-  ["NOFO upload refused", "medium", 1],
+  ["grant document refused", "medium", 1],
   ["draft generation failing", "medium", 1],
   ["draft sections failing", "medium", 4],
   ["PDF exports failing", "medium", 2],

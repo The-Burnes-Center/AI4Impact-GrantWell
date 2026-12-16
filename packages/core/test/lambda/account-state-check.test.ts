@@ -58,11 +58,11 @@ describe("daily account state check", () => {
     expect(errors.mock.calls.map(([line]) => line)).toEqual([
       `${FAILURE_MARKER} no-state: Choose a state for this user.`,
       `${FAILURE_MARKER} tx-admin: Choose a state for an admin.`,
-      `${FAILURE_MARKER} ma-moderator: Moderators cannot be scoped to a state`,
+      `${FAILURE_MARKER} ma-moderator: Moderators can't have a state.`,
     ]);
   });
 
-  it("finds nothing to report on a single-state deployment but a moderator", async () => {
+  it("on a single-state deployment, reports only a moderator", async () => {
     const { handler } = await load({ SINGLE_STATE: "MA" });
     cognito.on(ListUsersCommand).resolves({
       Users: [account("blank", {}), account("admin", { "custom:role": '["Admin"]' }), account("mod", { "custom:role": '["Moderator"]' })],

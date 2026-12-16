@@ -7,7 +7,7 @@ import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as ses from 'aws-cdk-lib/aws-ses';
 import * as path from 'path';
-import { InstanceConfig, e2eBypassParameter, sesEmail, singleState, stateSites, supportedStatesEnv } from '../config/instance-config';
+import { InstanceConfig, e2eBypassParameter, sesEmail, stateEnv, stateSites } from '../config/instance-config';
 import { usStatesEnv } from '../config/us-states';
 
 export interface AuthorizationStackProps {
@@ -129,10 +129,9 @@ export class AuthorizationStack extends Construct {
       code: lambda.Code.fromAsset(path.join(__dirname, 'signup-triggers')),
       handler: 'index.handler',
       environment: {
-        SUPPORTED_STATES: supportedStatesEnv(config),
+        ...stateEnv(config),
         US_STATES: usStatesEnv(),
         ...(props.turnstileSecretKey ? { TURNSTILE_SECRET_KEY: props.turnstileSecretKey } : { TURNSTILE_DISABLED: 'true' }),
-        ...(singleState(config) && { SINGLE_STATE: singleState(config)!.code }),
         ...(stateSites(config).length && { STATE_SITES: JSON.stringify(stateSites(config)) }),
       },
       // Under Cognito's fixed 5 s budget, so the Lambda times out (and reports it) before Cognito gives up.

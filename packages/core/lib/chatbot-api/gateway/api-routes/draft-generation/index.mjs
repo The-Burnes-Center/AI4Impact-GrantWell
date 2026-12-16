@@ -14,12 +14,11 @@ import {
   canViewGrant,
   effectiveGrantScope,
   GRANT_IN_REVIEW_MESSAGE,
-  grantViewerScope,
-  IN_REVIEW_STATUSES,
+  grantAccessDeniedBody,
+  grantHeldFrom,
   isAdminScope,
-  opensGrantInReview,
   readGrantRow,
-  stateNameFromCode,
+  resolveCallerScope,
 } from "grantwell-shared";
 
 const SENSITIVE_HEADERS = new Set(['authorization', 'cookie', 'x-amz-security-token']);
@@ -153,8 +152,6 @@ function normalizeQuestionnaireAnswers(raw) {
     .map((a) => ({ question: typeof a.question === "string" ? a.question : "", answer: a.answer }));
 }
 
-// Returns { scope, state, status } from the grant's metadata row, or null when there is no row or it can't be read.
-
 /**
  * Handler for the draft generation API
  *
@@ -235,29 +232,14 @@ export const handler = async (event) => {
       };
     }
 
-    const callerScope = grantViewerScope(event);
+    const callerScope = resolveCallerScope(event);
     const nofoScopeRow = await readGrantRow(process.env.NOFO_METADATA_TABLE_NAME, String(documentIdentifier).replace(/\/+$/, ""));
-    const nofoState = nofoScopeRow?.state || null;
-
     if (!canViewGrant(callerScope, nofoScopeRow)) {
-      const stateName = nofoState ? stateNameFromCode(nofoState) : "another state";
-      return {
-        statusCode: 403,
-        headers,
-        body: JSON.stringify({
-          error: "ACCESS_DENIED_STATE",
-          message: nofoScopeRow
-            ? `This grant is specific to ${stateName}. Please contact an administrator to request access.`
-            : "We couldn't confirm your access to this grant. Please contact an administrator to request access.",
-          userState: callerScope.state || null,
-          nofoState,
-          cta: { label: "Go back to home", target: "/home" },
-        }),
-      };
+      return { statusCode: 403, headers, body: JSON.stringify(grantAccessDeniedBody(callerScope, nofoScopeRow)) };
     }
 
     // The applicant can still edit their application, but the AI writer waits until the review ends.
-    if (IN_REVIEW_STATUSES.has(nofoScopeRow?.status) && !opensGrantInReview(callerScope, nofoScopeRow?.scope, nofoState)) {
+    if (grantHeldFrom(callerScope, nofoScopeRow)) {
       return {
         statusCode: 409,
         headers,
@@ -316,7 +298,7 @@ export const handler = async (event) => {
       ...(typeof credit === "string" ? { dailyCredit: credit } : {}),
       userState,
       nofoScope: effectiveGrantScope(nofoScopeRow),
-      nofoState,
+      nofoState: nofoScopeRow?.state || null,
       sectionIds: requestedSectionIds(body.sectionIds),
     }, userId);
 

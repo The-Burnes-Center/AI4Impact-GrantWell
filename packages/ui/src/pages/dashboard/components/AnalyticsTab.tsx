@@ -29,7 +29,7 @@ interface AnalyticsTabProps {
     type: "success" | "error" | "info" | "warning",
     message: string
   ) => void;
-  // State admins are locked to their own state (no filter shown); developers/regular admins may
+  // State admins are locked to their own state (no filter shown); developers and moderators may
   // narrow the all-states view to one state.
   isStateAdmin: boolean;
   userState: string;

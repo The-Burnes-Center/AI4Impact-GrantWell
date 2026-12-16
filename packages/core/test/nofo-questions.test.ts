@@ -58,7 +58,7 @@ vi.mock("grantwell-shared", async () => ({
   ...(await import("../lib/chatbot-api/functions/layers/js-shared-layer/nodejs/node_modules/grantwell-shared/artifacts.mjs")),
   ...(await import("../lib/chatbot-api/functions/layers/js-shared-layer/nodejs/node_modules/grantwell-shared/requirement-citations.mjs")),
   requireAdmin: () => null,
-  assertCanEditNofoOr403: async () => null,
+  nofoEditDenial: async () => null,
   resolveCallerScope: () => ({ role: "admin" }),
   readNofoScope: async () => null,
 }));

@@ -536,7 +536,7 @@ const NOFOsTab = React.memo(function NOFOsTab({
     // attach guidance for their state, or fork it into their own copy.
     const showStateActions = Boolean(isStateAdmin && nofo.scope === "federal");
     // Custom questions apply to state grants; offer them to any admin allowed to edit
-    // this grant (dev/regular admins, or the owning state's admin).
+    // this grant (developers and moderators, or the owning state's admin).
     const showCustomQuestions = Boolean(!editDisabled && nofo.scope === "state");
     return (
       <>

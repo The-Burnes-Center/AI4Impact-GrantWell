@@ -4,13 +4,14 @@ import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from "@aws-sdk/clie
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import {
   artifactsBucket,
-  assertCanEditNofoOr403,
+  nofoEditDenial,
+  canEditAnyNofo,
   canSeeEveryState,
-  getSupportedStateCodes,
   grantNameProblem,
   pendingDir,
+  resolveCallerScope,
   stagesNewVersion,
-  grantViewerScope as resolveCallerScope,
+  supportedStateCode,
 } from "grantwell-shared";
 
 const URL_EXPIRATION_SECONDS = 300;
@@ -32,8 +33,6 @@ const ALLOWED_CONTENT_TYPES = new Set([
   "text/plain",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 ]);
-
-const SUPPORTED_STATE_CODES = getSupportedStateCodes();
 
 const s3 = new S3Client({
   region: process.env.AWS_REGION || 'us-east-1',
@@ -109,16 +108,8 @@ function respond(statusCode, body) {
   };
 }
 
-// A single-state deployment's admins may upload any grant, as in canEditAnyNofo (grantwell-shared).
-const SINGLE_STATE = String(process.env.SINGLE_STATE || "").trim().toUpperCase();
-
 function assertCanUpload(callerScope, scope, state) {
-  if (callerScope.role === "developer" || callerScope.role === "moderator") {
-    return;
-  }
-  if (callerScope.role === "stateAdmin" && SINGLE_STATE !== "" && callerScope.state === SINGLE_STATE) {
-    return;
-  }
+  if (canEditAnyNofo(callerScope)) return;
   if (callerScope.role === "stateAdmin") {
     if (scope === "state" && state === callerScope.state) return;
     const err = new Error(
@@ -165,8 +156,8 @@ export const handler = async (event) => {
 
     let stateCode = "";
     if (scope === "state") {
-      stateCode = String(body.state || "").trim().toUpperCase();
-      if (!SUPPORTED_STATE_CODES.has(stateCode)) {
+      stateCode = supportedStateCode(body.state);
+      if (!stateCode) {
         return respond(400, {
           message: "state must be a supported state code when scope=state",
         });
@@ -186,7 +177,7 @@ export const handler = async (event) => {
 
     const keepScope = !canSeeEveryState(callerScope);
     if (keepScope) {
-      const denied = await assertCanEditNofoOr403(
+      const denied = await nofoEditDenial(
         event, scopeDeps, process.env.NOFO_METADATA_TABLE_NAME, documentIdentifier, { allowMissingRow: true }
       );
       if (denied) return respond(denied.statusCode, JSON.parse(denied.body));

@@ -150,7 +150,7 @@ export function getResetPasswordValidationError(
 
 /** Matches the sign-up trigger's own message for a missing state. */
 export function getStateValidationError(state: string) {
-  return SINGLE_STATE || state ? null : "Select your state.";
+  return SINGLE_STATE || state ? null : "Choose your state.";
 }
 
 export function getVerifySignUpValidationError(

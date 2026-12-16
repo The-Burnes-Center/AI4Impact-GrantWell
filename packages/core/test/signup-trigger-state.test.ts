@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { LOG_MARKERS } from "../lib/monitoring/monitoring-stack";
 
 const sent = vi.hoisted(() => [] as { input: any }[]);
 vi.mock("@aws-sdk/client-cognito-identity-provider", () => {
@@ -50,14 +51,14 @@ describe("a state with its own site", () => {
     await expect(handler(event)).resolves.toBe(event);
   });
 
-  it("isn't set on an account when the confirmation asks for it, and the alarm hears of it", async () => {
+  it("isn't set on an account when the confirmation asks for it, and logs the account-setup failure", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     for (const state of ["CO", " co "]) {
       const event = confirm(state);
       await expect(handler(event)).resolves.toBe(event);
     }
     expect(sent).toEqual([]);
-    expect(errors).toHaveBeenCalledWith("Failed to set custom:state at confirmation", expect.anything());
+    expect(errors).toHaveBeenCalledWith(LOG_MARKERS.accountSetupFailed[0], expect.anything());
     errors.mockRestore();
   });
 
@@ -94,9 +95,9 @@ describe("confirming an account that already has a state or role", () => {
 describe("every new account's state", () => {
   it("is required at sign-up, and any US state will do", async () => {
     for (const state of ["", " ", "Massachusetts", "XX"]) {
-      await expect(handler(signUp(state))).rejects.toThrow("Select your state.");
+      await expect(handler(signUp(state))).rejects.toThrow("Choose your state.");
     }
-    await expect(handler({ triggerSource: "PreSignUp_SignUp", request: {} })).rejects.toThrow("Select your state.");
+    await expect(handler({ triggerSource: "PreSignUp_SignUp", request: {} })).rejects.toThrow("Choose your state.");
     const event = signUp(" tx ");
     await expect(handler(event)).resolves.toBe(event);
   });
@@ -110,7 +111,7 @@ describe("every new account's state", () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     await handler({ ...confirm(""), request: { userAttributes: { email: "a@x.org" } } });
     expect(sent).toEqual([]);
-    expect(errors).toHaveBeenCalledWith("Failed to set custom:state at confirmation", expect.objectContaining({ username: "u1" }));
+    expect(errors).toHaveBeenCalledWith(LOG_MARKERS.accountSetupFailed[0], expect.objectContaining({ username: "u1" }));
     errors.mockRestore();
   });
 });

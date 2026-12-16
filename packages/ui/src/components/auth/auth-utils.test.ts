@@ -6,7 +6,7 @@ import {
   isValidEmail,
   mapAuthError,
 } from "./auth-utils";
-import { parseRoleClaim, roleLabel } from "../../common/helpers/auth-roles";
+import { parseRoleClaim } from "../../common/helpers/auth-roles";
 
 describe("mapAuthError", () => {
   it("never tells a signing-in visitor whether the account exists", () => {
@@ -65,10 +65,5 @@ describe("parseRoleClaim", () => {
     expect(parseRoleClaim(undefined)).toEqual([]);
     expect(parseRoleClaim("  ")).toEqual([]);
     expect(parseRoleClaim("{}")).toEqual([]);
-  });
-
-  it("labels Moderator for people and passes unknown roles through", () => {
-    expect(roleLabel("Moderator")).toBe("Moderator");
-    expect(roleLabel("Auditor")).toBe("Auditor");
   });
 });

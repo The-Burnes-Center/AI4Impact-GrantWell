@@ -33,7 +33,6 @@ import {
 import { deadlineDateText, mfaDeadlinePhase } from "../../common/mfa-deadline";
 import PageHeader from "../../components/common/PageHeader";
 import { SINGLE_STATE, stateNameFromCode } from "../../common/states";
-import { roleLabel } from "../../common/helpers/auth-roles";
 import { GRANT_CATEGORIES } from "../../common/types/nofo";
 import type { DigestFrequency } from "../../common/api-client/notifications-client";
 import { PROFILE_FIELD_MAX_LENGTH } from "../../common/api-client/user-profile-client";
@@ -391,7 +390,7 @@ export default function ProfilePage() {
                   <dt>Email</dt>
                   <dd>{email || username || "—"}</dd>
                   <dt>Access level</dt>
-                  <dd>{roles.length ? roles.map(roleLabel).join(", ") : "User"}</dd>
+                  <dd>{roles.length ? roles.join(", ") : "User"}</dd>
                   <dt>State</dt>
                   <dd>{stateLabel}</dd>
                 </dl>

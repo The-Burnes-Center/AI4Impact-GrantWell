@@ -11,13 +11,12 @@ import {
   getArtifact,
   isMissingObject,
   GRANT_IN_REVIEW_MESSAGE,
-  IN_REVIEW_STATUSES,
-  opensGrantInReview,
   canViewGrant,
   effectiveGrantScope,
-  grantViewerScope,
+  grantAccessDeniedBody,
+  grantHeldFrom,
   readGrantRow,
-  stateNameFromCode,
+  resolveCallerScope,
 } from "grantwell-shared";
 
 // Admin-authored questions layered onto a state NOFO, from the (nofo_name, state) overlay row.
@@ -66,26 +65,16 @@ export const handler = async (event) => {
     const effectiveScope = effectiveGrantScope(existingScope);
     const effectiveState = existingScope?.state || null;
 
-    const callerScope = grantViewerScope(event);
+    const callerScope = resolveCallerScope(event);
     if (!canViewGrant(callerScope, existingScope)) {
-      const stateName = effectiveState ? stateNameFromCode(effectiveState) : "another state";
       return {
         statusCode: 403,
         headers: corsHeaders,
-        body: JSON.stringify({
-          error: "ACCESS_DENIED_STATE",
-          message: existingScope
-            ? `This grant is specific to ${stateName}. Please contact an administrator to request access.`
-            : "We couldn't confirm your access to this grant. Please contact an administrator to request access.",
-          userState: callerScope.state || null,
-          nofoState: effectiveState,
-          cta: { label: "Go back to home", target: "/home" },
-        }),
+        body: JSON.stringify(grantAccessDeniedBody(callerScope, existingScope)),
       };
     }
 
-    const inReview =
-      IN_REVIEW_STATUSES.has(existingScope?.status) && !opensGrantInReview(callerScope, effectiveScope, effectiveState);
+    const inReview = grantHeldFrom(callerScope, existingScope);
     // As with the summary, an application on a grant in review keeps the questions its answers
     // belong to, without their help text.
     if (inReview && event.queryStringParameters?.for !== "application") {

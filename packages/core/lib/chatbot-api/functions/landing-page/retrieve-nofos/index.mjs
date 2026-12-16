@@ -6,14 +6,7 @@
 import { DynamoDBClient, QueryCommand, ScanCommand } from '@aws-sdk/client-dynamodb';
 import { S3Client, ListObjectsV2Command, GetObjectCommand } from '@aws-sdk/client-s3';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { artifactsBucket, grantViewerScope as resolveCallerScope } from 'grantwell-shared';
-
-function callerCanSeeNofo(callerScope, nofo) {
-  if (callerScope.role === "developer" || callerScope.role === "moderator") return true;
-  const scope = nofo.scope || "federal";
-  if (scope === "federal") return true;
-  return scope === "state" && nofo.state && nofo.state === callerScope.state;
-}
+import { artifactsBucket, canSeeEveryState, canViewGrant, resolveCallerScope } from 'grantwell-shared';
 
 // Names of federal NOFOs this caller's state has forked via promote-copy. The fork is meant to
 // replace its parent for that state, so showing both leaves users comparing two near-identical
@@ -236,7 +229,7 @@ export const handler = async (event) => {
   const enableDynamoDBCache = process.env.ENABLE_DYNAMODB_CACHE === 'true';
 
   const callerScope = resolveCallerScope(event);
-  const isPrivileged = callerScope.role === 'developer' || callerScope.role === 'moderator';
+  const isPrivileged = canSeeEveryState(callerScope);
 
   try {
     let nofoData = [];
@@ -261,7 +254,7 @@ export const handler = async (event) => {
     nofoData = nofoData.filter(nofo => {
       if (isPrivileged) return true;
       if (!scopeKnown) return false;
-      return callerCanSeeNofo(callerScope, nofo);
+      return canViewGrant(callerScope, nofo);
     });
 
     if (!isPrivileged) {
