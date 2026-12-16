@@ -6,6 +6,7 @@ import {
 import { CognitoIdentityProviderClient } from "@aws-sdk/client-cognito-identity-provider";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import {
+  effectiveStateCode,
   getSupportedStateCodes,
   jsonResponse,
   listCognitoUsers,
@@ -216,7 +217,7 @@ async function countRegisteredByState() {
     const attrs = Object.fromEntries(
       (user.Attributes || []).map((a) => [a.Name, a.Value || ""])
     );
-    const key = usStateCode(attrs["custom:state"]) || "UNASSIGNED";
+    const key = effectiveStateCode(attrs["custom:state"]) || usStateCode(attrs["custom:state"]) || "UNASSIGNED";
     counts[key] = (counts[key] || 0) + 1;
   }
   if (truncated) {
