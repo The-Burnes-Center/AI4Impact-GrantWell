@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchAuthSession, getCurrentUser } from "aws-amplify/auth";
-import { useDraftsClient } from "./use-drafts-client";
+import { useApiClient } from "./use-api-client";
 import { useAutoSave } from "./use-auto-save";
 import { useNotifications } from "../components/notifications/NotificationManager";
 import { Utils } from "../common/utils";
@@ -93,7 +93,7 @@ export function useDraftSave({
   delay = 1000,
   persistOnExit = true,
 }: UseDraftSaveOptions) {
-  const draftsClient = useDraftsClient();
+  const draftsClient = useApiClient().drafts;
   const { addNotification } = useNotifications();
 
   /** What this tab shows: the server's state with its own unsaved changes on top. */
@@ -456,5 +456,3 @@ export function useDraftSave({
     storageUse,
   };
 }
-
-export default useDraftSave;

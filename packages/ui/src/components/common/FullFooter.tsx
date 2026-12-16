@@ -1,22 +1,11 @@
-import React, { useEffect, useState } from "react";
+import React from "react";
 import { LuArrowUp } from "react-icons/lu";
 import { useBranding, type Link } from "../../common/branding";
 import { BrandLogo } from "./BrandLogo";
+import { useMediaQuery } from "../../hooks/use-media-query";
 import "../../styles/full-footer.css";
 
 const NARROW = "(max-width: 640px)";
-
-function useNarrow(): boolean {
-  const [narrow, setNarrow] = useState(() => typeof window !== "undefined" && window.matchMedia?.(NARROW).matches === true);
-  useEffect(() => {
-    const query = window.matchMedia?.(NARROW);
-    if (!query) return;
-    const onChange = () => setNarrow(query.matches);
-    query.addEventListener("change", onChange);
-    return () => query.removeEventListener("change", onChange);
-  }, []);
-  return narrow;
-}
 
 const isExternal = (href: string) => /^https?:/.test(href);
 
@@ -56,7 +45,7 @@ const returnToTop = () => {
 export function FullFooter() {
   const { logo, appName, home, supportEmail, postalAddress, footer } = useBranding();
   const { columns = [], partners, madeBy, links = [], copyright, disclaimer } = footer;
-  const narrow = useNarrow();
+  const narrow = useMediaQuery(NARROW);
   const partnerLinks: Link[] = [...partners, ...(madeBy ? [madeBy] : [])];
 
   return (

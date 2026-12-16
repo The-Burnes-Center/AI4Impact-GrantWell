@@ -26,8 +26,7 @@ import SkeletonRows from "../ui/SkeletonRows";
 import { CardListItem, CardListToolbar } from "../ui/CardList";
 import { CARD_LIST_QUERY, useMediaQuery } from "../../hooks/use-media-query";
 
-export interface SessionsProps {
-  readonly toolsOpen: boolean;
+export interface SessionListProps {
   readonly documentIdentifier: string | null;
   onSessionSelect?: (sessionId: string) => void;
 }
@@ -41,7 +40,7 @@ const CHAT_SORTS = [
   { value: "title:desc", label: "Title, Z to A" },
 ];
 
-export default function Sessions(props: SessionsProps) {
+export default function SessionList(props: SessionListProps) {
   const appContext = useContext(AppContext);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -91,7 +90,7 @@ export default function Sessions(props: SessionsProps) {
     };
 
     loadSessions();
-  }, [appContext, getSessions, props.toolsOpen, documentIdentifier]);
+  }, [appContext, getSessions, documentIdentifier]);
 
 
   const deleteSelectedSessions = async () => {
@@ -183,7 +182,6 @@ export default function Sessions(props: SessionsProps) {
   const sortDirectionFor = (field: "title" | "time_stamp") =>
     sortField !== field ? null : sortDirection === "asc" ? "ascending" : "descending";
 
-  const formatSessionTime = (timestamp: string) => Utils.formatTimestamp(timestamp);
 
   const startChat = (documentIdentifier: string) => {
     navigate(`/chat/${uuidv4()}?grant=${encodeURIComponent(documentIdentifier)}`);
@@ -311,7 +309,7 @@ export default function Sessions(props: SessionsProps) {
                   select={{
                     checked: selectedItems.some((i) => i.session_id === item.session_id),
                     onChange: () => setItemSelected(item, !selectedItems.some((i) => i.session_id === item.session_id)),
-                    label: `Select ${item.title}, ${formatSessionTime(item.time_stamp)}`,
+                    label: `Select ${item.title}, ${Utils.formatTimestamp(item.time_stamp)}`,
                   }}
                   title={
                     <Link
@@ -325,7 +323,7 @@ export default function Sessions(props: SessionsProps) {
                     </Link>
                   }
                   facts={[
-                    { label: "Time", value: <time dateTime={item.time_stamp}>{formatSessionTime(item.time_stamp)}</time> },
+                    { label: "Time", value: <time dateTime={item.time_stamp}>{Utils.formatTimestamp(item.time_stamp)}</time> },
                   ]}
                 />
               ))}
@@ -391,7 +389,7 @@ export default function Sessions(props: SessionsProps) {
                           (i) => i.session_id === item.session_id
                         )}
                         onChange={(e) => handleSelectItem(item, e)}
-                        aria-label={`Select ${item.title}, ${formatSessionTime(item.time_stamp)}`}
+                        aria-label={`Select ${item.title}, ${Utils.formatTimestamp(item.time_stamp)}`}
                         style={{ cursor: "pointer" }}
                       />
                     </td>
@@ -408,7 +406,7 @@ export default function Sessions(props: SessionsProps) {
                           fontSize: "inherit",
                           textDecoration: "underline",
                         }}
-                        aria-label={`${item.title}, ${formatSessionTime(item.time_stamp)}`}
+                        aria-label={`${item.title}, ${Utils.formatTimestamp(item.time_stamp)}`}
                       >
                         {item.title}
                       </button>
@@ -417,7 +415,7 @@ export default function Sessions(props: SessionsProps) {
                       <div style={{ display: "flex", alignItems: "center", gap: "8px", color: "var(--gw-color-text-secondary)" }}>
                         <LuCalendar size={16} aria-hidden="true" />
                         <time dateTime={item.time_stamp}>
-                          {formatSessionTime(item.time_stamp)}
+                          {Utils.formatTimestamp(item.time_stamp)}
                         </time>
                       </div>
                     </td>

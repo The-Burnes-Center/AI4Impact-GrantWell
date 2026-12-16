@@ -17,7 +17,7 @@ interface LinkDialogProps {
 }
 
 export const LINK_URL_ERROR = "Enter a link that starts with https://, http:// or mailto:";
-export const LINK_URL_MISSING = "Enter the link address.";
+const LINK_URL_MISSING = "Enter the link address.";
 
 const LinkDialog: React.FC<LinkDialogProps> = ({ isOpen, editing, initial, onSave, onRemove, onClose }) => {
   const [text, setText] = useState(initial.text);

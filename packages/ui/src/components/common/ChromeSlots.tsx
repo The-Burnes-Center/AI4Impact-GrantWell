@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
-import { fetchAuthSession, signOut } from "aws-amplify/auth";
+import { fetchAuthSession } from "aws-amplify/auth";
+import { signOutAndLeave } from "../../common/sign-out";
 import { CHROME } from "../../common/chrome";
 import type { ChromeLink } from "../../common/chrome-api";
 import { useAdminCheck } from "../../hooks/use-admin-check";
@@ -50,19 +51,12 @@ export function AppSiteHeader() {
     ...(isAdmin ? [{ label: "Admin dashboard", href: "/admin" }] : []),
     { label: "Profile", href: "/profile" },
   ];
-  const handleSignOut = async () => {
-    try {
-      await signOut();
-    } finally {
-      navigate("/");
-    }
-  };
   return (
     <CHROME.Header
       user={{ email, isAdmin }}
       links={links}
       navigate={navigate}
-      signOut={() => void handleSignOut()}
+      signOut={() => void signOutAndLeave(() => navigate("/"))}
       menu={
         showMenuButton ? { expanded: isDrawerOpen, toggle: toggleDrawer, controlsId: SIDEBAR_ID } : undefined
       }

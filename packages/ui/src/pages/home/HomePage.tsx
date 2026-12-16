@@ -20,7 +20,7 @@ import HistoryPanel from "./components/HistoryPanel";
 import AboutPanel from "./components/AboutPanel";
 import ResourcesPanel from "./components/ResourcesPanel";
 import FeedbackForm from "./components/FeedbackForm";
-import type { NOFO } from "../../common/types/nofo";
+import { toNofo, type NOFO } from "../../common/types/nofo";
 import type { RawNOFOData } from "../../common/types/document";
 import type { RecentlyViewedNOFO } from "../../common/helpers/recently-viewed-nofos";
 import "../../styles/base-page.css";
@@ -84,7 +84,6 @@ export default function HomePage() {
     }
   }, [aiSearch.clearResults, canUseAIGrantSearch]);
 
-  // Load recently viewed NOFOs
   useEffect(() => {
     setRecentlyViewedNOFOs(getRecentlyViewed());
     let active = true;
@@ -98,14 +97,12 @@ export default function HomePage() {
     };
   }, []);
 
-  // Filter out archived NOFOs from history when documents change
   useEffect(() => {
     if (!recentlyViewedLoaded || documents.length === 0) return;
     const activeNames = documents.map((doc) => doc.label);
     setRecentlyViewedNOFOs(cleanupRecentlyViewed(activeNames));
   }, [documents, recentlyViewedLoaded]);
 
-  // Fetch NOFO documents
   useEffect(() => {
     const fetchDocuments = async () => {
       setLoading(true);
@@ -136,23 +133,7 @@ export default function HomePage() {
             }))
           );
 
-          setTableNofos(
-            sortedNofos.map((nofo: RawNOFOData, index: number) => ({
-              id: index,
-              name: nofo.name,
-              status: nofo.status as "active" | "archived",
-              isPinned: nofo.isPinned || false,
-              isRolling: nofo.is_rolling || false,
-              expirationDate: nofo.expiration_date || null,
-              grantType: (nofo.grant_type as NOFO["grantType"]) || null,
-              agency: nofo.agency || null,
-              category: nofo.category || null,
-              createdAt: nofo.created_at || null,
-              scope: (nofo.scope as NOFO["scope"]) || null,
-              state: nofo.state || null,
-              promotedFrom: nofo.promoted_from || null,
-            }))
-          );
+          setTableNofos(sortedNofos.map((nofo: RawNOFOData, index: number) => toNofo(nofo, index)));
         } else {
           const sortedFolders = [...folders].sort((a: string, b: string) =>
             a.localeCompare(b, undefined, { sensitivity: "base" })
@@ -181,7 +162,6 @@ export default function HomePage() {
     fetchDocuments();
   }, [apiClient]);
 
-  // Check for redirect message from URL
   useEffect(() => {
     const message = searchParams.get("message");
     if (message) {
@@ -191,7 +171,6 @@ export default function HomePage() {
     }
   }, [searchParams, setSearchParams]);
 
-  // Highlight CTA buttons on new selection
   useEffect(() => {
     if (
       selectedDocument &&
@@ -235,13 +214,13 @@ export default function HomePage() {
     );
   }, [selectedDocument, handleNOFOSelect]);
 
-  const handleWriteNarrative = useCallback(() => {
+  const handleWriteApplication = useCallback(() => {
     if (!selectedDocument) return;
     addToRecentlyViewed(selectedDocument);
     navigate(`/document-editor?grant=${encodeURIComponent(selectedDocument.value)}`);
   }, [selectedDocument, navigate]);
 
-  const handleGetHelp = useCallback(() => {
+  const handleOpenChat = useCallback(() => {
     if (!selectedDocument) return;
     addToRecentlyViewed(selectedDocument);
     const newSessionId = uuidv4();
@@ -252,7 +231,6 @@ export default function HomePage() {
     <>
       <div className="landing-page">
         <h1 className="visually-hidden">GrantWell — AI powered tool for finding grants and writing applications</h1>
-        {/* Header */}
         <div className="landing-header">
           <BrandLogo
             className="landing-header__wordmark"
@@ -264,7 +242,6 @@ export default function HomePage() {
           </p>
         </div>
 
-        {/* Redirect message */}
         {/* Pre-mounted so the message is announced; the close button stays outside the region. */}
         <div className={redirectMessage ? "gw-alert gw-alert--info redirect-banner" : undefined}>
           <div style={{ flex: 1 }} role="status" aria-live="polite">
@@ -354,10 +331,10 @@ export default function HomePage() {
               <button ref={firstCTAButtonRef} className="gw-btn gw-btn--primary cta-btn" onClick={handleViewRequirements}>
                 Requirements
               </button>
-              <button className="gw-btn gw-btn--primary cta-btn" onClick={handleWriteNarrative}>
+              <button className="gw-btn gw-btn--primary cta-btn" onClick={handleWriteApplication}>
                 Write application
               </button>
-              <button className="gw-btn gw-btn--primary cta-btn" onClick={handleGetHelp}>
+              <button className="gw-btn gw-btn--primary cta-btn" onClick={handleOpenChat}>
                 Chat with AI
               </button>
             </div>

@@ -5,8 +5,8 @@ import {
   inputContainerStyle,
   labelStyle,
   searchIconStyle,
-  getInputStyle,
-  getClearButtonStyle,
+  inputStyle,
+  clearButtonStyle,
 } from "../styles/searchStyles";
 
 interface SearchInputProps {
@@ -16,7 +16,6 @@ interface SearchInputProps {
   placeholder?: string;
   disabled: boolean;
   onChange: (value: string) => void;
-  onFocus: () => void;
   onKeyDown: (e: React.KeyboardEvent) => void;
   onClear: () => void;
   describedBy?: string;
@@ -31,16 +30,12 @@ export const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(
       placeholder = "Search by keyword, category, or describe what you need...",
       disabled,
       onChange,
-      onFocus,
       onKeyDown,
       onClear,
       describedBy,
     },
     ref
   ) => {
-    const inputStyle = getInputStyle(isLoading);
-    const clearButtonStyle = getClearButtonStyle(isLoading);
-
     return (
       <>
         <label htmlFor="grant-search-input" style={labelStyle}>
@@ -68,7 +63,6 @@ export const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(
             }}
             value={searchTerm}
             onChange={(e) => onChange(e.target.value)}
-            onFocus={onFocus}
             onKeyDown={onKeyDown}
             disabled={disabled}
           />
@@ -127,5 +121,3 @@ export const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(
 );
 
 SearchInput.displayName = "SearchInput";
-
-export default SearchInput;

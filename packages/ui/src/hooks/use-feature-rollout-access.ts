@@ -22,6 +22,7 @@ function writeCache(access: CurrentFeatureRolloutAccess | null): void {
       sessionStorage.removeItem(CACHE_KEY);
     }
   } catch {
+    /* storage unavailable */
   }
 }
 
@@ -58,5 +59,3 @@ export function useFeatureRolloutAccess(): {
 
   return { access, loading, refresh };
 }
-
-export default useFeatureRolloutAccess;

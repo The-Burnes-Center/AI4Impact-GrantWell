@@ -13,16 +13,16 @@ import {
   deleteDraftSafely,
   deleteSession,
   downloadDocument,
+  isApiCall,
   listDocuments,
   setChatDocumentKeys,
 } from "../helpers/api";
 import { applicationPicker, fillToAdditionalInformation, startApplication } from "../helpers/app";
-import { answers, grantPanel, openChat, panelTab, sourceCards } from "../helpers/chat";
-import { E2E_DOCUMENT_PREFIX, appUrl, runInfo } from "../helpers/config";
+import { ask, grantPanel, openChat, panelTab, sourceCards, waitForReplySaved } from "../helpers/chat";
+import { E2E_DOCUMENT_PREFIX, runInfo } from "../helpers/config";
 import { tokens } from "../helpers/session";
 
 const QUESTION = "What local match did our board approve, according to my documents?";
-const REPLY_TIMEOUT_MS = 180_000;
 const RELEVANCE_TIMEOUT_MS = 90_000;
 
 let sessionId: string | undefined;
@@ -31,13 +31,15 @@ let documentKey: string | undefined;
 
 const library = (page: Page) => page.getByRole("list", { name: /^Your documents/ });
 
-const isPost = (r: import("@playwright/test").Response, path: string) =>
-  r.request().method() === "POST" && new URL(r.url()).pathname.endsWith(path);
+async function openMyDocuments(page: Page): Promise<void> {
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "My documents" }).click();
+  await expect(page).toHaveURL(/\/documents$/);
+}
 
 /** The selection the chat saved after a tick or untick, as the server kept it. */
 const documentKeysSaved = (page: Page) =>
   page
-    .waitForResponse((r) => isPost(r, "/user-session") && r.request().postDataJSON()?.operation === "set_document_keys")
+    .waitForResponse((r) => isApiCall(r, "POST", "/user-session") && r.request().postDataJSON()?.operation === "set_document_keys")
     .then(async (r) => {
       expect(r.status(), "set_document_keys").toBe(200);
       return (await r.json()).document_keys as string[];
@@ -47,7 +49,7 @@ const documentKeysSaved = (page: Page) =>
 const relevanceChecked = (page: Page, key: string) =>
   page
     .waitForResponse(
-      (r) => isPost(r, "/user-documents/relevance") && (r.request().postDataJSON()?.documentKeys ?? []).includes(key),
+      (r) => isApiCall(r, "POST", "/user-documents/relevance") && (r.request().postDataJSON()?.documentKeys ?? []).includes(key),
       { timeout: RELEVANCE_TIMEOUT_MS }
     )
     .then(async (r) => {
@@ -57,10 +59,7 @@ const relevanceChecked = (page: Page, key: string) =>
     });
 
 test.afterEach(async ({ page }) => {
-  await page
-    .getByRole("button", { name: "Stop generating response" })
-    .waitFor({ state: "hidden", timeout: REPLY_TIMEOUT_MS })
-    .catch(() => {});
+  await waitForReplySaved(page);
   if (sessionId) await deleteSession(sessionId);
   if (draftId) await deleteDraftSafely(draftId);
   // Deleting the document also deletes its type and relevance rows.
@@ -88,9 +87,8 @@ test("uses a document from My documents in a chat, leaves it unticked in a new a
   const key = `${username}/documents/${fileName}`;
 
   await test.step("upload it in My documents as a Budget", async () => {
-    await page.goto(appUrl("/home"));
-    await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "My documents" }).click();
-    await expect(page).toHaveURL(/\/documents$/);
+    await page.goto("/home");
+    await openMyDocuments(page);
     await expect(page.getByRole("heading", { level: 1, name: "My documents" })).toBeVisible();
     await expect(page.getByRole("status", { name: "Loading your documents" })).toHaveCount(0);
 
@@ -138,11 +136,7 @@ test("uses a document from My documents in a chat, leaves it unticked in a new a
   });
 
   await test.step("answer from it, with the file among the reply's sources", async () => {
-    await page.locator("#chat-input").fill(QUESTION);
-    await page.getByRole("button", { name: "Send message" }).click();
-
-    await expect(answers(page)).toHaveCount(2);
-    await expect(page.getByRole("button", { name: "Stop generating response" })).toBeHidden({ timeout: REPLY_TIMEOUT_MS });
+    await ask(page, QUESTION);
     await expect(page.getByRole("status").filter({ hasText: /^Assistant replied$/ })).toHaveCount(1);
     await expect(page.getByText("<!ERROR!>")).toHaveCount(0);
 
@@ -203,8 +197,7 @@ test("uses a document from My documents in a chat, leaves it unticked in a new a
   });
 
   await test.step("delete it from My documents", async () => {
-    await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "My documents" }).click();
-    await expect(page).toHaveURL(/\/documents$/);
+    await openMyDocuments(page);
     const item = library(page).getByRole("listitem").filter({ hasText: fileName });
     await item.getByRole("button", { name: `Delete ${fileName}` }).click();
 

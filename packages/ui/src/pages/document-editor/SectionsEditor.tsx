@@ -23,9 +23,7 @@ import {
 } from "../../common/helpers/application-sections";
 import type { AiSwap, DocumentDraft, DraftJobStatus, SectionTrim } from "../../common/api-client/drafts-client";
 import type { useDraftSave } from "../../hooks/use-draft-save";
-import { DailyLimitError } from "../../common/api-client/daily-limit";
-import { AiTextChangedError, DraftConflictError, InputTooLongError, jobNoMaterialError, NoMaterialError } from "../../common/api-client/drafts-client";
-import { GrantInReviewError } from "../../common/api-client/grant-in-review";
+import { AiTextChangedError, DraftConflictError, isDraftStartRefusal, jobNoMaterialError } from "../../common/api-client/drafts-client";
 import { CONFLICT_ON_SWAP, UNSAVED_BEFORE_RESTORE } from "../../common/helpers/draft-versions";
 import { SKIP_REASON_TEXT } from "../../common/helpers/user-documents";
 import { LiveStatus } from "../../components/common/LiveStatus";
@@ -477,7 +475,6 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
       );
 
       const result = await apiClient.drafts.generateDraft({
-        query: "Generate all sections for the grant application",
         documentIdentifier: selectedNofo,
         projectBasics: currentDraft.projectBasics || {},
         questionnaire: currentDraft.questionnaire || {},
@@ -512,12 +509,7 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
       setFailedSections(retrying);
       setGenerating(false);
       setGenerationTotal(undefined);
-      if (
-        error instanceof DailyLimitError ||
-        error instanceof InputTooLongError ||
-        error instanceof GrantInReviewError ||
-        error instanceof NoMaterialError
-      ) {
+      if (isDraftStartRefusal(error)) {
         addNotification("error", error.message);
       }
     }
@@ -730,7 +722,7 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
                     border: '2px solid var(--gw-color-primary)',
                     borderTopColor: 'transparent',
                     borderRadius: '50%',
-                    animation: 'spin 1s linear infinite',
+                    animation: 'gw-spin 1s linear infinite',
                     flexShrink: 0,
                   }}
                 />

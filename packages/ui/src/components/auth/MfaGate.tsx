@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { fetchAuthSession, fetchMFAPreference, signOut } from "aws-amplify/auth";
+import { fetchAuthSession, fetchMFAPreference } from "aws-amplify/auth";
 import { LuShieldCheck } from "react-icons/lu";
 import Button from "../ui/Button";
 import MfaSetupPanel from "./MfaSetupPanel";
@@ -7,6 +7,8 @@ import MfaRecoveryNote from "./MfaRecoveryNote";
 import { useFocusTrap } from "../../hooks/use-focus-trap";
 import { useBranding } from "../../common/branding";
 import { mfaDeadlinePhase } from "../../common/mfa-deadline";
+import { isTotpEnrolled } from "../../common/mfa";
+import { signOutAndLeave } from "../../common/sign-out";
 import "../profile-gate/profile-gate.css";
 import "../../styles/totp.css";
 
@@ -45,10 +47,7 @@ export default function MfaGate({ children }: { children: React.ReactNode }) {
     let active = true;
     (async () => {
       try {
-        const isEnrolled = async () => {
-          const pref = await fetchMFAPreference();
-          return pref.enabled?.includes("TOTP") || pref.preferred === "TOTP";
-        };
+        const isEnrolled = async () => isTotpEnrolled(await fetchMFAPreference());
         if (await isEnrolled()) return;
         // An enrolled user was blocked once on a session from before the v3.3.5 deploy; a fresh session cleared it.
         const session = await fetchAuthSession({ forceRefresh: true });
@@ -65,15 +64,7 @@ export default function MfaGate({ children }: { children: React.ReactNode }) {
     };
   }, [phase]);
 
-  const onSignOut = useCallback(async () => {
-    try {
-      await signOut();
-    } catch (err) {
-      console.error("Error signing out:", err);
-    } finally {
-      window.location.assign("/");
-    }
-  }, []);
+  const onSignOut = useCallback(() => signOutAndLeave(), []);
 
   if (!blocked) return <>{children}</>;
 

@@ -13,14 +13,10 @@
  * ======================================================================== */
 .marketing .cta-btn,
 .marketing .upload-button,
-.marketing .welcome-modal-btn--primary,
-.marketing .help-modal__confirm-btn,
 .marketing .checklist-help-btn,
 .marketing .se-save-btn,
 .marketing .se-next-btn,
-.marketing .pg-upload-btn,
-.marketing .pg-help-btn,
-.marketing .pg-got-it-btn {
+.marketing .pg-help-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -31,11 +27,8 @@
 /* ==========================================================================
  * Outline / secondary pill button
  * ======================================================================== */
-.marketing .welcome-modal-btn--secondary,
 .marketing .ra-back-btn,
-.marketing .se-prev-btn,
-.marketing .se-suggestion-btn,
-.marketing .se-regenerate-btn {
+.marketing .se-prev-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -48,8 +41,7 @@
  * ======================================================================== */
 .marketing .history-card,
 .marketing .resource-card,
-.marketing .se-editor-card,
-.marketing .se-checklist-card {
+.marketing .se-editor-card {
   background-color: var(--mk-white);
   border-radius: var(--gw-radius-container);
   box-shadow: 0 4px 16px color-mix(in srgb, var(--gw-color-primary-active) 8%, transparent);
@@ -75,16 +67,10 @@
 .marketing .help-modal__section-title,
 .marketing .se-section-title,
 .marketing .pg-highlight-title,
-.marketing .pg-info-heading,
-.marketing .se-suggestions-heading {
+.marketing .pg-info-heading {
   font-family: var(--gw-font-serif);
   font-weight: 400;
   color: var(--mk-green-deepest);
-  letter-spacing: 0;
-}
-
-/* Modal title sits on the teal header, so keep the serif treatment but white text for contrast */
-.marketing .pg-modal-title {
   letter-spacing: 0;
 }
 

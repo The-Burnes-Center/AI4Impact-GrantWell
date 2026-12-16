@@ -13,7 +13,7 @@
  * keeps only the caller's own keys).
  */
 import { randomUUID } from "node:crypto";
-import { rawCall } from "../helpers/api";
+import { grantKey, rawCall } from "../helpers/api";
 import { runInfo } from "../helpers/config";
 import { expect, test } from "../helpers/fixtures";
 import { tokens } from "../helpers/session";
@@ -28,7 +28,7 @@ interface Probe {
   check?: (body: any) => Promise<void>;
 }
 
-const documentKey = () => encodeURIComponent(`${runInfo().nofoName}/`);
+const documentKey = () => grantKey(runInfo().nofoName);
 const operation = (route: "/user-session" | "/user-draft", op: string, extra: object = {}): Probe => ({
   name: `POST ${route} ${op}`,
   method: "POST",

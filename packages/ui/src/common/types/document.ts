@@ -1,8 +1,3 @@
-/**
- * Shared document types used across the document editor flow,
- * draft API clients, and related components.
- */
-
 export interface ProjectBasicsData {
   projectName?: string;
   organizationName?: string;
@@ -42,14 +37,6 @@ export interface ChatHistoryEntry {
   user: string;
   chatbot: string;
   metadata: string;
-}
-
-/**
- * A source reference returned by the RAG pipeline.
- */
-export interface ChatMessageSource {
-  title: string;
-  uri: string;
 }
 
 /**

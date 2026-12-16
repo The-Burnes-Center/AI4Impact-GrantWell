@@ -24,20 +24,21 @@ import SkeletonRows from "../ui/SkeletonRows";
 import { CardListItem, CardListToolbar } from "../ui/CardList";
 import { CARD_LIST_QUERY, useMediaQuery } from "../../hooks/use-media-query";
 import { statusToStep } from "../../common/helpers/document-editor-utils";
+import { DRAFT_STATUS_LABELS } from "../../common/draft-status";
 
 export interface DocEditorSessionsProps {
-  readonly toolsOpen: boolean;
   readonly documentIdentifier: string | null;
   onSessionSelect?: (sessionId: string) => void;
-  showAllNOFOs?: boolean;
-  onToggleShowAllNOFOs?: () => void;
+  showAllGrants?: boolean;
+  onToggleShowAllGrants?: () => void;
   hasDocId?: boolean;
 }
+
+const statusLabel = (status?: DraftStatus) => DRAFT_STATUS_LABELS[status] ?? DRAFT_STATUS_LABELS.project_basics;
 
 interface Session {
   draft_id: string;
   title: string;
-  created_at: string;
   last_modified: string;
   document_identifier?: string;
   status?: DraftStatus;
@@ -76,7 +77,7 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
   const pageSizeSelectId = useId();
   const navigate = useNavigate();
 
-  const { documentIdentifier, showAllNOFOs, onToggleShowAllNOFOs, hasDocId } = props;
+  const { documentIdentifier, showAllGrants, onToggleShowAllGrants, hasDocId } = props;
 
   const getSessions = async () => {
     if (!appContext) return;
@@ -86,7 +87,6 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
       const username = (await getCurrentUser()).username;
 
       if (username) {
-        // Get drafts filtered by documentIdentifier (null means all drafts)
         const [result, recorded] = await Promise.all([
           apiClient.drafts.getDrafts(username, documentIdentifier),
           apiClient.outcomes.list().catch((e): ApplicationOutcome[] => {
@@ -98,7 +98,6 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
         setSessions(result.map(draft => ({
           draft_id: draft.sessionId,
           title: withoutTrailingSlash(draft.title),
-          created_at: draft.lastModified,
           last_modified: draft.lastModified,
           document_identifier: draft.documentIdentifier,
           status: draft.status || 'project_basics'
@@ -121,7 +120,7 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
     };
 
     loadSessions();
-  }, [appContext, props.toolsOpen, documentIdentifier]);
+  }, [appContext, documentIdentifier]);
 
   const handleSelectItem = (item: Session, event: React.ChangeEvent<HTMLInputElement>) => {
     if (event.target.checked) {
@@ -216,33 +215,8 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
     }
   };
 
-  const formatSessionTime = (timestamp: string) => {
-    return Utils.formatTimestamp(timestamp);
-  };
-
   // Titles repeat ("Application for <grant>"), so row control names carry the date.
-  const rowName = (item: Session) => `${item.title}, last modified ${formatSessionTime(item.last_modified)}`;
-
-  const getStatusLabel = (status?: DraftStatus): string => {
-    switch (status) {
-      case 'project_basics':
-        return 'Project basics';
-      case 'questionnaire':
-        return 'Questionnaire';
-      case 'uploading_documents':
-        return 'Additional information';
-      case 'generating_draft':
-        return 'Generating draft';
-      case 'editing_sections':
-        return 'Section editor';
-      case 'reviewing':
-        return 'Review';
-      case 'submitted':
-        return 'Submitted';
-      default:
-        return 'Project basics';
-    }
-  };
+  const rowName = (item: Session) => `${item.title}, last modified ${Utils.formatTimestamp(item.last_modified)}`;
 
   const getStatusColor = (status?: DraftStatus): string => {
     switch (status) {
@@ -291,7 +265,6 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
       backgroundColor: `color-mix(in srgb, ${color} 8%, transparent)`,
       color: color,
       border: `1px solid color-mix(in srgb, ${color} 19%, transparent)`,
-      // Ensure sufficient contrast for text
       minWidth: '100px',
       textAlign: 'center' as const,
     };
@@ -390,14 +363,14 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
               <LuPlus size={16} className="button-icon" aria-hidden="true" />
               <span>New application</span>
             </button>
-            {hasDocId && onToggleShowAllNOFOs && (
+            {hasDocId && onToggleShowAllGrants && (
               <button
                 className="gw-btn gw-btn--secondary action-button invite-button"
-                onClick={onToggleShowAllNOFOs}
+                onClick={onToggleShowAllGrants}
                 aria-label="Show all grants — include applications for other grants"
-                aria-pressed={showAllNOFOs}
+                aria-pressed={showAllGrants}
               >
-                {showAllNOFOs && <LuCheck size={16} className="button-icon" aria-hidden="true" />}
+                {showAllGrants && <LuCheck size={16} className="button-icon" aria-hidden="true" />}
                 <span>Show all grants</span>
               </button>
             )}
@@ -488,8 +461,8 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
                     }
                     facts={[
                       { label: "Grant", value: withoutTrailingSlash(item.document_identifier || "") || "Not specified" },
-                      { label: "Last modified", value: <time dateTime={item.last_modified}>{formatSessionTime(item.last_modified)}</time> },
-                      { label: "Status", value: getStatusLabel(item.status) },
+                      { label: "Last modified", value: <time dateTime={item.last_modified}>{Utils.formatTimestamp(item.last_modified)}</time> },
+                      { label: "Status", value: statusLabel(item.status) },
                       { label: "Outcome", value: outcomeText(outcomes[item.draft_id]) },
                     ]}
                     actions={
@@ -600,7 +573,7 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
                       <div style={{ display: "flex", alignItems: "center", gap: "8px", color: "var(--gw-color-text-secondary)" }}>
                         <LuCalendar size={16} aria-hidden="true" />
                         <time dateTime={item.last_modified}>
-                          {formatSessionTime(item.last_modified)}
+                          {Utils.formatTimestamp(item.last_modified)}
                         </time>
                       </div>
                     </td>
@@ -614,7 +587,7 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
                     </td>
                     <td className="row-cell" style={{ textAlign: "center" }}>
                       <span style={statusBadgeStyle(item.status)}>
-                        {getStatusLabel(item.status)}
+                        {statusLabel(item.status)}
                       </span>
                     </td>
                     <td className="row-cell">

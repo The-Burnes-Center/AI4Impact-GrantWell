@@ -4,7 +4,7 @@ import { EditorContent, useEditor } from "@tiptap/react";
 import { EditorState, Selection, TextSelection } from "@tiptap/pm/state";
 import RichTextToolbar from "./RichTextToolbar";
 import LinkDialog, { type LinkDialogValues } from "./LinkDialog";
-import { useMediaQuery } from "./use-media-query";
+import { useMediaQuery } from "../../../hooks/use-media-query";
 import { editorMarkdown, markdownToDoc, sectionEditorExtensions } from "./editor-extensions";
 
 export interface SectionRichTextEditorHandle {

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useId, useMemo } from "react";
-import BaseAppLayout from "../../../layouts/ChatLayout";
+import ChatLayout from "../../../layouts/ChatLayout";
 import Chat from "../../../components/chat/Chat";
 import { Link, useParams, useSearchParams } from "react-router";
 import { LuCircleHelp, LuPanelRightClose, LuPanelRightOpen } from "react-icons/lu";
@@ -12,7 +12,8 @@ import GrantHeader from "../../../components/common/GrantHeader";
 import GrantPanel, { type PanelTab, type SourceFocus } from "../../../components/chat/GrantPanel";
 import { ChatPanelContext, type ChatPanelApi, type PanelAnswer } from "../../../components/chat/chat-panel-context";
 import type { GrantSummaryData } from "../../../components/chat/grant-facts";
-import { grantNameOf } from "../../../common/grant-pdf";
+import { grantNameOf, grantParam } from "../../../common/grant-pdf";
+import { useMediaQuery } from "../../../hooks/use-media-query";
 import "../../../styles/playground.css";
 
 const PANEL_KEY = "grantwell:chat-grant-panel";
@@ -26,24 +27,12 @@ function storedPanelOpen(): boolean {
   }
 }
 
-function usePhone(): boolean {
-  const query = useMemo(() => (typeof window.matchMedia === "function" ? window.matchMedia(PHONE_QUERY) : null), []);
-  const [phone, setPhone] = useState(query?.matches ?? false);
-  useEffect(() => {
-    if (!query) return;
-    const onChange = () => setPhone(query.matches);
-    query.addEventListener?.("change", onChange);
-    return () => query.removeEventListener?.("change", onChange);
-  }, [query]);
-  return phone;
-}
-
-export default function Playground() {
+export default function PlaygroundPage() {
   const { sessionId } = useParams();
   const [searchParams] = useSearchParams();
-  const documentIdentifier = searchParams.get("grant") ?? searchParams.get("folder") ?? searchParams.get("nofo");
+  const documentIdentifier = grantParam(searchParams);
   const grant = grantNameOf(documentIdentifier);
-  const [nofoName, setNofoName] = useState("New grant");
+  const [grantName, setGrantName] = useState("New grant");
   const [summary, setSummary] = useState<GrantSummaryData | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const apiClient = useApiClient();
@@ -51,7 +40,7 @@ export default function Playground() {
   const [dontShowAgain, setDontShowAgain] = useState(false);
   const helpButtonRef = React.useRef<HTMLButtonElement>(null);
   const descriptionId = useId();
-  const phone = usePhone();
+  const phone = useMediaQuery(PHONE_QUERY);
   const [panelOpen, setPanelOpen] = useState(storedPanelOpen);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [tab, setTab] = useState<PanelTab>("facts");
@@ -101,25 +90,25 @@ export default function Playground() {
   }, [dontShowAgain]);
 
   useEffect(() => {
-    const fetchNofoName = async () => {
+    const loadGrantSummary = async () => {
       if (!documentIdentifier) return;
       setIsLoading(true);
       try {
         const summaryResult = await apiClient.landingPage.getNOFOSummary(documentIdentifier);
         setSummary(summaryResult?.data ?? null);
         if (summaryResult?.data?.GrantName) {
-          setNofoName(summaryResult.data.GrantName);
+          setGrantName(summaryResult.data.GrantName);
         } else {
-          setNofoName(documentIdentifier.split("/").pop() || "Grant");
+          setGrantName(documentIdentifier.split("/").pop() || "Grant");
         }
       } catch (error) {
         console.error("Error fetching NOFO name:", error);
-        setNofoName(documentIdentifier.split("/").pop() || "Grant");
+        setGrantName(documentIdentifier.split("/").pop() || "Grant");
       } finally {
         setIsLoading(false);
       }
     };
-    fetchNofoName();
+    loadGrantSummary();
   }, [documentIdentifier, apiClient]);
 
   useEffect(() => {
@@ -149,10 +138,8 @@ export default function Playground() {
 
   return (
     <>
-      <BaseAppLayout
-        header={null}
+      <ChatLayout
         documentIdentifier={documentIdentifier ?? undefined}
-        sessionId={sessionId}
         modalOpen={modalOpen}
         content={
           <ChatPanelContext.Provider value={panelApi}>
@@ -160,7 +147,7 @@ export default function Playground() {
               <div className={`pg-layout__inner${panelShown ? " pg-layout__inner--panel" : ""}`}>
                 <div className="pg-chat">
                   <div className="pg-chat-header">
-                    <GrantHeader className="pg-chat-heading" page="Chat" grantName={isLoading ? "Loading…" : nofoName} />
+                    <GrantHeader className="pg-chat-heading" page="Chat" grantName={isLoading ? "Loading…" : grantName} />
                     <div className="pg-chat-actions">
                       <button
                         ref={helpButtonRef}

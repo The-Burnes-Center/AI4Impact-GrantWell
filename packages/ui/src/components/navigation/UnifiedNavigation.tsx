@@ -2,6 +2,7 @@ import React, { useEffect, useId, useState } from "react";
 import { useNavigate, useLocation, useSearchParams } from "react-router";
 import { v4 as uuidv4 } from "uuid";
 import { addToRecentlyViewed } from "../../common/helpers/recently-viewed-nofos";
+import { EDITOR_STEPS } from "../../common/helpers/document-editor-utils";
 import {
   LuHouse,
   LuMessageSquare,
@@ -23,7 +24,8 @@ import {
   LuLogOut,
   LuFolderOpen,
 } from "react-icons/lu";
-import { signOut } from "aws-amplify/auth";
+import { signOutAndLeave } from "../../common/sign-out";
+import { isPlainLeftClick } from "../../common/link-click";
 import { useBranding } from "../../common/branding";
 import FeedbackModal from "../common/FeedbackModal";
 import { useAdminCheck } from "../../hooks/use-admin-check";
@@ -81,7 +83,7 @@ const NavItem: React.FC<{
   currentKind?: "page" | "step";
 }> = ({ onClick, href, label, icon, active, expanded, currentKind = "page" }) => {
   const follow = (e: React.MouseEvent<HTMLElement>) => {
-    if (href && (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0)) return;
+    if (href && !isPlainLeftClick(e)) return;
     e.preventDefault();
     onClick();
   };
@@ -127,33 +129,15 @@ const GroupHeading: React.FC<{ id: string; children: React.ReactNode }> = ({ id,
     <p style={groupHeadingStyle} id={id}>{children}</p>
   );
 
-const STEP_ITEMS: { step: string; label: string; icon: React.ReactNode }[] = [
-  {
-    step: "projectBasics",
-    label: "Project basics",
-    icon: <LuPencilLine size={20} aria-hidden="true" />,
-  },
-  {
-    step: "questionnaire",
-    label: "Questionnaire",
-    icon: <LuListChecks size={20} aria-hidden="true" />,
-  },
-  {
-    step: "uploadDocuments",
-    label: "Additional information",
-    icon: <LuFilePlus2 size={20} aria-hidden="true" />,
-  },
-  {
-    step: "sectionEditor",
-    label: "Section editor",
-    icon: <LuFileText size={20} aria-hidden="true" />,
-  },
-  {
-    step: "reviewApplication",
-    label: "Review",
-    icon: <LuFileCheck2 size={20} aria-hidden="true" />,
-  },
-];
+const STEP_ICONS: Record<(typeof EDITOR_STEPS)[number]["id"], React.ReactNode> = {
+  projectBasics: <LuPencilLine size={20} aria-hidden="true" />,
+  questionnaire: <LuListChecks size={20} aria-hidden="true" />,
+  uploadDocuments: <LuFilePlus2 size={20} aria-hidden="true" />,
+  sectionEditor: <LuFileText size={20} aria-hidden="true" />,
+  reviewApplication: <LuFileCheck2 size={20} aria-hidden="true" />,
+};
+
+const STEP_ITEMS = EDITOR_STEPS.map(({ id, label }) => ({ step: id, label, icon: STEP_ICONS[id] }));
 
 const grantFromPath = (pathname: string): string | null => {
   const match = pathname.match(/^\/requirements\/([^/]+)/);
@@ -266,15 +250,7 @@ export const AppSidebar: React.FC = () => {
     navigate(requirementsHref);
   };
 
-  const handleSignOut = async () => {
-    try {
-      await signOut();
-    } catch (error) {
-      console.error("Error signing out:", error);
-    } finally {
-      navigate("/");
-    }
-  };
+  const handleSignOut = () => signOutAndLeave(() => navigate("/"));
 
   const showLabels = usesHeaderTabs() || !isDocked ? true : isExpanded;
   const drawerHidden = isDrawer && !isDrawerOpen;
@@ -420,7 +396,7 @@ export const AppSidebar: React.FC = () => {
               href="/home"
               aria-current={currentPath === "/home" ? "page" : undefined}
               onClick={(e) => {
-                if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                if (!isPlainLeftClick(e)) return;
                 e.preventDefault();
                 navigate("/home");
                 closeDrawer?.();

@@ -39,6 +39,8 @@ import { PROFILE_FIELD_MAX_LENGTH } from "../../common/api-client/user-profile-c
 import "../../styles/dashboard.css";
 import "./profile.css";
 import LoadingSpinner from "../../components/ui/LoadingSpinner";
+import { errorMessage } from "../../common/error-message";
+import { isTotpEnrolled } from "../../common/mfa";
 
 const FREQUENCIES: { value: DigestFrequency; label: string }[] = [
   { value: "off", label: "Off" },
@@ -749,7 +751,7 @@ function MfaSection() {
       setEmail(typeof claims.email === "string" ? claims.email : "");
       setUserId(typeof claims.sub === "string" ? claims.sub : "");
       const pref = await fetchMFAPreference();
-      setStatus(pref.enabled?.includes("TOTP") || pref.preferred === "TOTP" ? "on" : "off");
+      setStatus(isTotpEnrolled(pref) ? "on" : "off");
     } catch (err) {
       console.error("Could not read MFA preference", err);
       setStatus("off");
@@ -887,7 +889,7 @@ function AccountActionsCard({ onSignedOut }: { onSignedOut: () => void }) {
       }
     } catch (err) {
       setPwError(
-        err instanceof Error ? err.message : "Could not change password."
+        errorMessage(err, "Could not change password.")
       );
     } finally {
       setBusy(false);

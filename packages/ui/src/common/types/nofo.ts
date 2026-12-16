@@ -1,11 +1,5 @@
-/**
- * NOFO (Notice of Funding Opportunity) types and constants.
- *
- * Canonical location for grant-related type definitions used across
- * the dashboard, landing page, and grants table.
- */
-
 import { stateNameFromCode } from "../states";
+import type { RawNOFOData } from "./document";
 
 export type GrantTypeId = "federal" | "state" | "quasi" | "philanthropic";
 
@@ -55,6 +49,37 @@ export interface NOFO {
   processingCompletedAt?: string | null;
   /** How the pipeline finished: "published" (live) or "needs_review" (failed/quarantined). */
   processingOutcome?: "published" | "needs_review" | null;
+}
+
+/** A row of the grant list as the API sends it; `id` is the row's place in the list. */
+export function toNofo(raw: RawNOFOData, id: number): NOFO {
+  return {
+    id,
+    name: raw.name,
+    // Grants still being processed carry other statuses; the dashboard reads them.
+    status: (raw.status || "active") as NOFO["status"],
+    isPinned: raw.isPinned || false,
+    isRolling: raw.is_rolling || false,
+    expirationDate: raw.expiration_date || null,
+    grantType: (raw.grant_type as GrantTypeId) || null,
+    scope: raw.scope === "federal" || raw.scope === "state" ? raw.scope : null,
+    state: raw.state ? String(raw.state).toUpperCase() : null,
+    promotedFrom: raw.promoted_from || null,
+    agency: raw.agency || null,
+    category: raw.category || null,
+    createdAt: raw.created_at || null,
+    processingStatus: raw.processing_status ?? null,
+    processingCompletedAt: raw.processing_completed_at ?? null,
+    processingOutcome: raw.processing_outcome ?? null,
+    reviewFlag: raw.review_flag
+      ? {
+          reason: raw.review_flag.reason,
+          missingCategories: raw.review_flag.missingCategories ?? [],
+          missingParts: raw.review_flag.missingParts,
+          flaggedAt: raw.review_flag.flaggedAt,
+        }
+      : null,
+  };
 }
 
 /**

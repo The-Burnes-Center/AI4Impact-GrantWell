@@ -7,7 +7,7 @@
 import * as fs from "node:fs";
 import { expect, test, type Page } from "../helpers/fixtures";
 import JSZip from "jszip";
-import { clearRecentlyViewed, deleteDraftSafely, waitForJob } from "../helpers/api";
+import { clearRecentlyViewed, deleteDraftSafely, isApiCall, waitForJob } from "../helpers/api";
 import {
   PROJECT_MATERIAL,
   PROJECT_NAME,
@@ -20,11 +20,11 @@ import { runInfo } from "../helpers/config";
 const GENERATION_TIMEOUT_MS = 15 * 60_000;
 const MIN_SECTION_CHARS = 200;
 
-let sessionId: string | undefined;
+let draftId: string | undefined;
 let jobId: string | undefined;
 
 test.afterEach(async () => {
-  if (sessionId) await deleteDraftSafely(sessionId, jobId);
+  if (draftId) await deleteDraftSafely(draftId, jobId);
   await clearRecentlyViewed();
 });
 
@@ -57,7 +57,7 @@ test("drafts the sections it has material for and exports the application as Wor
   test.setTimeout(30 * 60_000);
   const { nofoName, narrativeSections } = runInfo();
 
-  sessionId = await startApplication(page, nofoName);
+  draftId = await startApplication(page, nofoName);
   await fillToAdditionalInformation(page, { material: true });
 
   const picker = await applicationPicker(page);
@@ -65,9 +65,7 @@ test("drafts the sections it has material for and exports the application as Wor
   await expect(page.getByRole("button", { name: "Upload new" })).toBeVisible();
   await page.getByRole("textbox", { name: "Additional context" }).fill(PROJECT_MATERIAL);
 
-  const started = page.waitForResponse(
-    (r) => r.request().method() === "POST" && new URL(r.url()).pathname.endsWith("/draft-generation")
-  );
+  const started = page.waitForResponse((r) => isApiCall(r, "POST", "/draft-generation"));
   await page.getByRole("button", { name: "Create draft" }).click();
   const response = await started;
   expect(response.ok(), `draft generation started: ${await response.text().catch(() => "")}`).toBe(true);

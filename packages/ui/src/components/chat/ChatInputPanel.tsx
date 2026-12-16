@@ -14,13 +14,18 @@ import { getCurrentUser } from "aws-amplify/auth";
 import { ApiClient } from "../../common/api-client/api-client";
 import TextareaAutosize from "react-textarea-autosize";
 import { AppContext } from "../../common/app-context";
-import {
-  ChatBotHistoryItem,
-  ChatBotMessageType,
-  ChatInputState,
-} from "./types";
+import { ChatBotHistoryItem, ChatBotMessageType } from "./types";
 
-import { chatErrorText, isGatewayErrorFrame, RESET_SENTINEL } from "./utils";
+import {
+  ACCESS_DENIED_SENTINEL,
+  chatErrorText,
+  EOF_SENTINEL,
+  ERROR_SENTINEL,
+  isGatewayErrorFrame,
+  LIMIT_SENTINEL,
+  NEXT_SENTINEL,
+  RESET_SENTINEL,
+} from "./utils";
 
 import { Utils } from "../../common/utils";
 import { SessionRefreshContext } from "../../common/session-refresh-context";
@@ -28,7 +33,6 @@ import { useNotifications } from "../notifications/NotificationManager";
 import { useAccessDenied } from "../access-denied/AccessDeniedManager";
 import { LuMic, LuMicOff, LuSend, LuCircleAlert, LuSquare } from "react-icons/lu";
 
-// Styles for the components
 const styles = {
   inputBorder: {
     border: "2px solid var(--gw-color-border-input)",
@@ -90,9 +94,6 @@ const styles = {
 const RESPONSE_WARN_MS = 60000;
 const RESPONSE_EXTEND_MS = 60000;
 
-const LIMIT_SENTINEL = "<!LIMIT!>";
-const NEXT_SENTINEL = "<!NEXT!>";
-
 export interface ChatInputPanelProps {
   running: boolean;
   setRunning: Dispatch<SetStateAction<boolean>>;
@@ -109,10 +110,9 @@ export interface ChatInputPanelProps {
   sendRef?: React.MutableRefObject<((text: string) => void) | null>;
 }
 
-export abstract class ChatScrollState {
+abstract class ChatScrollState {
   static userHasScrolled = false;
   static skipNextScrollEvent = false;
-  static skipNextHistoryUpdate = false;
 }
 
 function ChatInputPanel(props: ChatInputPanelProps) {
@@ -121,8 +121,7 @@ function ChatInputPanel(props: ChatInputPanelProps) {
   const [micPermissionDenied, setMicPermissionDenied] = useState(false);
   const { addNotification } = useNotifications();
   const { showAccessDenied } = useAccessDenied();
-  
-  // Ref for chat input to enable auto-focus
+
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   // Active WebSocket — kept in a ref so the Stop button can close it.
@@ -157,7 +156,6 @@ function ChatInputPanel(props: ChatInputPanelProps) {
     inputRef.current?.focus();
   };
 
-  // Enhanced speech recognition config
   const {
     transcript,
     listening,
@@ -167,13 +165,10 @@ function ChatInputPanel(props: ChatInputPanelProps) {
     commands: [],
   });
 
-  const [state, setState] = useState<ChatInputState>({
-    value: "",
-  });
+  const [input, setInput] = useState("");
   const messageHistoryRef = useRef<ChatBotHistoryItem[]>([]);
   const [isInputFocused, setIsInputFocused] = useState(false);
 
-  // Handle microphone permission check with enhanced error handling
   const handleMicrophoneToggle = async () => {
     if (listening) {
       SpeechRecognition.stopListening();
@@ -181,9 +176,8 @@ function ChatInputPanel(props: ChatInputPanelProps) {
     }
 
     try {
-      // Request microphone permission explicitly
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      stream.getTracks().forEach((track) => track.stop()); // Stop the tracks after permission check
+      stream.getTracks().forEach((track) => track.stop());
 
       // Start listening with enhanced settings. No app-imposed time limit
       // (WCAG 2.2.1): the user stops recording with the same toggle button.
@@ -220,7 +214,7 @@ function ChatInputPanel(props: ChatInputPanelProps) {
   /** Speech recognition */
   useEffect(() => {
     if (transcript) {
-      setState((state) => ({ ...state, value: transcript }));
+      setInput(transcript);
     }
   }, [transcript]);
 
@@ -271,17 +265,11 @@ function ChatInputPanel(props: ChatInputPanelProps) {
   }, [props.messageAreaRef]);
 
   useLayoutEffect(() => {
-    if (ChatScrollState.skipNextHistoryUpdate) {
-      ChatScrollState.skipNextHistoryUpdate = false;
-      return;
-    }
-
     const messageArea = props.messageAreaRef?.current;
     if (!messageArea) return;
 
     if (!ChatScrollState.userHasScrolled && props.messageHistory.length > 0) {
       ChatScrollState.skipNextScrollEvent = true;
-      // Scroll to bottom of message area with smooth behavior
       messageArea.scrollTo({
         top: messageArea.scrollHeight,
         behavior: "smooth",
@@ -367,12 +355,12 @@ function ChatInputPanel(props: ChatInputPanelProps) {
     );
     if (!username) return;
 
-    const messageToSend = (text ?? state.value).trim();
+    const messageToSend = (text ?? input).trim();
     if (messageToSend.length === 0) {
       addNotification("error", "Please do not submit blank text!");
       return;
     }
-    if (text === undefined) setState({ value: "" });
+    if (text === undefined) setInput("");
     props.onNextQuestions?.([]);
 
     try {
@@ -427,7 +415,6 @@ function ChatInputPanel(props: ChatInputPanelProps) {
 
       const TEST_URL = appContext.wsEndpoint + "/";
 
-      // Get a JWT token for the API to authenticate on
       const TOKEN = await Utils.authenticate();
 
       const wsUrl = TEST_URL + "?Authorization=" + TOKEN;
@@ -483,7 +470,6 @@ function ChatInputPanel(props: ChatInputPanelProps) {
       };
       armResponseTimeout();
 
-      // Event listener for when the connection is open
       ws.addEventListener("open", function open() {
         const message = JSON.stringify({
           action: "getChatbotResponse",
@@ -498,7 +484,6 @@ function ChatInputPanel(props: ChatInputPanelProps) {
 
         ws.send(message);
       });
-      // Event listener for incoming messages
       ws.addEventListener("message", async function incoming(data) {
         if (isGatewayErrorFrame(data.data)) {
           console.warn("Ignored an API Gateway frame on the chat socket:", data.data);
@@ -517,13 +502,11 @@ function ChatInputPanel(props: ChatInputPanelProps) {
         }
         clearResponseTimeout();
         if (stoppedRef.current) return;
-        if (typeof data.data === "string" && data.data.startsWith("<!ACCESS_DENIED!>")) {
+        if (typeof data.data === "string" && data.data.startsWith(ACCESS_DENIED_SENTINEL)) {
           try {
-            const json = JSON.parse(data.data.slice("<!ACCESS_DENIED!>".length));
+            const json = JSON.parse(data.data.slice(ACCESS_DENIED_SENTINEL.length));
             showAccessDenied({
               message: json.message,
-              userState: json.userState,
-              nofoState: json.nofoState,
               cta: json.cta,
             });
           } catch (e) {
@@ -551,7 +534,7 @@ function ChatInputPanel(props: ChatInputPanelProps) {
 
         /**This is a custom tag from the API that denotes that an error occured
          * and the next chunk will be an error message. */
-        if (data.data.includes("<!ERROR!>:")) {
+        if (data.data.includes(ERROR_SENTINEL)) {
           addNotification("error", chatErrorText(data.data));
           ws.close();
           return;
@@ -559,7 +542,7 @@ function ChatInputPanel(props: ChatInputPanelProps) {
         /**This is a custom tag from the API that denotes when the model response
          * ends and when the sources are coming in
          */
-        if (data.data == "!<|EOF_STREAM|>!") {
+        if (data.data == EOF_SENTINEL) {
           incomingMetadata = true;
           return;
         }
@@ -589,7 +572,6 @@ function ChatInputPanel(props: ChatInputPanelProps) {
           finished = true;
         }
 
-        // Update the chat history state with the new message
         messageHistoryRef.current = [
           ...messageHistoryRef.current.slice(0, -2),
 
@@ -607,11 +589,9 @@ function ChatInputPanel(props: ChatInputPanelProps) {
         props.setMessageHistory(messageHistoryRef.current);
         if (finished) props.setRunning(false);
       });
-      // Handle possible errors
       ws.addEventListener("error", function error(err) {
         console.error("WebSocket error:", err);
       });
-      // Handle WebSocket closure
       ws.addEventListener("close", async function close() {
         const isActiveSocket = wsRef.current === ws;
         if (isActiveSocket) wsRef.current = null;
@@ -779,7 +759,7 @@ function ChatInputPanel(props: ChatInputPanelProps) {
         minRows={1}
         spellCheck={true}
         onChange={(e) =>
-          setState((state) => ({ ...state, value: e.target.value }))
+          setInput(e.target.value)
         }
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.shiftKey) {
@@ -789,7 +769,7 @@ function ChatInputPanel(props: ChatInputPanelProps) {
         }}
         onFocus={() => setIsInputFocused(true)}
         onBlur={() => setIsInputFocused(false)}
-        value={state.value}
+        value={input}
         placeholder="Type your message..."
       />
       <span id="chat-input-help" className="sr-only">
@@ -815,9 +795,9 @@ function ChatInputPanel(props: ChatInputPanelProps) {
           style={styles.chatControl}
           // aria-disabled, not disabled: after Stop the same button turns back into Send with an empty
           // box, and a natively disabled button would drop keyboard focus to <body>.
-          aria-disabled={state.value.trim().length === 0 || props.session.loading || undefined}
+          aria-disabled={input.trim().length === 0 || props.session.loading || undefined}
           onClick={() => {
-            if (state.value.trim().length === 0 || props.session.loading) return;
+            if (input.trim().length === 0 || props.session.loading) return;
             void handleSendMessage();
           }}
           aria-label="Send message"

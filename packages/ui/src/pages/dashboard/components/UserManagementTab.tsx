@@ -10,6 +10,7 @@ import PaginationControls from "../../../components/common/PaginationControls";
 import TableScrollRegion from "../../../components/ui/TableScrollRegion";
 import RowActionsMenu, { type RowAction } from "./RowActionsMenu";
 import SkeletonRows from "../../../components/ui/SkeletonRows";
+import { errorMessage } from "../../../common/error-message";
 
 interface UserManagementTabProps {
   apiClient: ApiClient;
@@ -292,7 +293,7 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
         addNotification("success", `Updated ${nameOf(user)}`);
       } catch (error) {
         console.error("Error updating user:", error);
-        const message = error instanceof Error ? error.message : `Failed to update ${nameOf(user)}`;
+        const message = errorMessage(error, `Failed to update ${nameOf(user)}`);
         setRowErrors((current) => ({ ...current, [user.username]: message }));
         addNotification("error", message);
       } finally {
@@ -329,7 +330,7 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
         setCurrentPage(Math.floor(index / pageSize) + 1);
       }
     } catch (error) {
-      addNotification("error", error instanceof Error ? error.message : "Failed to invite user");
+      addNotification("error", errorMessage(error, "Failed to invite user"));
     } finally {
       setIsCreating(false);
     }
@@ -348,7 +349,7 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
       refocusAfterReload.current = true;
       setUsers((current) => current.filter((user) => user.username !== deleteTarget.username));
     } catch (error) {
-      addNotification("error", error instanceof Error ? error.message : "Failed to delete user");
+      addNotification("error", errorMessage(error, "Failed to delete user"));
     } finally {
       setIsDeleting(false);
     }
@@ -367,7 +368,7 @@ const UserManagementTab: React.FC<UserManagementTabProps> = ({
     } catch (error) {
       addNotification(
         "error",
-        error instanceof Error ? error.message : "Failed to reset two-step verification"
+        errorMessage(error, "Failed to reset two-step verification")
       );
     } finally {
       setIsResettingMfa(false);

@@ -7,6 +7,7 @@ import { SIDEBAR_ID } from "../../components/navigation/UnifiedNavigation";
 import { BrandLogo } from "../../components/common/BrandLogo";
 import { GovSeal } from "../../components/common/GovIdentity";
 import { CHROME } from "../../common/chrome";
+import { isPlainLeftClick } from "../../common/link-click";
 
 const ArrowUpRight = ({ className }: { className?: string }) => (
   <svg
@@ -120,9 +121,7 @@ export function AppNavbar() {
   if (!showMenuButton || CHROME.Header) return null;
 
   const handleLogoClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) {
-      return;
-    }
+    if (!isPlainLeftClick(e)) return;
     e.preventDefault();
     navigate("/home");
   };

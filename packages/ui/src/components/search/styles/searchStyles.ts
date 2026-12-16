@@ -23,19 +23,15 @@ export const searchIconStyle: React.CSSProperties = {
   zIndex: 1,
 };
 
-export const getInputStyle = (isLoading: boolean): React.CSSProperties => ({
+export const inputStyle: React.CSSProperties = {
   width: "100%",
   // Room for the search icon on the left and the clear button on the right.
   padding: "10px 40px 10px 45px",
-  cursor: isLoading ? "not-allowed" : "text",
-  opacity: isLoading ? 0.7 : 1,
-});
+};
 
-export const getClearButtonStyle = (isLoading: boolean): React.CSSProperties => ({
+export const clearButtonStyle: React.CSSProperties = {
   position: "absolute",
   right: "15px",
   top: "50%",
   transform: "translateY(-50%)",
-  cursor: isLoading ? "not-allowed" : undefined,
-  opacity: isLoading ? 0.7 : 1,
-});
+};

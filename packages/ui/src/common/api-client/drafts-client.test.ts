@@ -92,3 +92,11 @@ describe("DraftsClient.updateDraft", () => {
     ).rejects.toThrow("This application is too large to save. Shorten a long section and try again.");
   });
 });
+
+describe("DraftsClient.createDraft", () => {
+  it("shows the server's message from an object body", async () => {
+    stubFetch({ "POST /user-draft": json({ error: "Unauthorized: missing JWT claims" }, 401) });
+    await expect(client().createDraft({ sessionId: "d1", userId: "u1", title: "Application", documentIdentifier: "Bridge Grant/" }))
+      .rejects.toThrow("Unauthorized: missing JWT claims");
+  });
+});

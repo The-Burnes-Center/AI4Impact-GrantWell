@@ -134,7 +134,6 @@ const FormErrorSummary: React.FC<FormErrorSummaryProps> = ({
     if (fieldLabels[fieldName]) {
       return fieldLabels[fieldName];
     }
-    // Convert camelCase to Title Case
     return fieldName
       .replace(/([A-Z])/g, " $1")
       .replace(/^./, (str) => str.toUpperCase())

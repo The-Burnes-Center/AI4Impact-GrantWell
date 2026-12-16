@@ -336,7 +336,6 @@ export const GrantsTable: React.FC<GrantsTableProps> = ({
 
   return (
     <div className="landing-grants-table-container">
-      {/* Filter Dropdowns */}
       <div className="gw-filters landing-table-filters">
         <FilterSelect<"all" | "active" | "archived">
           id="status-filter"
@@ -629,7 +628,6 @@ export const GrantsTable: React.FC<GrantsTableProps> = ({
       </div>
       </TableScrollRegion>
 
-      {/* Show More / Show Less for AI results */}
       {!awaitingAIResults && hasRankedResults && filteredNofos.length > AI_INITIAL_LIMIT && (
         <div className="landing-table-pagination">
           <button

@@ -13,16 +13,20 @@ import TableScrollRegion from "../../../components/ui/TableScrollRegion";
 import { CardListItem } from "../../../components/ui/CardList";
 import { CARD_LIST_QUERY, useMediaQuery } from "../../../hooks/use-media-query";
 import { Utils } from "../../../common/utils";
+import { errorMessage } from "../../../common/error-message";
 import type { NOFO, GrantTypeId, CustomQuestion, ReviewFlag } from "../../../common/types/nofo";
-import { GRANT_TYPES, grantTypeTint, GRANT_CATEGORIES } from "../../../common/types/nofo";
+import { GRANT_TYPES, grantTypeTint, GRANT_CATEGORIES, toNofo } from "../../../common/types/nofo";
+import type { RawNOFOData } from "../../../common/types/document";
+import type { GrantChanges } from "../../../common/api-client/landing-page-clients";
 import { SINGLE_STATE, SUPPORTED_STATES } from "../../../common/states";
 import { sectionLabel } from "./section-labels";
 
 // A single-state deployment's state grants always belong to its state.
 const DEFAULT_UPLOAD_STATE = SINGLE_STATE?.code ?? "";
 
-function getErrorMessage(error: unknown, fallback: string) {
-  return error instanceof Error && error.message ? error.message : fallback;
+/** A stored deadline as the date input's YYYY-MM-DD; older rows hold a full ISO time. */
+function toDateInputValue(date: string): string {
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : new Date(date).toISOString().split("T")[0];
 }
 
 function reviewFlagTitle(flag: ReviewFlag) {
@@ -191,7 +195,7 @@ const NOFOsTab = React.memo(function NOFOsTab({
       setSelectedNofo(null);
       setOverlayNote("");
     } catch (error) {
-      addNotification("error", getErrorMessage(error, "Failed to save state guidance."));
+      addNotification("error", errorMessage(error, "Failed to save state guidance."));
     } finally {
       setOverlaySaving(false);
     }
@@ -228,7 +232,7 @@ const NOFOsTab = React.memo(function NOFOsTab({
       setSelectedNofo(null);
       setCustomQuestions([]);
     } catch (error) {
-      addNotification("error", getErrorMessage(error, "Failed to save custom questions."));
+      addNotification("error", errorMessage(error, "Failed to save custom questions."));
     } finally {
       setCustomQuestionsSaving(false);
     }
@@ -253,7 +257,7 @@ const NOFOsTab = React.memo(function NOFOsTab({
         addNotification("success", `Created state copy "${result.newName}". Refresh to see it.`);
       }
     } catch (error) {
-      addNotification("error", getErrorMessage(error, "Failed to create state copy."));
+      addNotification("error", errorMessage(error, "Failed to create state copy."));
     } finally {
       setPromoting(false);
     }
@@ -262,7 +266,7 @@ const NOFOsTab = React.memo(function NOFOsTab({
   const handlePinGrant = async (nofo: NOFO, event?: React.MouseEvent) => {
     event?.stopPropagation();
     try {
-      await apiClient.landingPage.updateNOFOStatus(nofo.name, undefined, true);
+      await apiClient.landingPage.updateNOFOStatus(nofo.name, { isPinned: true });
       updateNofosKeepingFocus((allNofos) =>
         allNofos.map((item) => item.id === nofo.id ? { ...item, isPinned: true } : item)
       );
@@ -275,7 +279,7 @@ const NOFOsTab = React.memo(function NOFOsTab({
   const handleUnpinGrant = async (nofo: NOFO, event?: React.MouseEvent) => {
     event?.stopPropagation();
     try {
-      await apiClient.landingPage.updateNOFOStatus(nofo.name, undefined, false);
+      await apiClient.landingPage.updateNOFOStatus(nofo.name, { isPinned: false });
       updateNofosKeepingFocus((allNofos) =>
         allNofos.map((item) => item.id === nofo.id ? { ...item, isPinned: false } : item)
       );
@@ -291,15 +295,7 @@ const NOFOsTab = React.memo(function NOFOsTab({
     setEditedNofoStatus(nofo.status || "active");
     setEditedNofoGrantType(nofo.grantType || "");
     setEditedNofoIsRolling(nofo.isRolling || false);
-    if (nofo.expirationDate) {
-      if (/^\d{4}-\d{2}-\d{2}$/.test(nofo.expirationDate)) {
-        setEditedNofoExpirationDate(nofo.expirationDate);
-      } else {
-        setEditedNofoExpirationDate(new Date(nofo.expirationDate).toISOString().split("T")[0]);
-      }
-    } else {
-      setEditedNofoExpirationDate("");
-    }
+    setEditedNofoExpirationDate(nofo.expirationDate ? toDateInputValue(nofo.expirationDate) : "");
     setEditModalOpen(true);
   };
 
@@ -308,34 +304,46 @@ const NOFOsTab = React.memo(function NOFOsTab({
     setDeleteModalOpen(true);
   };
 
+  /** The row as the server has it now, so a failed save leaves nothing on screen the server lacks. */
+  const reloadGrantRow = async (row: NOFO, name: string) => {
+    try {
+      const result = await apiClient.landingPage.getNOFOs();
+      const raw = (result?.nofoData as RawNOFOData[] | undefined)?.find((nofo) => nofo.name === name);
+      if (!raw) return;
+      const fresh = toNofo(raw, row.id);
+      updateNofos((allNofos) => allNofos.map((nofo) => (nofo.id === row.id ? fresh : nofo)));
+      setSelectedNofo(fresh);
+    } catch (error) {
+      console.error("Could not reload the grant after a failed save:", error);
+    }
+  };
+
   const confirmEditNofo = async () => {
     if (!selectedNofo || !editedNofoName.trim()) return;
+    const name = editedNofoName.trim();
+    const expirationDate = editedNofoExpirationDate || null;
+    const grantType = editedNofoGrantType || null;
+    const changes: GrantChanges = {};
+    if (editedNofoStatus !== selectedNofo.status) changes.status = editedNofoStatus;
+    if (expirationDate !== (selectedNofo.expirationDate ? toDateInputValue(selectedNofo.expirationDate) : null)) {
+      changes.expirationDate = expirationDate;
+    }
+    if (grantType !== (selectedNofo.grantType || null)) changes.grantType = grantType;
+    if (editedNofoIsRolling !== (selectedNofo.isRolling || false)) changes.isRolling = editedNofoIsRolling;
+
+    let renamed = false;
     try {
-      if (selectedNofo.name !== editedNofoName.trim()) {
-        await apiClient.landingPage.renameNOFO(selectedNofo.name, editedNofoName.trim());
+      if (selectedNofo.name !== name) {
+        await apiClient.landingPage.renameNOFO(selectedNofo.name, name);
+        renamed = true;
       }
-      if (selectedNofo.status !== editedNofoStatus) {
-        await apiClient.landingPage.updateNOFOStatus(editedNofoName.trim(), editedNofoStatus);
-      }
-      const newExpirationDate = editedNofoExpirationDate || null;
-      let normalizedOld = selectedNofo.expirationDate || null;
-      if (normalizedOld && !/^\d{4}-\d{2}-\d{2}$/.test(normalizedOld)) {
-        normalizedOld = new Date(normalizedOld).toISOString().split("T")[0];
-      }
-      if (newExpirationDate !== normalizedOld) {
-        await apiClient.landingPage.updateNOFOStatus(editedNofoName.trim(), undefined, undefined, newExpirationDate);
-      }
-      const newGrantType = editedNofoGrantType || null;
-      if (newGrantType !== (selectedNofo.grantType || null)) {
-        await apiClient.landingPage.updateNOFOStatus(editedNofoName.trim(), undefined, undefined, undefined, newGrantType as GrantTypeId);
-      }
-      if (editedNofoIsRolling !== (selectedNofo.isRolling || false)) {
-        await apiClient.landingPage.updateNOFOStatus(editedNofoName.trim(), undefined, undefined, undefined, undefined, undefined, undefined, editedNofoIsRolling);
+      if (Object.keys(changes).length > 0) {
+        await apiClient.landingPage.updateNOFOStatus(name, changes);
       }
       updateNofos((allNofos) =>
         allNofos.map((nofo) =>
           nofo.id === selectedNofo.id
-            ? { ...nofo, name: editedNofoName.trim(), status: editedNofoStatus, expirationDate: newExpirationDate, grantType: newGrantType as GrantTypeId | null, isRolling: editedNofoIsRolling }
+            ? { ...nofo, name, status: editedNofoStatus, expirationDate, grantType, isRolling: editedNofoIsRolling }
             : nofo
         )
       );
@@ -347,20 +355,21 @@ const NOFOsTab = React.memo(function NOFOsTab({
       setEditedNofoGrantType("");
       setEditedNofoIsRolling(false);
     } catch (error) {
-      addNotification("error", getErrorMessage(error, "Failed to update grant. Please try again."));
+      addNotification("error", errorMessage(error, "Failed to update grant. Please try again."));
+      await reloadGrantRow(selectedNofo, renamed ? name : selectedNofo.name);
     }
   };
 
   const toggleNofoStatus = async (nofo: NOFO) => {
     const newStatus = nofo.status === "active" ? "archived" : "active";
     try {
-      await apiClient.landingPage.updateNOFOStatus(nofo.name, newStatus);
+      await apiClient.landingPage.updateNOFOStatus(nofo.name, { status: newStatus });
       updateNofosKeepingFocus((allNofos) =>
         allNofos.map((item) => item.id === nofo.id ? { ...item, status: newStatus } : item)
       );
       addNotification("success", `Grant status changed to ${newStatus}`);
     } catch (error) {
-      addNotification("error", getErrorMessage(error, "Failed to update grant status. Please try again."));
+      addNotification("error", errorMessage(error, "Failed to update grant status. Please try again."));
     }
   };
 
@@ -411,12 +420,12 @@ const NOFOsTab = React.memo(function NOFOsTab({
         scope === "state" ? uploadState : undefined
       );
       await apiClient.landingPage.uploadFileToS3(signedUrl, selectedFile);
-      await apiClient.landingPage.updateNOFOStatus(
-        folderName, "active", undefined, undefined,
-        uploadGrantType as GrantTypeId,
-        uploadCategory,
-        uploadAgency || undefined
-      );
+      await apiClient.landingPage.updateNOFOStatus(folderName, {
+        status: "active",
+        grantType: uploadGrantType as GrantTypeId,
+        category: uploadCategory,
+        agency: uploadAgency || undefined,
+      });
 
       if (showGrantSuccessBanner) {
         showGrantSuccessBanner(folderName);
@@ -432,18 +441,14 @@ const NOFOsTab = React.memo(function NOFOsTab({
       setUploadAgency("");
       setUploadNofoModalOpen(false);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to upload the grant file.";
-      addNotification("error", message);
+      addNotification("error", errorMessage(error, "Failed to upload the grant file."));
     }
   };
 
   const isChanged = () => {
     if (!selectedNofo) return false;
     if (!editedNofoName.trim()) return false;
-    let normalizedOldExp = selectedNofo.expirationDate || "";
-    if (normalizedOldExp && !/^\d{4}-\d{2}-\d{2}$/.test(normalizedOldExp)) {
-      normalizedOldExp = new Date(normalizedOldExp).toISOString().split("T")[0];
-    }
+    const normalizedOldExp = selectedNofo.expirationDate ? toDateInputValue(selectedNofo.expirationDate) : "";
     return (
       editedNofoName !== selectedNofo.name ||
       editedNofoStatus !== selectedNofo.status ||
@@ -645,7 +650,6 @@ const NOFOsTab = React.memo(function NOFOsTab({
       </TableScrollRegion>
       )}
 
-      {/* Edit NOFO Modal */}
       <Modal isOpen={editModalOpen} onClose={() => setEditModalOpen(false)} title="Edit grant">
         <div className="modal-form">
           <div className="form-group">
@@ -711,7 +715,6 @@ const NOFOsTab = React.memo(function NOFOsTab({
         confirming={promoting}
       />
 
-      {/* Edit Summary Modal */}
       <Modal
         isOpen={summaryModalOpen}
         onClose={closeSummaryModal}
@@ -753,7 +756,6 @@ const NOFOsTab = React.memo(function NOFOsTab({
         </div>
       </Modal>
 
-      {/* State Guidance Overlay Modal */}
       <Modal
         isOpen={overlayModalOpen}
         onClose={() => { setOverlayModalOpen(false); setSelectedNofo(null); setOverlayNote(""); }}
@@ -796,7 +798,6 @@ const NOFOsTab = React.memo(function NOFOsTab({
         </div>
       </Modal>
 
-      {/* Custom Questions Modal */}
       <Modal
         isOpen={customQuestionsModalOpen}
         onClose={() => { setCustomQuestionsModalOpen(false); setSelectedNofo(null); setCustomQuestions([]); }}
@@ -878,7 +879,6 @@ const NOFOsTab = React.memo(function NOFOsTab({
         </div>
       </Modal>
 
-      {/* Upload NOFO Modal */}
       <Modal
         isOpen={uploadNofoModalOpen}
         onClose={() => { setUploadNofoModalOpen(false); setSelectedFile(null); setCustomGrantName(""); setUploadGrantType(""); setUploadState(DEFAULT_UPLOAD_STATE); setUploadCategory(""); setUploadAgency(""); }}

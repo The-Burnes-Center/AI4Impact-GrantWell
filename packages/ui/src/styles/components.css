@@ -832,6 +832,23 @@ a.gw-tab { text-decoration: none; }
 @keyframes gw-skeleton-pulse {
   50% { opacity: 0.5; }
 }
+@keyframes gw-spin {
+  to { transform: rotate(360deg); }
+}
+.loading-dot {
+  display: inline-block;
+  font-weight: bold;
+  animation: gw-dot-bounce 1s infinite;
+}
+@keyframes gw-dot-bounce {
+  0%, 80%, 100% { transform: translateY(0); }
+  40% { transform: translateY(-4px); }
+}
+.autosave--on-primary:focus-visible,
+.autosave--on-primary button:focus-visible {
+  outline: 2px solid var(--gw-color-surface);
+  outline-offset: 2px;
+}
 @media (prefers-reduced-motion: reduce) {
   .gw-skeleton__bar { animation: none; }
 }
@@ -990,8 +1007,7 @@ a.gw-tab { text-decoration: none; }
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
-.gw-card__title a,
-.gw-card__title .gw-card__link {
+.gw-card__title a {
   display: inline-block;
   padding: 0;
   border: none;

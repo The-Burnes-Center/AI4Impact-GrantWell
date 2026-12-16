@@ -1,6 +1,5 @@
-import { Utils } from "../utils";
 import { AppConfig } from "../types/app";
-import { apiFetch } from "../session-ended";
+import { requestJson } from "./request";
 
 /** The user-profile function cuts longer department, organization and role values (MAX_FIELD). */
 export const PROFILE_FIELD_MAX_LENGTH = 200;
@@ -37,6 +36,7 @@ export type FormProfileInput = Pick<FormProfile, "applicantType" | "organization
 export interface RecentlyViewedItem {
   label: string;
   value: string;
+  /** ISO-8601, except pre-sync rows which hold an already-formatted localized string. */
   lastViewed: string;
 }
 
@@ -48,44 +48,15 @@ export class UserProfileClient {
   }
 
   async getProfile(): Promise<UserProfile & Partial<FormProfile>> {
-    const token = await Utils.authenticate();
-    const response = await apiFetch(`${this.API}/user-profile`, {
-      method: "GET",
-      headers: { "Content-Type": "application/json", Authorization: token },
-    });
-    if (!response.ok) {
-      throw new Error(`Error: ${response.status}`);
-    }
-    return response.json();
+    return requestJson(`${this.API}/user-profile`);
   }
 
   async updateProfile(profile: UserProfileInput | FormProfileInput): Promise<UserProfile & Partial<FormProfile>> {
-    const token = await Utils.authenticate();
-    const response = await apiFetch(`${this.API}/user-profile`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json", Authorization: token },
-      body: JSON.stringify(profile),
-    });
-    if (!response.ok) {
-      const message = await response
-        .json()
-        .then((b: { message?: string }): string | null => b?.message ?? null)
-        .catch((): string | null => null);
-      throw new Error(message || `Error: ${response.status}`);
-    }
-    return response.json();
+    return requestJson(`${this.API}/user-profile`, { method: "PUT", body: profile, messageFrom: ["message"] });
   }
 
   async getRecentlyViewed(): Promise<RecentlyViewedItem[]> {
-    const token = await Utils.authenticate();
-    const response = await apiFetch(`${this.API}/user-profile/recently-viewed`, {
-      method: "GET",
-      headers: { "Content-Type": "application/json", Authorization: token },
-    });
-    if (!response.ok) {
-      throw new Error(`Error: ${response.status}`);
-    }
-    const body = (await response.json()) as { items?: RecentlyViewedItem[] };
+    const body = await requestJson<{ items?: RecentlyViewedItem[] }>(`${this.API}/user-profile/recently-viewed`);
     return body.items ?? [];
   }
 
@@ -94,16 +65,10 @@ export class UserProfileClient {
     items: RecentlyViewedItem[],
     mode: "merge" | "replace" = "merge"
   ): Promise<RecentlyViewedItem[]> {
-    const token = await Utils.authenticate();
-    const response = await apiFetch(`${this.API}/user-profile/recently-viewed`, {
+    const body = await requestJson<{ items?: RecentlyViewedItem[] }>(`${this.API}/user-profile/recently-viewed`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json", Authorization: token },
-      body: JSON.stringify({ items, mode }),
+      body: { items, mode },
     });
-    if (!response.ok) {
-      throw new Error(`Error: ${response.status}`);
-    }
-    const body = (await response.json()) as { items?: RecentlyViewedItem[] };
     return body.items ?? [];
   }
 }

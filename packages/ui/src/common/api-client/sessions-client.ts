@@ -2,6 +2,10 @@ import { Utils } from "../utils";
 import { AppConfig } from "../types/app";
 import type { ChatHistoryEntry } from "../types/document";
 import { apiFetch } from "../session-ended";
+import { bodyMessage, readBody, requestJson, type JsonRequest } from "./request";
+
+/** The session handler answers a failure with a JSON string, or an object with `message` or `error`. */
+const SERVER_MESSAGE = ["message", "error"] as const;
 
 export interface ChatSession {
   sessionId: string;
@@ -26,6 +30,8 @@ export interface SessionListItem {
   document_identifier?: string;
 }
 
+type KeysReply = { document_keys?: unknown; exists?: unknown };
+
 export class SessionsClient {
   private readonly API: string;
 
@@ -33,34 +39,32 @@ export class SessionsClient {
     this.API = config.httpEndpoint;
   }
 
-  // Creates a new chat session
-  async createSession(session: ChatSession) {
-    const auth = await Utils.authenticate();
-    const response = await apiFetch(this.API + '/user-session', {
+  private post<T = unknown>(body: Record<string, unknown>, request: Partial<JsonRequest> = {}): Promise<T> {
+    return requestJson<T>(this.API + '/user-session', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + auth,
-      },
-      body: JSON.stringify({
+      body,
+      bearer: true,
+      expectStatus: 200,
+      fallback: (status) => `Chat request failed (HTTP ${status})`,
+      ...request,
+    });
+  }
+
+  async createSession(session: ChatSession) {
+    return this.post(
+      {
         operation: 'add_session',
         session_id: session.sessionId,
         user_id: session.userId,
         title: session.title,
         document_identifier: session.documentIdentifier,
         chat_history: session.chatHistory || [],
-      }),
-    });
-
-    if (response.status !== 200) {
-      const errorMessage = await response.json();
-      throw new Error(errorMessage);
-    }
-
-    return response.json();
+      },
+      { messageFrom: SERVER_MESSAGE }
+    );
   }
 
-  // Gets a chat's newest messages, or the page before params.cursor
+  /** A chat's newest messages, or the page before `cursor`. */
   async getSession(params: { sessionId: string; userId: string; cursor?: string }): Promise<ChatSessionPage | null> {
     const auth = await Utils.authenticate();
     let validData = false;
@@ -86,16 +90,15 @@ export class SessionsClient {
       });
 
       if (response.status != 200) {
-        validData = false;
-        errorMessage = await response.json();
+        errorMessage = bodyMessage(await readBody(response), SERVER_MESSAGE) ?? errorMessage;
         break;
       }
-      
+
       try {
         output = await response.json();
         validData = true;
-      } catch (e) {
-        console.log(e);
+      } catch {
+        // An unreadable body is asked for again.
       }
     }
 
@@ -124,56 +127,16 @@ export class SessionsClient {
     documentIdentifier: string;
     entry: ChatHistoryEntry;
   }) {
-    const auth = await Utils.authenticate();
-    const response = await apiFetch(this.API + '/user-session', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + auth,
-      },
-      body: JSON.stringify({
+    return this.post(
+      {
         operation: 'update_session',
         session_id: params.sessionId,
         user_id: params.userId,
         document_identifier: params.documentIdentifier,
         new_chat_entry: [params.entry],
-      }),
-    });
-
-    if (response.status !== 200) {
-      const errorMessage = await response.json();
-      throw new Error(errorMessage);
-    }
-
-    return response.json();
-  }
-
-  // Updates a chat session
-  async updateSession(session: ChatSession) {
-    const auth = await Utils.authenticate();
-    const response = await apiFetch(this.API + '/user-session', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + auth,
       },
-      body: JSON.stringify({
-        operation: 'update_session',
-        session_id: session.sessionId,
-        user_id: session.userId,
-        title: session.title,
-        document_identifier: session.documentIdentifier,
-        chat_history: session.chatHistory || [],
-        last_modified: new Date().toISOString(),
-      }),
-    });
-
-    if (response.status !== 200) {
-      const errorMessage = await response.json();
-      throw new Error(errorMessage);
-    }
-
-    return response.json();
+      { messageFrom: SERVER_MESSAGE }
+    );
   }
 
   /**
@@ -181,75 +144,31 @@ export class SessionsClient {
    * before the library (it reads its grant's old folder); `exists` false is a chat not saved yet.
    */
   async getDocumentKeys(sessionId: string): Promise<{ documentKeys: string[] | null; exists: boolean }> {
-    const data = await this.post({ operation: 'get_document_keys', session_id: sessionId });
+    const data = await this.post<KeysReply>({ operation: 'get_document_keys', session_id: sessionId });
     return { documentKeys: Array.isArray(data.document_keys) ? data.document_keys : null, exists: Boolean(data.exists) };
   }
 
   /** Works before the chat's first save; the save keeps it. Returns what the server kept. */
   async setDocumentKeys(sessionId: string, documentKeys: string[]): Promise<string[]> {
-    const data = await this.post({ operation: 'set_document_keys', session_id: sessionId, document_keys: documentKeys });
+    const data = await this.post<KeysReply>({ operation: 'set_document_keys', session_id: sessionId, document_keys: documentKeys });
     return Array.isArray(data.document_keys) ? data.document_keys : documentKeys;
   }
 
-  private async post(body: Record<string, unknown>) {
-    const auth = await Utils.authenticate();
-    const response = await apiFetch(this.API + '/user-session', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + auth,
-      },
-      body: JSON.stringify(body),
-    });
-    if (response.status !== 200) {
-      throw new Error(`Chat request failed (HTTP ${response.status})`);
-    }
-    return response.json();
+  async deleteSession(sessionId: string, userId: string): Promise<void> {
+    await this.post(
+      { operation: 'delete_session', session_id: sessionId, user_id: userId },
+      { messageFrom: SERVER_MESSAGE, fallback: (status) => `Could not delete the chat (HTTP ${status})`, discardBody: true }
+    );
   }
 
-  // Deletes a chat session
-  async deleteSession(sessionId: string, userId: string) {
-    try {
-      const auth = await Utils.authenticate();
-      await apiFetch(this.API + '/user-session', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer ' + auth,
-        },
-        body: JSON.stringify({
-          operation: 'delete_session',
-          session_id: sessionId,
-          user_id: userId
-        })
-      });
-    } catch {
-      return "FAILED";
-    }
-    return "DONE";
-  }
-
-  // Lists all chat sessions
   async getSessions(userId: string, documentIdentifier?: string | null, all: boolean = false): Promise<SessionListItem[]> {
-    const auth = await Utils.authenticate();
-    const response = await apiFetch(this.API + '/user-session', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + auth,
-      },
-      body: JSON.stringify({
+    return this.post(
+      {
         operation: all ? 'list_all_sessions_by_user_id' : 'list_sessions_by_user_id',
         user_id: userId,
-        document_identifier: documentIdentifier || undefined
-      })
-    });
-
-    if (response.status !== 200) {
-      throw new Error('Failed to fetch sessions');
-    }
-
-    const data = await response.json();
-    return data;
+        document_identifier: documentIdentifier || undefined,
+      },
+      { fallback: 'Failed to fetch sessions' }
+    );
   }
 }

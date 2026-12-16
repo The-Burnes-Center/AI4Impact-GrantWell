@@ -1,7 +1,8 @@
 import React, { useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { LuMenu, LuX } from "react-icons/lu";
-import { signOut } from "aws-amplify/auth";
+import { signOutAndLeave } from "../../common/sign-out";
+import { isPlainLeftClick } from "../../common/link-click";
 import { useBranding } from "../../common/branding";
 import { useAdminCheck } from "../../hooks/use-admin-check";
 import FeedbackModal from "../common/FeedbackModal";
@@ -39,21 +40,12 @@ export function AppTabsHeader() {
   const guarded = (run: () => void) => (chrome?.runGuarded ? chrome.runGuarded(run) : run());
 
   const follow = (href: string) => (e: React.MouseEvent<HTMLAnchorElement>) => {
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+    if (!isPlainLeftClick(e)) return;
     e.preventDefault();
     guarded(() => navigate(href));
   };
 
-  const handleSignOut = () =>
-    guarded(async () => {
-      try {
-        await signOut();
-      } catch (error) {
-        console.error("Error signing out:", error);
-      } finally {
-        navigate("/");
-      }
-    });
+  const handleSignOut = () => guarded(() => void signOutAndLeave(() => navigate("/")));
 
   return (
     <header className="gw-app-header">

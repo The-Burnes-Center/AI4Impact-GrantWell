@@ -1,6 +1,5 @@
-import { Utils } from "../utils";
 import { AppConfig } from "../types/app";
-import { apiFetch } from "../session-ended";
+import { requestJson, type JsonRequest } from "./request";
 import type { DocumentRelevance, DocumentType, LibraryDocument } from "../helpers/user-documents";
 
 export interface DocumentTypeInput {
@@ -26,16 +25,6 @@ export interface DocumentReview {
   decidedAt: string | null;
 }
 
-async function messageOf(response: Response, fallback: string): Promise<string> {
-  try {
-    const body = await response.json();
-    if (typeof body?.message === "string" && body.message) return body.message;
-  } catch {
-    // not JSON
-  }
-  return fallback;
-}
-
 /** Every call takes an object's real key: older uploads keep their per-grant keys. */
 export class UserDocumentsClient {
   private readonly API: string;
@@ -44,104 +33,93 @@ export class UserDocumentsClient {
     this.API = _appConfig.httpEndpoint;
   }
 
-  private async post(path: string, body: unknown): Promise<Response> {
-    const auth = await Utils.authenticate();
-    return apiFetch(`${this.API}${path}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: auth },
-      body: JSON.stringify(body),
-    });
+  private post<T>(path: string, body: unknown, failure: string, request: Partial<JsonRequest> = {}): Promise<T> {
+    return requestJson<T>(`${this.API}${path}`, { method: "POST", body, fallback: failure, ...request });
   }
 
   async getUploadURL(key: string, fileType: string, fileSize: number, documentType?: DocumentTypeInput): Promise<string> {
     if (!fileType) {
       throw new Error("Must have valid file type");
     }
-    const response = await this.post("/user-documents/upload-url", {
-      fileName: key,
-      fileType,
-      fileSize,
-      ...(documentType && { documentType: documentType.type, description: documentType.description }),
-    });
-    if (!response.ok) {
-      let message = "Failed to get upload URL";
-      try {
-        const body = await response.json();
-        if (body?.message) message = body.message;
-      } catch {
-        // response was not JSON; fall through to generic message
-      }
-      throw new Error(message);
-    }
-    const data = await response.json();
+    const data = await this.post<{ signedUrl: string }>(
+      "/user-documents/upload-url",
+      {
+        fileName: key,
+        fileType,
+        fileSize,
+        ...(documentType && { documentType: documentType.type, description: documentType.description }),
+      },
+      "Failed to get upload URL",
+      { messageFrom: ["message"] }
+    );
     return data.signedUrl;
   }
 
   async getDownloadURL(key: string): Promise<string> {
-    const response = await this.post("/user-documents/download-url", { fileName: key });
-    if (!response.ok) {
-      throw new Error("Failed to get download URL");
-    }
-    const data = await response.json();
+    const data = await this.post<{ signedUrl: string }>("/user-documents/download-url", { fileName: key }, "Failed to get download URL");
     return data.signedUrl;
   }
 
   /** The whole library, older per-grant uploads included. */
   async listDocuments(): Promise<LibraryDocument[]> {
-    const response = await this.post("/user-documents/list", {});
-    if (!response.ok) {
-      throw new Error("Failed to get files");
-    }
-    const data = await response.json();
+    const data = await this.post<{ documents?: unknown }>("/user-documents/list", {}, "Failed to get files");
     return Array.isArray(data?.documents) ? data.documents : [];
   }
 
   async setDocumentType(key: string, documentType: DocumentTypeInput): Promise<void> {
-    const response = await this.post("/user-documents/type", { key, ...documentType });
-    if (!response.ok) throw new Error(await messageOf(response, "The type couldn't be saved"));
+    await this.post("/user-documents/type", { key, ...documentType }, "The type couldn't be saved", {
+      messageFrom: ["message"],
+      discardBody: true,
+    });
   }
 
   /** Each document's standing for the grant; with check (the default) unchecked ones are checked now. */
   async getRelevance(documentIdentifier: string, documentKeys: string[], { check = true } = {}): Promise<DocumentRelevance[]> {
-    const response = await this.post("/user-documents/relevance", { documentIdentifier, documentKeys, check });
-    if (!response.ok) throw new Error(await messageOf(response, "The documents couldn't be checked"));
-    const data = await response.json();
+    const data = await this.post<{ documents?: unknown }>(
+      "/user-documents/relevance",
+      { documentIdentifier, documentKeys, check },
+      "The documents couldn't be checked",
+      { messageFrom: ["message"] }
+    );
     return Array.isArray(data?.documents) ? data.documents : [];
   }
 
   async requestRelevanceReview(documentIdentifier: string, key: string, note: string): Promise<DocumentRelevance> {
-    const response = await this.post("/user-documents/relevance/review", { documentIdentifier, key, note });
-    if (!response.ok) throw new Error(await messageOf(response, "Your request couldn't be sent"));
-    return await response.json();
+    return this.post("/user-documents/relevance/review", { documentIdentifier, key, note }, "Your request couldn't be sent", {
+      messageFrom: ["message"],
+    });
   }
 
   async listDocumentReviews(status: "pending" | "decided"): Promise<DocumentReview[]> {
-    const auth = await Utils.authenticate();
-    const response = await apiFetch(`${this.API}/admin/document-reviews?status=${status}`, {
-      headers: { Authorization: auth },
+    const data = await requestJson<{ reviews?: unknown }>(`${this.API}/admin/document-reviews?status=${status}`, {
+      noContentType: true,
+      messageFrom: ["message"],
+      fallback: "Document reviews couldn't be loaded",
     });
-    if (!response.ok) throw new Error(await messageOf(response, "Document reviews couldn't be loaded"));
-    const data = await response.json();
     return Array.isArray(data?.reviews) ? data.reviews : [];
   }
 
   async decideDocumentReview(review: Pick<DocumentReview, "userId" | "key" | "grant">, decision: "approve" | "reject", note: string): Promise<DocumentReview> {
-    const response = await this.post("/admin/document-reviews", { action: decision, userId: review.userId, key: review.key, grant: review.grant, note });
-    if (!response.ok) throw new Error(await messageOf(response, "The decision couldn't be saved"));
-    return (await response.json()).review;
+    const data = await this.post<{ review: DocumentReview }>(
+      "/admin/document-reviews",
+      { action: decision, userId: review.userId, key: review.key, grant: review.grant, note },
+      "The decision couldn't be saved",
+      { messageFrom: ["message"] }
+    );
+    return data.review;
   }
 
   async openReviewedDocument(review: Pick<DocumentReview, "userId" | "key" | "grant">): Promise<string> {
-    const response = await this.post("/admin/document-reviews", { action: "open", userId: review.userId, key: review.key, grant: review.grant });
-    if (!response.ok) throw new Error(await messageOf(response, "The document couldn't be opened"));
-    return (await response.json()).url;
+    const data = await this.post<{ url: string }>(
+      "/admin/document-reviews",
+      { action: "open", userId: review.userId, key: review.key, grant: review.grant },
+      "The document couldn't be opened",
+      { messageFrom: ["message"] }
+    );
+    return data.url;
   }
 
   async deleteFile(key: string) {
-    const response = await this.post("/user-documents/delete", { KEY: key });
-    if (!response.ok) {
-      throw new Error("Failed to delete file");
-    }
-    return await response.json();
+    return this.post("/user-documents/delete", { KEY: key }, "Failed to delete file");
   }
 }

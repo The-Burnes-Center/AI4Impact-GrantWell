@@ -1,23 +1,14 @@
 import { Alert } from "react-bootstrap";
-import { useNotifications } from "./NotificationManager";
+import { type NotificationType, useNotifications } from "./NotificationManager";
 
-// Map notification types to Bootstrap Alert variants
-const mapNotificationTypeToVariant = (type: string): string => {
-  switch (type) {
-    case "error":
-      return "danger";
-    case "warning":
-      return "warning";
-    case "success":
-      return "success";
-    case "info":
-      return "info";
-    default:
-      return "info";
-  }
+const TONE: Record<NotificationType, { variant: string; toast: string }> = {
+  error: { variant: "danger", toast: "urgent" },
+  warning: { variant: "warning", toast: "warning" },
+  success: { variant: "success", toast: "success" },
+  info: { variant: "info", toast: "info" },
 };
 
-const isUrgent = (type: string) => type === "error" || type === "warning";
+const isUrgent = (type: NotificationType) => type === "error" || type === "warning";
 
 export default function NotificationBar() {
   const { notifications } = useNotifications();
@@ -27,12 +18,10 @@ export default function NotificationBar() {
   const renderAlert = (notif: (typeof notifications)[number]) => (
     <Alert
       key={notif.id}
-      variant={mapNotificationTypeToVariant(notif.type)}
-      dismissible={notif.dismissible}
+      variant={TONE[notif.type].variant}
+      dismissible
       onClose={() => notif.onDismiss()}
-      className={`gw-toast gw-toast--${
-        notif.type === "error" ? "urgent" : notif.type === "success" || notif.type === "warning" ? notif.type : "info"
-      } mb-2`}
+      className={`gw-toast gw-toast--${TONE[notif.type].toast} mb-2`}
       transition={false}
       role={undefined}
     >

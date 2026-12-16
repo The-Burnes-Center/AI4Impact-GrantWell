@@ -74,5 +74,3 @@ export function useAdminCheck(): {
 
   return { isAdmin, isDeveloper, isStateAdmin, isModerator, userState, username, roles, loading };
 }
-
-export default useAdminCheck;

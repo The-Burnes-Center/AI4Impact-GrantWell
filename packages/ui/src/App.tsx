@@ -17,13 +17,13 @@ import NotFoundPage from "./pages/not-found/NotFoundPage";
 import "./styles/app.scss";
 import LoadingSpinner from "./components/ui/LoadingSpinner";
 
-const Playground = React.lazy(() => import("./pages/chat/playground/PlaygroundPage"));
-const SessionPage = React.lazy(() => import("./pages/chat/sessions/SessionsPage"));
+const PlaygroundPage = React.lazy(() => import("./pages/chat/playground/PlaygroundPage"));
+const SessionsPage = React.lazy(() => import("./pages/chat/sessions/SessionsPage"));
 const HomePage = React.lazy(() => import("./pages/home/HomePage"));
-const Checklists = React.lazy(() => import("./pages/requirements/ChecklistPage"));
-const DocumentEditor = React.lazy(() => import("./pages/document-editor/DocumentEditorPage"));
+const ChecklistPage = React.lazy(() => import("./pages/requirements/ChecklistPage"));
+const DocumentEditorPage = React.lazy(() => import("./pages/document-editor/DocumentEditorPage"));
 const DocEditorSessionsPage = React.lazy(() => import("./pages/document-editor/DocEditorSessionsPage"));
-const Dashboard = React.lazy(() => import("./pages/dashboard/DashboardPage"));
+const DashboardPage = React.lazy(() => import("./pages/dashboard/DashboardPage"));
 const ProfilePage = React.lazy(() => import("./pages/profile/ProfilePage"));
 const DocumentsPage = React.lazy(() => import("./pages/documents/DocumentsPage"));
 const GrantPdfPage = React.lazy(() => import("./pages/grant-pdf/GrantPdfPage"));
@@ -31,7 +31,7 @@ const WhatsNewContent = React.lazy(() =>
   import("./pages/whats-new/WhatsNewPage").then((m) => ({ default: m.WhatsNewContent }))
 );
 
-function ScrollToTop(): null {
+function RouteChangeEffects(): null {
   const { pathname, search, hash } = useLocation();
   const prevPathRef = useRef<string>("");
   const { appName, analyticsId } = useBranding();
@@ -118,16 +118,11 @@ function ScrollToTop(): null {
 }
 
 function App() {
-  return <AppContent />;
-}
-
-function AppContent() {
   return (
     <NotificationProvider>
       <AccessDeniedProvider>
       <PageTitleProvider>
-      <ScrollToTop />
-      {/* Brand Banner, Header, and Footer are now rendered globally in AppConfigured */}
+      <RouteChangeEffects />
       <main id="main-content" tabIndex={-1}>
         <NotificationBar />
         <ErrorBoundary>
@@ -142,14 +137,14 @@ function AppContent() {
             <Route path="/home" element={<HomePage />} />
             <Route
               path="/requirements/:documentIdentifier"
-              element={<Checklists />}
+              element={<ChecklistPage />}
             />
-            <Route path="/chat/:sessionId" element={<Playground />} />
-            <Route path="/chat/sessions" element={<SessionPage />} />
-            <Route path="/document-editor" element={<DocumentEditor />} />
+            <Route path="/chat/:sessionId" element={<PlaygroundPage />} />
+            <Route path="/chat/sessions" element={<SessionsPage />} />
+            <Route path="/document-editor" element={<DocumentEditorPage />} />
             <Route
               path="/document-editor/:sessionId"
-              element={<DocumentEditor />}
+              element={<DocumentEditorPage />}
             />
             <Route
               path="/document-editor/drafts"
@@ -159,7 +154,7 @@ function AppContent() {
             <Route path="/documents" element={<DocumentsPage />} />
             <Route path="/whats-new" element={<WhatsNewContent />} />
             <Route path="/grant-pdf" element={<GrantPdfPage />} />
-            <Route path="/admin" element={<Dashboard />} />
+            <Route path="/admin" element={<DashboardPage />} />
             <Route
               path="/admin/dashboard"
               element={<Navigate to="/admin" replace />}

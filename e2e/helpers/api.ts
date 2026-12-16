@@ -2,8 +2,13 @@
  * The app's own HTTP API, called as the test user. The handlers take the user from the JWT's
  * `sub`, not from the body, so nothing here can reach another user's rows.
  */
-import { appConfig } from "./config";
+import type { Response } from "@playwright/test";
+import { appConfig, sleep } from "./config";
 import { tokens } from "./session";
+
+/** A response from the app's API with this method, whose path ends with `path`. */
+export const isApiCall = (r: Response, method: string, path: string) =>
+  r.request().method() === method && new URL(r.url()).pathname.endsWith(path);
 
 export interface Nofo {
   name: string;
@@ -67,9 +72,11 @@ export async function listNofos(): Promise<Nofo[]> {
   return (await call<{ nofoData: Nofo[] }>("GET", "/s3-nofo-bucket-data")).nofoData;
 }
 
+/** The grant's S3 folder key, URL-encoded for a query string. */
+export const grantKey = (nofoName: string) => encodeURIComponent(`${nofoName}/`);
+
 export async function nofoSummary(nofoName: string): Promise<NofoSummary> {
-  const key = encodeURIComponent(`${nofoName}/`);
-  return (await call<{ data: NofoSummary }>("GET", `/s3-nofo-summary?documentKey=${key}`)).data;
+  return (await call<{ data: NofoSummary }>("GET", `/s3-nofo-summary?documentKey=${grantKey(nofoName)}`)).data;
 }
 
 export async function draftJob(jobId: string): Promise<DraftJob> {
@@ -158,8 +165,6 @@ export async function downloadDocument(key: string): Promise<string> {
 export async function clearRecentlyViewed(): Promise<void> {
   await call("PUT", "/user-profile/recently-viewed", { items: [], mode: "replace" });
 }
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Polls a draft-generation job until it has finished, or until `timeoutMs`. */
 export async function waitForJob(jobId: string, timeoutMs: number): Promise<DraftJob> {

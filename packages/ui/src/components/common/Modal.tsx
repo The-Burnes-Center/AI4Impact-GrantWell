@@ -96,7 +96,6 @@ export const Modal = React.memo<ModalProps>(
   }
 );
 
-// Set display name for React DevTools
 Modal.displayName = "Modal";
 
 export default Modal;

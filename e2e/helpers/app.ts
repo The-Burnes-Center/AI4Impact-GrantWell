@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { generate } from "otplib";
-import { USER_EMAIL, appUrl, requireEnv } from "./config";
+import { USER_EMAIL, requireEnv, sleep } from "./config";
 
 /**
  * Stands in for Cloudflare's widget script, handing the form the dev bypass token. The real widget
@@ -27,7 +27,6 @@ export async function stubTurnstile(page: Page): Promise<void> {
 }
 
 const TOTP_PERIOD_MS = 30_000;
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * A TOTP code with at least 5 s of its window left. Cognito refuses a code it has already
@@ -46,7 +45,7 @@ const PROFILE = { Department: "GrantWell E2E", Organization: "GrantWell E2E Test
 export async function signIn(page: Page, isRetry: boolean): Promise<void> {
   const password = requireEnv("E2E_USER_PASSWORD", "The test account's password");
   await stubTurnstile(page);
-  await page.goto(appUrl("/login"));
+  await page.goto("/login");
 
   const form = page.getByRole("form", { name: "Sign in form" });
   await form.locator("#email-input").fill(USER_EMAIL);
@@ -89,7 +88,7 @@ export async function signIn(page: Page, isRetry: boolean): Promise<void> {
 
 /** From /home: finds the NOFO in the grants table, selects it and returns its action bar. */
 export async function selectNofo(page: Page, nofoName: string) {
-  await page.goto(appUrl("/home"));
+  await page.goto("/home");
   await page.locator("#grant-search-input").fill(nofoName);
   const table = page.getByRole("table", { name: "Grants" });
   await table.getByRole("button", { name: `Select ${nofoName}`, exact: true }).click();

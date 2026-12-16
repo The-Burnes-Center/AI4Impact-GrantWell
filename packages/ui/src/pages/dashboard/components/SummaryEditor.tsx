@@ -1,12 +1,6 @@
 import React from "react";
 import { GRANT_CATEGORIES } from "../../../common/types/nofo";
-
-interface SummaryField {
-  item: string;
-  description: string;
-  confidence?: string;
-  removed?: boolean;
-}
+import { SUMMARY_SECTIONS, type SummaryField } from "./section-labels";
 
 interface SummaryEditorProps {
   editedSummary: Record<string, unknown>;
@@ -38,7 +32,7 @@ const SummaryEditor: React.FC<SummaryEditorProps> = ({
     const items = (editedSummary[fieldName] as SummaryField[] | undefined) || [];
 
     return (
-      <div className="summary-field">
+      <div key={fieldName} className="summary-field">
         <div className="summary-field__label" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <SectionHeading className="summary-field__heading">{label} ({items.filter((i) => !i.removed).length})</SectionHeading>
           <button
@@ -179,10 +173,7 @@ const SummaryEditor: React.FC<SummaryEditorProps> = ({
         </div>
       </div>
 
-      {renderField("Eligibility criteria", "EligibilityCriteria")}
-      {renderField("Required documents", "RequiredDocuments")}
-      {renderField("Project narrative sections", "ProjectNarrativeSections")}
-      {renderField("Key deadlines", "KeyDeadlines")}
+      {SUMMARY_SECTIONS.map(({ key, label }) => renderField(label, key))}
     </div>
   );
 };

@@ -1,4 +1,3 @@
-import { Utils } from '../utils';
 import { AppConfig } from '../types/app';
 import type {
   CurrentFeatureRolloutAccess,
@@ -7,22 +6,7 @@ import type {
   FeatureRolloutSearchResponse,
 } from "../types/feature-rollout";
 import type { ManagedUsersResponse, UserRolePreset } from "../types/user-management";
-import { apiFetch } from "../session-ended";
-
-/** Checks the status before parsing: a failed call may carry an HTML gateway page, not JSON. */
-async function readJson(response: Response) {
-  if (!response.ok) {
-    let message = "";
-    try {
-      const body = JSON.parse(await response.text());
-      if (typeof body?.message === "string") message = body.message;
-    } catch {
-      // Not JSON; fall back to the status.
-    }
-    throw new Error(message || `Request failed (HTTP ${response.status})`);
-  }
-  return response.json();
-}
+import { requestJson } from "./request";
 
 export class UserManagementClient {
   private readonly baseUrl: string;
@@ -31,12 +15,14 @@ export class UserManagementClient {
     this.baseUrl = appConfig.httpEndpoint;
   }
 
-  private async getAuthHeaders() {
-    const token = await Utils.authenticate();
-    return {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    };
+  /** Reads the status before the body: a failed call may carry an HTML gateway page, not JSON. */
+  private request<T>(url: string | URL, init: { method?: string; body?: unknown } = {}): Promise<T> {
+    return requestJson<T>(url, {
+      ...init,
+      bearer: true,
+      messageFrom: ["message"],
+      fallback: (status) => `Request failed (HTTP ${status})`,
+    });
   }
 
   async listUsers(options?: {
@@ -44,7 +30,6 @@ export class UserManagementClient {
     paginationToken?: string | null;
     query?: string;
   }): Promise<ManagedUsersResponse> {
-    const headers = await this.getAuthHeaders();
     const url = new URL(`${this.baseUrl}/user-management/users`);
     if (options?.limit) {
       url.searchParams.set("limit", String(options.limit));
@@ -55,54 +40,28 @@ export class UserManagementClient {
     if (options?.query?.trim()) {
       url.searchParams.set("query", options.query.trim());
     }
-
-    const response = await apiFetch(url, {
-      method: "GET",
-      headers,
-    });
-
-    return readJson(response);
+    return this.request(url);
   }
 
   async createUser(options: { email: string; state?: string; rolePreset?: UserRolePreset }) {
-    const headers = await this.getAuthHeaders();
-    const response = await apiFetch(`${this.baseUrl}/user-management/users`, {
+    return this.request(`${this.baseUrl}/user-management/users`, {
       method: "POST",
-      headers,
-      body: JSON.stringify({
+      body: {
         email: options.email,
         ...(options.state ? { state: options.state } : {}),
         ...(options.rolePreset ? { rolePreset: options.rolePreset } : {}),
-      }),
+      },
     });
-
-    return readJson(response);
   }
 
   async deleteUser(username: string) {
-    const headers = await this.getAuthHeaders();
-    const response = await apiFetch(
-      `${this.baseUrl}/user-management/users/${encodeURIComponent(username)}`,
-      {
-        method: "DELETE",
-        headers,
-      }
-    );
-
-    return readJson(response);
+    return this.request(`${this.baseUrl}/user-management/users/${encodeURIComponent(username)}`, { method: "DELETE" });
   }
 
   async resetUserMfa(username: string) {
-    const headers = await this.getAuthHeaders();
-    const response = await apiFetch(
-      `${this.baseUrl}/user-management/users/${encodeURIComponent(username)}/mfa-reset`,
-      {
-        method: "POST",
-        headers,
-      }
-    );
-
-    return readJson(response);
+    return this.request(`${this.baseUrl}/user-management/users/${encodeURIComponent(username)}/mfa-reset`, {
+      method: "POST",
+    });
   }
 
   /** Role and state in one request: the server judges the account they add up to. */
@@ -110,48 +69,25 @@ export class UserManagementClient {
     username: string,
     changes: { rolePreset?: UserRolePreset; state?: string }
   ): Promise<{ username: string; roles?: string[]; state?: string }> {
-    const headers = await this.getAuthHeaders();
-    const response = await apiFetch(
-      `${this.baseUrl}/user-management/users/${encodeURIComponent(username)}/roles`,
-      {
-        method: "PATCH",
-        headers,
-        body: JSON.stringify(changes),
-      }
-    );
-
-    return readJson(response);
+    return this.request(`${this.baseUrl}/user-management/users/${encodeURIComponent(username)}/roles`, {
+      method: "PATCH",
+      body: changes,
+    });
   }
 
   async getCurrentFeatureAccess(): Promise<CurrentFeatureRolloutAccess> {
-    const headers = await this.getAuthHeaders();
-    const response = await apiFetch(`${this.baseUrl}/feature-rollouts/me`, {
-      method: "GET",
-      headers,
-    });
-
-    return readJson(response);
+    return this.request(`${this.baseUrl}/feature-rollouts/me`);
   }
 
   async getFeatureRollout(featureKey: string): Promise<FeatureRolloutConfig> {
-    const headers = await this.getAuthHeaders();
-    const response = await apiFetch(`${this.baseUrl}/feature-rollouts/${encodeURIComponent(featureKey)}`, {
-      method: "GET",
-      headers,
-    });
-
-    return readJson(response);
+    return this.request(`${this.baseUrl}/feature-rollouts/${encodeURIComponent(featureKey)}`);
   }
 
   async updateFeatureRollout(featureKey: string, mode: FeatureRolloutMode): Promise<FeatureRolloutConfig> {
-    const headers = await this.getAuthHeaders();
-    const response = await apiFetch(`${this.baseUrl}/feature-rollouts/${encodeURIComponent(featureKey)}`, {
+    return this.request(`${this.baseUrl}/feature-rollouts/${encodeURIComponent(featureKey)}`, {
       method: "PATCH",
-      headers,
-      body: JSON.stringify({ mode }),
+      body: { mode },
     });
-
-    return readJson(response);
   }
 
   async searchFeatureRolloutUsers(
@@ -159,7 +95,6 @@ export class UserManagementClient {
     query: string,
     role: "" | "admin" | "developer" = ""
   ): Promise<FeatureRolloutSearchResponse> {
-    const headers = await this.getAuthHeaders();
     const url = new URL(`${this.baseUrl}/feature-rollouts/${encodeURIComponent(featureKey)}/users`);
     if (query.trim().length > 0) {
       url.searchParams.set("query", query.trim());
@@ -167,38 +102,20 @@ export class UserManagementClient {
     if (role) {
       url.searchParams.set("role", role);
     }
-
-    const response = await apiFetch(url, {
-      method: "GET",
-      headers,
-    });
-
-    return readJson(response);
+    return this.request(url);
   }
 
   async grantFeatureRolloutUser(featureKey: string, email: string) {
-    const headers = await this.getAuthHeaders();
-    const response = await apiFetch(
+    return this.request(
       `${this.baseUrl}/feature-rollouts/${encodeURIComponent(featureKey)}/users/${encodeURIComponent(email)}`,
-      {
-        method: "PUT",
-        headers,
-      }
+      { method: "PUT" }
     );
-
-    return readJson(response);
   }
 
   async revokeFeatureRolloutUser(featureKey: string, email: string) {
-    const headers = await this.getAuthHeaders();
-    const response = await apiFetch(
+    return this.request(
       `${this.baseUrl}/feature-rollouts/${encodeURIComponent(featureKey)}/users/${encodeURIComponent(email)}`,
-      {
-        method: "DELETE",
-        headers,
-      }
+      { method: "DELETE" }
     );
-
-    return readJson(response);
   }
-} 
+}

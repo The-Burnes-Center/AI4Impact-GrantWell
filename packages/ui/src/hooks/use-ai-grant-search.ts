@@ -3,11 +3,6 @@ import { fetchAuthSession } from "aws-amplify/auth";
 import { AppContext } from "../common/app-context";
 import { apiFetch } from "../common/session-ended";
 
-/**
- * Flag to distinguish intentional cancellation (e.g. user selected a NOFO)
- * from an AbortError caused by the timeout.
- */
-
 export interface AISearchResult {
   name: string;
   score: number;
@@ -54,6 +49,7 @@ export function useAIGrantSearch(): UseAIGrantSearchReturn {
   const [searchTimeMs, setSearchTimeMs] = useState<number | null>(null);
   const cacheRef = useRef<Map<string, CacheEntry>>(new Map());
   const abortControllerRef = useRef<AbortController | null>(null);
+  // Tells an intentional cancel (the user picked a grant) apart from the timeout's AbortError.
   const cancelledRef = useRef(false);
 
   const search = useCallback(

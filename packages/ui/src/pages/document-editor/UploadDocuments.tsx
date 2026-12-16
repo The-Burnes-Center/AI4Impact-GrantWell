@@ -11,9 +11,8 @@ import { characterCount, MAX_INPUT_CHARS, readDraftCache, resolveQuestionnaire }
 import { legacySelection } from "../../common/helpers/user-documents";
 import type { useDraftSave } from "../../hooks/use-draft-save";
 import type { DocumentData } from "../../common/types/document";
-import { DailyLimitError } from "../../common/api-client/daily-limit";
-import { InputTooLongError, jobNoMaterialError, NoMaterialError } from "../../common/api-client/drafts-client";
-import { GrantInReviewError } from "../../common/api-client/grant-in-review";
+import { isDraftStartRefusal, jobNoMaterialError, type NoMaterialError } from "../../common/api-client/drafts-client";
+import { errorMessage } from "../../common/error-message";
 import { grantSections } from "../../common/helpers/application-sections";
 
 // Coarse phases only: the poll below updates a percentage every 2s and those
@@ -75,7 +74,6 @@ const UploadDocuments: React.FC<UploadDocumentsProps> = ({
             if (restored) setAdditionalInfo(restored);
             setStoredKeys(draft ? draft.documentKeys ?? null : []);
           } catch {
-            console.log("No existing draft found");
             setStoredKeys([]);
           }
         }
@@ -156,9 +154,7 @@ const UploadDocuments: React.FC<UploadDocumentsProps> = ({
         draftToUse.questionnaire,
       );
 
-      // Start the generation job — returns jobId immediately
       const jobId = await apiClient.drafts.startDraftGeneration({
-        query: "Generate all sections for the grant application",
         documentIdentifier: selectedNofo,
         projectBasics: draftToUse.projectBasics || {},
         questionnaire: draftToUse.questionnaire || {},
@@ -168,7 +164,6 @@ const UploadDocuments: React.FC<UploadDocumentsProps> = ({
         sessionId,
         documentKeys,
       });
-      console.log('Draft generation job started:', jobId);
       setDraftProgress("Reading the grant and your documents, and planning sections...");
       setGenerationPhase("planning");
 
@@ -199,15 +194,10 @@ const UploadDocuments: React.FC<UploadDocumentsProps> = ({
       }
     } catch (error) {
       console.error("Error creating draft:", error);
-      if (
-        error instanceof DailyLimitError ||
-        error instanceof InputTooLongError ||
-        error instanceof GrantInReviewError ||
-        error instanceof NoMaterialError
-      ) {
+      if (isDraftStartRefusal(error)) {
         void draftSave.saveFields({ status: "uploading_documents" }, { source: "status_change", immediate: true });
       }
-      setSubmitError(error instanceof Error ? error.message : "Failed to create draft. Please try again.");
+      setSubmitError(errorMessage(error, "Failed to create draft. Please try again."));
       setIsLoading(false);
       setGeneratingDraft(false);
       setDraftProgress("");
@@ -233,7 +223,6 @@ const UploadDocuments: React.FC<UploadDocumentsProps> = ({
       <div className="gw-form-width gw-form-width--centered" style={{ padding: "48px 16px", fontFamily: typography.fontFamily }}>
         {draftPhaseRegion}
 
-        {/* Header */}
         <div style={{ textAlign: "center", marginBottom: "40px" }}>
           <div
             aria-hidden
@@ -244,7 +233,7 @@ const UploadDocuments: React.FC<UploadDocumentsProps> = ({
               border: `3px solid ${colors.primary}`,
               borderTopColor: "transparent",
               borderRadius: "50%",
-              animation: "spin 1s linear infinite",
+              animation: "gw-spin 1s linear infinite",
             }}
           />
           <p ref={generationTitle} tabIndex={-1} style={{ fontSize: typography.fontSize["2xl"], fontWeight: typography.fontWeight.bold, color: colors.heading, margin: "0 0 8px" }}>
@@ -291,7 +280,6 @@ const UploadDocuments: React.FC<UploadDocumentsProps> = ({
         </div>
 
         <style>{`
-          @keyframes spin { to { transform: rotate(360deg); } }
           @keyframes progress-slide {
             from { transform: translateX(-100%); }
             to { transform: translateX(286%); }

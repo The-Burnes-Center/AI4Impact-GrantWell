@@ -12,5 +12,3 @@ export function useApiClient(): ApiClient {
   const appContext = useContext(AppContext);
   return useMemo(() => new ApiClient(appContext), [appContext]);
 }
-
-export default useApiClient;

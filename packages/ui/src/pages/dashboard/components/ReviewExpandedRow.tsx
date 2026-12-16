@@ -205,16 +205,7 @@ const ReviewExpandedRow: React.FC<ReviewExpandedRowProps> = ({
     setActionInProgress("reupload");
     try {
       const { signedUrl } = await apiClient.landingPage.getReuploadUrl(review.nofo_name, file.type);
-
-      const uploadResponse = await fetch(signedUrl, {
-        method: "PUT",
-        body: file,
-        headers: { "Content-Type": file.type },
-      });
-
-      if (!uploadResponse.ok) {
-        throw new Error(`Upload failed: ${uploadResponse.status}`);
-      }
+      await apiClient.landingPage.uploadFileToS3(signedUrl, file);
 
       addNotification("success", `New document uploaded for "${review.nofo_name}". The pipeline will reprocess it shortly.`);
       onActionComplete();

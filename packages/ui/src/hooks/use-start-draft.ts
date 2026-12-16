@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { getCurrentUser } from "aws-amplify/auth";
-import { useDraftsClient } from "./use-drafts-client";
+import { useApiClient } from "./use-api-client";
 import { clearDraftCache, statusToStep } from "../common/helpers/document-editor-utils";
 import { Utils } from "../common/utils";
 import type { DocumentDraft } from "../common/api-client/drafts-client";
@@ -10,7 +10,7 @@ export type ExistingApplication = Pick<DocumentDraft, "sessionId" | "title" | "d
 
 /** Creates an empty draft for a NOFO and returns the editor URL for its first step. */
 export function useStartDraft(): (nofo: string) => Promise<string> {
-  const draftsClient = useDraftsClient();
+  const draftsClient = useApiClient().drafts;
 
   return useCallback(async (nofo: string) => {
     const newSessionId = uuidv4();
@@ -25,7 +25,7 @@ export function useStartDraft(): (nofo: string) => Promise<string> {
       });
     }
     clearDraftCache(newSessionId);
-    return `/document-editor/${newSessionId}?step=projectBasics&grant=${encodeURIComponent(nofo)}`;
+    return applicationPath({ sessionId: newSessionId, documentIdentifier: nofo, status: "project_basics" });
   }, [draftsClient]);
 }
 
@@ -34,7 +34,7 @@ export function useStartDraft(): (nofo: string) => Promise<string> {
  * "Grant/" and "Grant" spellings of its identifier. A failed lookup returns none.
  */
 export function useFindApplications(): (nofo: string) => Promise<ExistingApplication[]> {
-  const draftsClient = useDraftsClient();
+  const draftsClient = useApiClient().drafts;
 
   return useCallback(async (nofo: string) => {
     try {
@@ -56,9 +56,7 @@ export function useFindApplications(): (nofo: string) => Promise<ExistingApplica
 }
 
 /** The editor URL that opens an application at its current step, as My applications does. */
-export const applicationPath = (app: ExistingApplication): string =>
+export const applicationPath = (app: Pick<ExistingApplication, "sessionId" | "documentIdentifier" | "status">): string =>
   `/document-editor/${app.sessionId}?step=${statusToStep(app.status || "project_basics")}${
     app.documentIdentifier ? `&grant=${encodeURIComponent(app.documentIdentifier)}` : ""
   }`;
-
-export default useStartDraft;

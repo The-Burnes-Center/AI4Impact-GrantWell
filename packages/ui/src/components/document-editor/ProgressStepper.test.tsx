@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import ProgressStepper from "./ProgressStepper";
+import { stubMatchMedia } from "../../test/stub-match-media";
 
 const STEPS = [
   { id: "a", label: "Basics", tooltip: "Enter the basics." },
@@ -124,9 +125,7 @@ describe("ProgressStepper all-steps list", () => {
     [true, "auto"],
   ])("on a phone, with reduced motion %s", (reduce, behavior) => {
     it(`scrolls the opened list's summary into view (${behavior})`, async () => {
-      vi.stubGlobal("matchMedia", (query: string) => ({
-        matches: query === "(max-width: 768px)" || (reduce && query === "(prefers-reduced-motion: reduce)"),
-      }));
+      stubMatchMedia((query) => query === "(max-width: 768px)" || (reduce && query === "(prefers-reduced-motion: reduce)"));
       const scrollIntoView = vi.fn();
       Element.prototype.scrollIntoView = scrollIntoView;
       const { user } = renderStepper();
@@ -145,7 +144,7 @@ describe("ProgressStepper all-steps list", () => {
   });
 
   it("scrolls the opened list's summary into view on a wide screen too", async () => {
-    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    stubMatchMedia(() => false);
     const scrollIntoView = vi.fn();
     Element.prototype.scrollIntoView = scrollIntoView;
     const { user } = renderStepper();

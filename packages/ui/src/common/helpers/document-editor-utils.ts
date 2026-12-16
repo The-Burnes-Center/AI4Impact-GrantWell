@@ -145,14 +145,6 @@ export function questionnaireAnswers(
   return paired;
 }
 
-/** Fetches the grant's questions to label the answers; a failed fetch still sends the answers. */
-export async function resolveQuestionnaireAnswers(
-  fetchQuestions: () => Promise<unknown>,
-  questionnaire: Record<string, string> | null | undefined,
-): Promise<QuestionnaireAnswer[]> {
-  return (await resolveQuestionnaire(fetchQuestions, questionnaire)).answers;
-}
-
 /** The answers with their questions, and every question numbered as the questionnaire lists it. */
 export async function resolveQuestionnaire(
   fetchQuestions: () => Promise<unknown>,

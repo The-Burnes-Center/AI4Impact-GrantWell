@@ -13,6 +13,8 @@ import PageMessage from "../../components/common/PageMessage";
 import GrantHeader, { type GrantFacts } from "../../components/common/GrantHeader";
 import type { RawNOFOData } from "../../common/types/document";
 import { GrantInReviewError } from "../../common/api-client/grant-in-review";
+import { grantParam } from "../../common/grant-pdf";
+import { nextTabKey } from "../../common/tab-keys";
 import "../../styles/checklists.css";
 
 function RequirementsList({ text, grant }: { text: TabText; grant?: string }) {
@@ -43,13 +45,12 @@ const TAB_CONFIG: { id: TabId; label: string; icon: React.ReactNode }[] = [
   { id: "deadlines", label: "Key deadlines", icon: <LuClock size={18} aria-hidden="true" /> },
 ];
 
-const Checklists: React.FC = () => {
+const ChecklistPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const { documentIdentifier } = useParams<{ documentIdentifier: string }>();
   const [searchParams] = useSearchParams();
-  const folderParam =
-    searchParams.get("grant") ?? searchParams.get("folder") ?? searchParams.get("nofo") ?? documentIdentifier;
+  const folderParam = grantParam(searchParams) ?? documentIdentifier;
   const apiClient = useApiClient();
 
   const [llmData, setLlmData] = useState<LlmData>({ grantName: "", eligibility: EMPTY_TAB, documents: EMPTY_TAB, narrative: EMPTY_TAB, deadlines: EMPTY_TAB });
@@ -63,20 +64,17 @@ const Checklists: React.FC = () => {
   const [showHelp, setShowHelp] = useState(false);
   const inertMainRef = useInert<HTMLDivElement>(showHelp);
 
-  // Show help modal automatically on first visit
   useEffect(() => {
     if (!isLoading && !localStorage.getItem("checklistsHelpSeen")) {
       setShowHelp(true);
     }
   }, [isLoading]);
 
-  // Handle URL hash for direct tab access
   useEffect(() => {
     const hash = window.location.hash.replace("#", "") as TabId;
     if (TAB_IDS.includes(hash)) setActiveTabId(hash);
   }, [location]);
 
-  // Fetch NOFO summary data
   useEffect(() => {
     if (!documentIdentifier) return;
 
@@ -129,7 +127,6 @@ const Checklists: React.FC = () => {
     fetchData();
   }, [documentIdentifier, apiClient]);
 
-  // Redirect if no NOFO selected
   useEffect(() => {
     if (!isLoading && !folderParam && !documentIdentifier) {
       navigate("/");
@@ -143,11 +140,10 @@ const Checklists: React.FC = () => {
   }, []);
 
   const handleTabsKeyDown = useCallback((e: React.KeyboardEvent) => {
-    const idx = TAB_IDS.indexOf(activeTabId);
-    if (e.key === "ArrowRight") { e.preventDefault(); handleTabClick(TAB_IDS[(idx + 1) % TAB_IDS.length]); }
-    else if (e.key === "ArrowLeft") { e.preventDefault(); handleTabClick(TAB_IDS[(idx - 1 + TAB_IDS.length) % TAB_IDS.length]); }
-    else if (e.key === "Home") { e.preventDefault(); handleTabClick(TAB_IDS[0]); }
-    else if (e.key === "End") { e.preventDefault(); handleTabClick(TAB_IDS[TAB_IDS.length - 1]); }
+    const next = nextTabKey(e.key, TAB_IDS, activeTabId);
+    if (next === null) return;
+    e.preventDefault();
+    handleTabClick(next);
   }, [activeTabId, handleTabClick]);
 
   const tabContents: Record<TabId, { title: string; content: TabText }> = {
@@ -290,4 +286,4 @@ const Checklists: React.FC = () => {
   );
 };
 
-export default Checklists;
+export default ChecklistPage;

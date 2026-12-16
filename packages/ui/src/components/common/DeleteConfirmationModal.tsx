@@ -13,10 +13,6 @@ interface DeleteConfirmationModalProps {
   itemLabel?: string; // e.g., "session", "draft", "grant"
 }
 
-/**
- * Reusable Delete Confirmation Modal component
- * Provides consistent delete confirmation UI across the application
- */
 export const DeleteConfirmationModal: React.FC<DeleteConfirmationModalProps> = ({
   isOpen,
   onClose,

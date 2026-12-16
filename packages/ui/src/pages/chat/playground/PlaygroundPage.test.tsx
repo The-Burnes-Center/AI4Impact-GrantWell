@@ -4,6 +4,8 @@ import { Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { json, stubFetch } from "../../../test/fetch-routes";
 import { renderApp } from "../../../test/render";
+import { stubMatchMedia } from "../../../test/stub-match-media";
+import { CARD_LIST_QUERY } from "../../../hooks/use-media-query";
 import ChatMessage from "../../../components/chat/ChatMessage";
 import { useChatPanel } from "../../../components/chat/chat-panel-context";
 import { ChatBotMessageType } from "../../../components/chat/types";
@@ -33,15 +35,8 @@ vi.mock("../../../components/chat/Chat", () => ({
   },
 }));
 
-const realMatchMedia = window.matchMedia;
-
-function phoneScreen(matches: boolean) {
-  window.matchMedia = vi.fn((query: string) => ({
-    matches,
-    media: query,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-  })) as unknown as typeof window.matchMedia;
+function phoneScreen(phone: boolean) {
+  stubMatchMedia((query) => phone && query === CARD_LIST_QUERY);
 }
 
 beforeEach(() => {
@@ -57,7 +52,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  window.matchMedia = realMatchMedia;
+  vi.unstubAllGlobals();
 });
 
 const render = () =>

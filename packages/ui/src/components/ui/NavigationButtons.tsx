@@ -112,25 +112,18 @@ const NavigationButtons: React.FC<NavigationButtonsProps> = ({
 
   // currentColor, so on the grey busy fill the arc takes the button's text colour (WCAG 1.4.11).
   const LoadingSpinner = () => (
-    <>
-      <div
-        style={{
-          width: "16px",
-          height: "16px",
-          flexShrink: 0,
-          border: "2px solid color-mix(in srgb, currentColor 25%, transparent)",
-          borderTopColor: "currentColor",
-          borderRadius: "50%",
-          animation: "nav-spin 0.8s linear infinite",
-        }}
-        aria-hidden="true"
-      />
-      <style>{`
-        @keyframes nav-spin {
-          to { transform: rotate(360deg); }
-        }
-      `}</style>
-    </>
+    <div
+      style={{
+        width: "16px",
+        height: "16px",
+        flexShrink: 0,
+        border: "2px solid color-mix(in srgb, currentColor 25%, transparent)",
+        borderTopColor: "currentColor",
+        borderRadius: "50%",
+        animation: "gw-spin 0.8s linear infinite",
+      }}
+      aria-hidden="true"
+    />
   );
 
   return (

@@ -1,11 +1,10 @@
 /** Journey 8: a plain-language AI search on the home page. Results are checked by structure only. */
 import { expect, test } from "../helpers/fixtures";
-import { rawCall } from "../helpers/api";
-import { appUrl } from "../helpers/config";
+import { isApiCall, rawCall } from "../helpers/api";
 
 const QUERY = "job training and health care for people in a rural community";
 
-const isSearchCall = (url: string) => new URL(url).pathname.endsWith("/ai-grant-search");
+const SEARCH_PATH = "/ai-grant-search";
 
 test("a plain-language search returns grants and keeps the Status filter as set", async ({ page }, testInfo) => {
   const me = await rawCall("GET", "/feature-rollouts/me");
@@ -14,10 +13,10 @@ test("a plain-language search returns grants and keeps the Status filter as set"
 
   const statuses: number[] = [];
   page.on("response", (r) => {
-    if (isSearchCall(r.url())) statuses.push(r.status());
+    if (isApiCall(r, "POST", SEARCH_PATH)) statuses.push(r.status());
   });
 
-  await page.goto(appUrl("/home"));
+  await page.goto("/home");
   const input = page.locator("#grant-search-input");
   await expect(input, "AI search placeholder").toHaveAttribute("placeholder", /describe what you need/);
   const table = page.getByRole("table", { name: "Grants" });
@@ -28,7 +27,7 @@ test("a plain-language search returns grants and keeps the Status filter as set"
   await status.selectOption("active");
 
   const committed = page.waitForResponse(
-    (r) => r.request().method() === "POST" && isSearchCall(r.url()) && r.request().postDataJSON()?.committed === true,
+    (r) => isApiCall(r, "POST", SEARCH_PATH) && r.request().postDataJSON()?.committed === true,
     { timeout: 60_000 }
   );
   await input.fill(QUERY);

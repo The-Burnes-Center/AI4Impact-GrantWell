@@ -1,16 +1,7 @@
-/**
- * Utility functions for managing recently viewed NOFOs
- */
-
-import { UserProfileClient } from "../api-client/user-profile-client";
+import { UserProfileClient, type RecentlyViewedItem } from "../api-client/user-profile-client";
 import type { AppConfig } from "../types/app";
 
-export interface RecentlyViewedNOFO {
-  label: string;
-  value: string;
-  /** ISO-8601, except pre-sync rows which hold an already-formatted localized string. */
-  lastViewed: string;
-}
+export type RecentlyViewedNOFO = RecentlyViewedItem;
 
 // Must match MAX_RECENTLY_VIEWED in the user-profile Lambda.
 export const MAX_RECENTLY_VIEWED = 6;
@@ -83,9 +74,6 @@ async function sync(
   }
 }
 
-/**
- * Add a NOFO to the recently viewed list
- */
 export const addToRecentlyViewed = (nofo: {
   label: string;
   value: string;
@@ -99,9 +87,6 @@ export const addToRecentlyViewed = (nofo: {
   return updated;
 };
 
-/**
- * Get recently viewed NOFOs from localStorage
- */
 export const getRecentlyViewed = (): RecentlyViewedNOFO[] => readLocal();
 
 export const fetchRecentlyViewed = async (): Promise<RecentlyViewedNOFO[]> => {
@@ -121,32 +106,15 @@ export const fetchRecentlyViewed = async (): Promise<RecentlyViewedNOFO[]> => {
   }
 };
 
-/**
- * Clear all recently viewed NOFOs
- */
-export const clearRecentlyViewed = (): void => {
-  try {
-    localStorage.removeItem(STORAGE_KEY);
-  } catch {
-    /* storage unavailable */
-  }
-  void sync([], "replace");
-};
-
-/**
- * Remove NOFOs that no longer exist from the recently viewed list
- */
 export const cleanupRecentlyViewed = (
   activeNofoNames: string[]
 ): RecentlyViewedNOFO[] => {
   const currentHistory = readLocal();
 
-  // Filter out any NOFOs that no longer exist
   const filteredHistory = currentHistory.filter((historyItem) =>
     activeNofoNames.includes(historyItem.label)
   );
 
-  // Only update if something changed
   if (JSON.stringify(filteredHistory) !== JSON.stringify(currentHistory)) {
     writeLocal(filteredHistory);
     void sync(filteredHistory, "replace");

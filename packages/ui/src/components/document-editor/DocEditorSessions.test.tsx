@@ -5,6 +5,8 @@ import { renderApp } from "../../test/render";
 import { NotificationProvider } from "../notifications/NotificationManager";
 import NotificationBar from "../notifications/NotificationBar";
 import DocEditorSessions from "./DocEditorSessions";
+import { stubMatchMedia } from "../../test/stub-match-media";
+import { CARD_LIST_QUERY } from "../../hooks/use-media-query";
 
 const drafts = [
   { sessionId: "a", title: "Fiber plan", documentIdentifier: "Broadband", status: "editing_sections", lastModified: "2026-10-01T00:00:00Z" },
@@ -25,7 +27,7 @@ function renderList({ deleted = true } = {}) {
     ...renderApp(
       <NotificationProvider>
         <NotificationBar />
-        <DocEditorSessions toolsOpen={false} documentIdentifier={null} />
+        <DocEditorSessions documentIdentifier={null} />
       </NotificationProvider>
     ),
   };
@@ -103,7 +105,7 @@ describe("DocEditorSessions table semantics", () => {
     stubFetch({ "POST /user-draft": json([]), "GET /application-outcomes": json({ outcomes: [] }), "GET /s3-nofo-bucket-data": json({ nofoData: [] }) });
     const { user } = renderApp(
       <NotificationProvider>
-        <DocEditorSessions toolsOpen={false} documentIdentifier={null} />
+        <DocEditorSessions documentIdentifier={null} />
       </NotificationProvider>
     );
     const empty = (await screen.findByText("No applications", { selector: "p" })).closest("td")!;
@@ -120,7 +122,7 @@ describe("DocEditorSessions table semantics", () => {
 
 describe("DocEditorSessions on a phone", () => {
   it("renders a list of cards with labelled facts, a select box per card, Select all and Sort by", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 767px)" }));
+    stubMatchMedia((query) => query === CARD_LIST_QUERY);
     try {
       const { user } = renderList();
       const list = await screen.findByRole("list", { name: "Applications" });

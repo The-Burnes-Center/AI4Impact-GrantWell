@@ -29,9 +29,7 @@ function genericDevSiteUrl(): string {
 
 export const SITE_URL = (process.env.E2E_SITE_URL ?? genericDevSiteUrl()).replace(/\/$/, "");
 
-export function appUrl(p: string): string {
-  return new URL(p, SITE_URL).toString();
-}
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export function requireEnv(name: string, what: string): string {
   const value = process.env[name];

@@ -3,17 +3,12 @@ import React from "react";
 import {
   MAX_RECENTLY_VIEWED,
   formatLastViewed,
+  type RecentlyViewedNOFO,
 } from "../../../common/helpers/recently-viewed-nofos";
 
-interface RecentNOFO {
-  label: string;
-  value: string;
-  lastViewed: string;
-}
-
 interface HistoryPanelProps {
-  recentlyViewedNOFOs: RecentNOFO[];
-  onSelect: (href: string, nofo: RecentNOFO) => void;
+  recentlyViewedNOFOs: RecentlyViewedNOFO[];
+  onSelect: (href: string, nofo: RecentlyViewedNOFO) => void;
 }
 
 const HistoryPanel = React.memo(function HistoryPanel({

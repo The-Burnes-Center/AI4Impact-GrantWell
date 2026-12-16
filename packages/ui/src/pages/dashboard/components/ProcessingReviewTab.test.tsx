@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { ReviewDetail, ReviewItem } from "../../../common/types/processing-review";
 import { json, stubFetch, type RouteRequest } from "../../../test/fetch-routes";
 import { renderApp, testApiClient } from "../../../test/render";
+import { stubMatchMedia } from "../../../test/stub-match-media";
+import { CARD_LIST_QUERY } from "../../../hooks/use-media-query";
 import ProcessingReviewTab from "./ProcessingReviewTab";
 
 const REVIEWS = "GET /admin/processing-reviews";
@@ -421,7 +423,7 @@ describe("requirements the grant doesn't support", () => {
 
 describe("ProcessingReviewTab on a phone", () => {
   it("lists reviews as cards whose details open inside the card", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 767px)" }));
+    stubMatchMedia((query) => query === CARD_LIST_QUERY);
     try {
       const { user } = renderTab(json({ reviews: QUEUE, expiredOpenCount: 0 }));
       const list = await screen.findByRole("list", { name: "Processing reviews" });

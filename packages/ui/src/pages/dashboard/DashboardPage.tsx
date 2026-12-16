@@ -19,16 +19,18 @@ import {
 } from "react-icons/lu";
 import { Modal } from "../../components/common/Modal";
 import PageHeader from "../../components/common/PageHeader";
-import { GRANT_TYPES, type NOFO, type GrantTypeId } from "../../common/types/nofo";
+import { GRANT_TYPES, toNofo, type NOFO, type GrantTypeId } from "../../common/types/nofo";
 import type { RawNOFOData } from "../../common/types/document";
+import { nextTabKey } from "../../common/tab-keys";
 import { LiveStatus } from "../../components/common/LiveStatus";
 import "../../styles/dashboard.css";
 import LoadingSpinner from "../../components/ui/LoadingSpinner";
 import AdminTabHeader from "./components/AdminTabHeader";
 import FilterSelect from "../../components/ui/FilterSelect";
 
+const RECENT_MS = 24 * 60 * 60 * 1000;
 
-const Dashboard: React.FC = () => {
+const DashboardPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<"grants" | "analytics" | "feature-rollouts" | "user-management" | "document-reviews">("grants");
    const [grantsSegment, setGrantsSegment] = useState<"all" | "processing" | "attention">("all");
   const [reviewFocus, setReviewFocus] = useState<string | null>(null);
@@ -84,8 +86,6 @@ const Dashboard: React.FC = () => {
   const canManageUsers = isAdmin;
   const { addNotification } = useNotifications();
 
-  useEffect(() => { window.scrollTo(0, 0); }, [location.pathname]);
-
   // The processing-queue email links here.
   useEffect(() => {
     if (new URLSearchParams(location.search).get("view") === "needs-attention") setGrantsSegment("attention");
@@ -99,30 +99,7 @@ const Dashboard: React.FC = () => {
       const nofoResult = await apiClient.landingPage.getNOFOs();
 
       if (nofoResult.nofoData) {
-        setNofos(nofoResult.nofoData.map((nofo: RawNOFOData, index: number) => ({
-          id: index,
-          name: nofo.name,
-          status: nofo.status || "active",
-          isPinned: nofo.isPinned || false,
-          isRolling: nofo.is_rolling || false,
-          expirationDate: nofo.expiration_date || null,
-          grantType: nofo.grant_type || null,
-          scope: nofo.scope === "federal" || nofo.scope === "state" ? nofo.scope : null,
-          state: nofo.state ? String(nofo.state).toUpperCase() : null,
-          agency: nofo.agency || null,
-          category: nofo.category || null,
-          processingStatus: nofo.processing_status ?? null,
-          processingCompletedAt: nofo.processing_completed_at ?? null,
-          processingOutcome: nofo.processing_outcome ?? null,
-          reviewFlag: nofo.review_flag
-            ? {
-                reason: nofo.review_flag.reason,
-                missingCategories: nofo.review_flag.missingCategories ?? [],
-                missingParts: nofo.review_flag.missingParts,
-                flaggedAt: nofo.review_flag.flaggedAt,
-              }
-            : null,
-        })));
+        setNofos(nofoResult.nofoData.map((nofo: RawNOFOData, index: number) => toNofo(nofo, index)));
       } else {
         setNofos((nofoResult.folders || []).map((nofo: string, index: number): NOFO => ({
           id: index, name: nofo, status: "active", isPinned: false, isRolling: false,
@@ -158,7 +135,6 @@ const Dashboard: React.FC = () => {
     );
   }, [isAdmin, fetchNofos, fetchPendingReviewCount]);
 
-  // Poll for processing status when any NOFO is in progress
   const hasProcessingNofos = nofos.some((n) => n.processingStatus);
 
   useEffect(() => {
@@ -205,30 +181,11 @@ const Dashboard: React.FC = () => {
           ? [{ key: "document-reviews" as const, ref: documentReviewsTabRef }]
           : []),
       ];
-      const currentIndex = tabs.findIndex((tab) => tab.key === activeTab);
-      if (currentIndex === -1) {
-        return;
-      }
-
-      const focusTabAt = (nextIndex: number) => {
-        const nextTab = tabs[nextIndex];
-        setActiveTab(nextTab.key);
-        nextTab.ref.current?.focus();
-      };
-
-      if (event.key === "ArrowRight") {
-        event.preventDefault();
-        focusTabAt((currentIndex + 1) % tabs.length);
-      } else if (event.key === "ArrowLeft") {
-        event.preventDefault();
-        focusTabAt((currentIndex - 1 + tabs.length) % tabs.length);
-      } else if (event.key === "Home") {
-        event.preventDefault();
-        focusTabAt(0);
-      } else if (event.key === "End") {
-        event.preventDefault();
-        focusTabAt(tabs.length - 1);
-      }
+      const next = nextTabKey(event.key, tabs.map((tab) => tab.key), activeTab);
+      if (next === null) return;
+      event.preventDefault();
+      setActiveTab(next);
+      tabs.find((tab) => tab.key === next)?.ref.current?.focus();
     },
     [activeTab, isDeveloper, canManageUsers]
   );
@@ -291,7 +248,6 @@ const Dashboard: React.FC = () => {
     return filtered;
   }, [nofos, searchQuery, statusFilter, grantTypeFilter]);
 
-  const RECENT_MS = 24 * 60 * 60 * 1000;
   const processingNofos = useMemo(() => {
     const now = Date.now();
     return nofos.filter((n) => {
@@ -303,7 +259,7 @@ const Dashboard: React.FC = () => {
       const finished = new Date(n.processingCompletedAt).getTime();
       return !isNaN(finished) && now - finished <= RECENT_MS;
     });
-  }, [nofos, RECENT_MS, dismissedProcessing]);
+  }, [nofos, dismissedProcessing]);
 
   // Badge counts only actively-processing grants (recently-finished are informational, not "todo").
   const processingCount = useMemo(
@@ -817,4 +773,4 @@ const Dashboard: React.FC = () => {
   );
 };
 
-export default Dashboard;
+export default DashboardPage;
