@@ -281,3 +281,15 @@ describe("last developer and moderator guard", () => {
     expect(cognito.commandCalls(AdminDeleteUserCommand)).toHaveLength(0);
   });
 });
+
+describe("making someone a moderator", () => {
+  it("clears a stored state that isn't a state code", async () => {
+    servePool({ roles: ["User"], state: "Massachusetts" });
+    const handler = await load();
+
+    const res = await patch(handler, "developer", { rolePreset: "moderator" });
+
+    expect(res.status).toBe(200);
+    expect(written()).toMatchObject({ "custom:state": "" });
+  });
+});

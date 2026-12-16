@@ -225,8 +225,8 @@ async function handleUpdate(scope, actor, event, context) {
     userAttributes.push({ Name: "custom:state", Value: nextState });
   }
 
-  // A moderator has no state; a leftover one would only mislead.
-  if (nextRoles?.includes("Moderator") && nextState === undefined && target.state) {
+  // A moderator has no state. Checks the stored value, so one that isn't a state code still clears.
+  if (nextRoles?.includes("Moderator") && nextState === undefined && target.storedState) {
     nextState = "";
     userAttributes.push({ Name: "custom:state", Value: "" });
   }
@@ -538,6 +538,7 @@ function mapAdminGetUser(response) {
   return {
     ...mapAttributes(response.Username, response.UserStatus, response.Enabled, response.UserAttributes),
     sub: subOf({ Attributes: response.UserAttributes }),
+    storedState: String(response.UserAttributes?.find((a) => a.Name === "custom:state")?.Value || "").trim(),
   };
 }
 

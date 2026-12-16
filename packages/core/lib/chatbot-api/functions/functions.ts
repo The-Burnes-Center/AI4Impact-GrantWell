@@ -14,6 +14,7 @@ import {
   sesEmail,
   stateEnv,
 } from "../../config/instance-config";
+import { usStatesEnv } from "../../config/us-states";
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as logs from "aws-cdk-lib/aws-logs";
 import * as iam from "aws-cdk-lib/aws-iam";
@@ -1334,6 +1335,7 @@ export class LambdaFunctions {
         DRAFT_TABLE_NAME: tables.draftTable.tableName,
         USER_POOL_ID: props.userPool.userPoolId,
         ...STATE_ENV,
+        US_STATES: usStatesEnv(),
       },
       timeout: cdk.Duration.seconds(60),
       memorySize: 512,

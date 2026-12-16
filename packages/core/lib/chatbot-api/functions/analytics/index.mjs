@@ -6,7 +6,6 @@ import {
 import { CognitoIdentityProviderClient } from "@aws-sdk/client-cognito-identity-provider";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import {
-  effectiveStateCode,
   getSupportedStateCodes,
   jsonResponse,
   listCognitoUsers,
@@ -15,6 +14,7 @@ import {
   resolveCallerScope,
   stateNameFromCode,
   supportedStateCode,
+  usStateCode,
 } from "grantwell-shared";
 
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || "us-east-1" });
@@ -216,8 +216,7 @@ async function countRegisteredByState() {
     const attrs = Object.fromEntries(
       (user.Attributes || []).map((a) => [a.Name, a.Value || ""])
     );
-    const state = effectiveStateCode(attrs["custom:state"]);
-    const key = state || "UNASSIGNED";
+    const key = usStateCode(attrs["custom:state"]) || "UNASSIGNED";
     counts[key] = (counts[key] || 0) + 1;
   }
   if (truncated) {
