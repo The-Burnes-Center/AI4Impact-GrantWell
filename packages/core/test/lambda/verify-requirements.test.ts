@@ -600,11 +600,28 @@ describe("restoring a held live grant's status", () => {
   });
 
   it("publish writes the status it is given for an archived grant, and active otherwise", async () => {
-    ddb.on(GetItemCommand).resolves({ Item: marshall({ nofo_name: "Old Grant", status: "quarantined" }) });
+    ddb.on(GetItemCommand).resolves({ Item: marshall({ nofo_name: "Old Grant", status: "quarantined", scope: "federal" }) });
     const event = { nofoName: "Old Grant", s3Bucket: "nofo-bucket", mergedSummary: SUMMARY, questionsData: QUESTIONS };
     await publish({ ...event, publishStatus: "archived" });
     await publish(event);
     expect(statusSet()).toEqual(["archived", "active"]);
+  });
+
+  it("publish refuses a grant whose row has no scope, or no row, before writing anything", async () => {
+    const event = { nofoName: "Evil", s3Bucket: "nofo-bucket", mergedSummary: SUMMARY, questionsData: QUESTIONS };
+    for (const item of [{ Item: marshall({ nofo_name: "Evil", status: "processing" }) }, {}]) {
+      ddb.on(GetItemCommand).resolves(item);
+      await expect(publish(event)).rejects.toThrow(/no scope/);
+    }
+    expect(statusSet()).toEqual([]);
+    expect(s3.commandCalls(PutObjectCommand)).toHaveLength(0);
+  });
+
+  it("publish's row update only applies to a row that has a scope", async () => {
+    ddb.on(GetItemCommand).resolves({ Item: marshall({ nofo_name: "Old Grant", status: "quarantined", scope: "federal" }) });
+    await publish({ nofoName: "Old Grant", s3Bucket: "nofo-bucket", mergedSummary: SUMMARY, questionsData: QUESTIONS });
+    const update = ddb.commandCalls(UpdateItemCommand).map((c) => c.args[0].input).find((i) => String(i.UpdateExpression).includes("#status = "))!;
+    expect(update.ConditionExpression).toBe("attribute_exists(#scope)");
   });
 });
 

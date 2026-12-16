@@ -85,7 +85,8 @@ async function claimPipeline(nofoName, executionName, { document = null, replace
           "SET pipeline_claim_execution = :name, pipeline_claim_at = :now, updated_at = :now" +
           (document ? ", pipeline_claim_document = :document" : " REMOVE pipeline_claim_document"),
         // A run of another staged document (a newer upload) takes over; the same one again is a duplicate.
-        ConditionExpression: replaceOlder && document ? `${free} OR pipeline_claim_document <> :document` : free,
+        ConditionExpression: `attribute_exists(#scope) AND (${replaceOlder && document ? `${free} OR pipeline_claim_document <> :document` : free})`,
+        ExpressionAttributeNames: { "#scope": "scope" },
         ExpressionAttributeValues: marshall({
           ":name": executionName,
           ":now": new Date(now).toISOString(),
@@ -245,8 +246,14 @@ export const handler = async (event) => {
         );
         const nofoName = grantOfKey(documentKey);
 
+        // Every upload path records the grant's scope first; a run without one would publish it as federal.
+        const row = await readMetadataRow(nofoName);
+        if (process.env.NOFO_METADATA_TABLE_NAME && !row?.scope) {
+          console.warn("Refused a pipeline run for a grant with no scope:", documentKey);
+          continue;
+        }
+
         if (!isPendingKey(documentKey)) {
-          const row = await readMetadataRow(nofoName);
           if (await consumePublishedCopy(nofoName, row, record.s3.object.eTag)) {
             console.log(`${documentKey} is a staged version publish just swapped in; not processing it again.`);
             continue;

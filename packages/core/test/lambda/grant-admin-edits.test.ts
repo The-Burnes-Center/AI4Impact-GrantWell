@@ -65,8 +65,10 @@ describe("changing a grant's status", () => {
     expect(s3.commandCalls(PutObjectCommand)).toHaveLength(0);
   });
 
-  it("still lets a state admin create the row for a new grant, and change their own state's", async () => {
-    expect((await setStatus(as(["Admin"], "MA"), "New Grant")).statusCode).toBe(200);
+  it("refuses a state admin a grant with no row, creating nothing, and lets them change their own state's", async () => {
+    expect((await setStatus(as(["Admin"], "MA"), "New Grant")).statusCode).toBe(403);
+    expect(ddb.commandCalls(PutItemCommand)).toHaveLength(0);
+    expect(s3.commandCalls(PutObjectCommand)).toHaveLength(0);
     rows["MA Grant"] = { nofo_name: "MA Grant", status: "active", scope: "state", state: "MA" };
     expect((await setStatus(as(["Admin"], "MA"), "MA Grant")).statusCode).toBe(200);
   });

@@ -55,6 +55,7 @@ export const LOG_MARKERS = {
   searchIndexBuildFailed: ["Search index build failed:"],
   draftVersionWriteFailed: ["draft-version-writer failed on"],
   pipelineDispatchFailed: ["Error dispatching SQS record:"],
+  pipelineRunRefused: ["Refused a pipeline run for a grant with no scope:"],
   scraperFatal: ["Fatal coordinator error:"],
   digestSendFailed: ["Digest send failed for", "Digest failed for user"],
   modelCanaryFailed: ["Model canary failed for"],
@@ -541,6 +542,15 @@ export class MonitoringStack extends cdk.NestedStack {
       description: "Uploaded NOFOs aren't entering the processing pipeline.",
       metric: this.markerMetric("PipelineDispatchFailed", pipeline.dispatcher, LOG_MARKERS.pipelineDispatchFailed, cdk.Duration.minutes(15)),
       threshold: 5,
+    });
+
+    this.alarm("NofoRunRefusedAlarm", {
+      severity: "medium",
+      name: "NOFO upload refused",
+      description:
+        "A document landed for a grant whose row records no scope, so it wasn't processed. Either an upload path skipped writing the row, or someone uploaded around the admin checks.",
+      metric: this.markerMetric("PipelineRunRefused", pipeline.dispatcher, LOG_MARKERS.pipelineRunRefused, cdk.Duration.minutes(15)),
+      threshold: 1,
     });
   }
 

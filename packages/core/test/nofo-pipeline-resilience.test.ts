@@ -318,6 +318,10 @@ describe("publish and the review approval record", () => {
   const citationPuts = () =>
     aws.s3.mock.calls.filter(([name, input]) => name === "PutObjectCommand" && input.Key === "G/requirements-citations.json");
 
+  beforeEach(() => {
+    aws.dynamo.mockImplementation(async (name: string) => (name === "GetItemCommand" ? { Item: { nofo_name: "G", scope: "federal" } } : {}));
+  });
+
   it("publishes a grant that passed every check as before, with no approval record", async () => {
     const out = await publish(publishEvent);
     expect(out).toMatchObject({ published: true });

@@ -90,6 +90,7 @@ ModelCanaryStoppedAlarm3668A5D7	AWS::CloudWatch::Alarm
 NofoDispatchFailingAlarm0F654160	AWS::CloudWatch::Alarm
 NofoProcessingFailedAlarmC2DAE3A9	AWS::CloudWatch::Alarm
 NofoProcessingTimedOutAlarm86D7B791	AWS::CloudWatch::Alarm
+NofoRunRefusedAlarmC8905F1F	AWS::CloudWatch::Alarm
 NofoStepContentCheckFailingAlarm6D3C8624	AWS::CloudWatch::Alarm
 NofoStepExtractAndAnalyzeFailingAlarmD663DF65	AWS::CloudWatch::Alarm
 NofoStepExtractTextFailingAlarm09E53508	AWS::CloudWatch::Alarm
@@ -98,6 +99,7 @@ PdfExportFailingAlarmDC2C41B0	AWS::CloudWatch::Alarm
 PipelineDispatchFailedFilterA6ECEEDB	AWS::Logs::MetricFilter
 PipelineDispatchFailedLogGroupExistsC0A2A94A	Custom::AWS
 PipelineDispatchFailedLogGroupExistsCustomResourcePolicyBE18812C	AWS::IAM::Policy
+PipelineRunRefusedFilter9BB4F78A	AWS::Logs::MetricFilter
 ScraperFailedAlarmE9E18209	AWS::CloudWatch::Alarm
 ScraperFatalFilter5B5C9263	AWS::Logs::MetricFilter
 ScraperFatalLogGroupExistsCustomResourcePolicyB6FF8DC3	AWS::IAM::Policy

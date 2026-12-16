@@ -85,6 +85,10 @@ export const handler = async (event) => {
     );
   }
 
+  if (process.env.NOFO_METADATA_TABLE_NAME && !(await readScopeFromMetadataTable(nofoName)).scope) {
+    throw new Error(`Refusing to publish "${nofoName}": its grant row records no scope, so it would show as federal.`);
+  }
+
   const bucket = s3Bucket || process.env.BUCKET;
   const folderPath = nofoName + "/";
 
@@ -203,7 +207,8 @@ export const handler = async (event) => {
           TableName: tableName,
           Key: marshall({ nofo_name: nofoName }),
           UpdateExpression: `SET ${setExprs.join(", ")}${removeExpr}`,
-          ExpressionAttributeNames: exprNames,
+          ConditionExpression: "attribute_exists(#scope)",
+          ExpressionAttributeNames: { ...exprNames, "#scope": "scope" },
           ExpressionAttributeValues: marshall(exprValues),
         })
       );

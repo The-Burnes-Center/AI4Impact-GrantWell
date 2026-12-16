@@ -35,7 +35,7 @@ beforeEach(() => {
   s3.reset();
   ddb.on(UpdateItemCommand).resolves({});
   ddb.on(QueryCommand).resolves({ Items: [] });
-  ddb.on(GetItemCommand).resolves({});
+  ddb.on(GetItemCommand).resolves({ Item: marshall({ nofo_name: "Grant", scope: "federal" }) });
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
   errors = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -64,13 +64,27 @@ describe("NOFO pipeline dispatcher", () => {
   });
 
   it("skips a NOFO another run already holds, without failing the message", async () => {
-    ddb.on(UpdateItemCommand, { ConditionExpression: "attribute_not_exists(pipeline_claim_at) OR pipeline_claim_at < :staleBefore" })
+    ddb.on(UpdateItemCommand, { ConditionExpression: "attribute_exists(#scope) AND (attribute_not_exists(pipeline_claim_at) OR pipeline_claim_at < :staleBefore)" })
       .rejects(new ConditionalCheckFailedException({ message: "held", $metadata: {} }));
 
     const res = await handler({ Records: [sqsRecord("m1", "Grant/NOFO-File-PDF")] });
 
     expect(res.batchItemFailures).toEqual([]);
     expect(sfn.commandCalls(StartExecutionCommand)).toHaveLength(0);
+  });
+
+  it("starts nothing for a grant with no row or no scope, and doesn't retry the message", async () => {
+    for (const item of [{}, { Item: marshall({ nofo_name: "Evil", status: "active" }) }]) {
+      ddb.on(GetItemCommand).resolves(item);
+      for (const key of ["Evil/NOFO-File-PDF", "_pending/Evil/NOFO-File-PDF"]) {
+        const res = await handler({ Records: [sqsRecord("m1", key)] });
+        expect(res.batchItemFailures).toEqual([]);
+      }
+    }
+    expect(sfn.commandCalls(StartExecutionCommand)).toHaveLength(0);
+    expect(ddb.commandCalls(UpdateItemCommand)).toHaveLength(0);
+    const refused = vi.mocked(console.warn).mock.calls.filter(([line]) => line === LOG_MARKERS.pipelineRunRefused[0]);
+    expect(refused).toHaveLength(4);
   });
 
   it("logs pipelineDispatchFailed, releases the claim and retries only the failed message", async () => {
@@ -113,7 +127,7 @@ describe("NOFO pipeline dispatcher", () => {
       stagedVersion = "v2"
     ) => {
       s3.on(HeadObjectCommand, { Bucket: "grant-artifacts", Key: STAGED }).resolves({ VersionId: stagedVersion });
-      ddb.on(GetItemCommand).resolves({ Item: marshall({ nofo_name: "Grant", ...row }) });
+      ddb.on(GetItemCommand).resolves({ Item: marshall({ nofo_name: "Grant", scope: "federal", ...row }) });
       ddb.on(UpdateItemCommand).callsFake((input) =>
         isClaim(input) ? { Attributes: marshall({ nofo_name: "Grant", ...row }) } : {}
       );
@@ -205,7 +219,7 @@ describe("NOFO pipeline dispatcher", () => {
 
         await dispatch({ status: "processing" }, sqsRecord("m1", "Grant/NOFO-File-PDF", "nofos", undefined, "v9"));
 
-        expect(updates().find(isClaim)!.ConditionExpression).toBe("attribute_not_exists(pipeline_claim_at) OR pipeline_claim_at < :staleBefore");
+        expect(updates().find(isClaim)!.ConditionExpression).toBe("attribute_exists(#scope) AND (attribute_not_exists(pipeline_claim_at) OR pipeline_claim_at < :staleBefore)");
       });
     });
 
