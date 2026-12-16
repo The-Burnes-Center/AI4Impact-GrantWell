@@ -143,6 +143,18 @@ describe("chat grant access", () => {
     expect(bedrock.calls()).toHaveLength(0);
   });
 
+  it("denies a name that hides another grant after a '/', for every role", async () => {
+    for (const role of ["Admin", "Developer", "Moderator"]) {
+      signedInAs(role, "MA");
+      ws.resetHistory();
+      await chat("MA Grant/NY Grant");
+      expect(chatDenied(), role).toBe(true);
+    }
+    expect(bedrock.calls()).toHaveLength(0);
+    const read = s3.commandCalls(GetObjectCommand).map((c) => String(c.args[0].input.Key));
+    expect(read.some((k) => k.startsWith("NY Grant/"))).toBe(false);
+  });
+
   it("allows the user's own state's grant and a federal grant", async () => {
     signedInAs(null, "MA");
     await chat("MA Grant/");

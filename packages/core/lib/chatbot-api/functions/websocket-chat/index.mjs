@@ -20,6 +20,7 @@ import { CHECK_MARKER, verifyAnswer } from "./verify.mjs";
 import { NEXT_SENTINEL, nextQuestions } from "./next-questions.mjs";
 import {
   canViewGrant,
+  grantNameProblem,
   GRANT_IN_REVIEW_MESSAGE,
   IN_REVIEW_STATUSES,
   isAdminScope,
@@ -103,12 +104,15 @@ function grantInReviewFor(callerScope, row) {
 
 // Returns null when allowed, else a payload for the client.
 function checkPerNofoAccess(callerScope, nofoName, row) {
-  if (!nofoName || canViewGrant(callerScope, row)) return null;
-  const nofoState = row?.state || null;
+  if (!nofoName) return null;
+  const validName = !grantNameProblem(nofoName);
+  if (validName && canViewGrant(callerScope, row)) return null;
+  const known = validName && row;
+  const nofoState = (known && row.state) || null;
   const stateLabel = nofoState ? stateNameFromCode(nofoState) : "another state";
   return {
     error: "ACCESS_DENIED_STATE",
-    message: row
+    message: known
       ? `This grant is specific to ${stateLabel}. Please contact an administrator to request access.`
       : NO_GRANT_RECORD_MESSAGE,
     userState: callerScope.state || null,
@@ -352,7 +356,7 @@ const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
 
     const [callerScope, nofoRow] = await Promise.all([
       resolveUserScope(userId),
-      grantName ? readGrantRow(process.env.NOFO_METADATA_TABLE_NAME, grantName) : null,
+      grantName && !grantNameProblem(grantName) ? readGrantRow(process.env.NOFO_METADATA_TABLE_NAME, grantName) : null,
     ]);
     const userState = callerScope.state;
 
@@ -387,7 +391,7 @@ const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
       return;
     }
 
-    const nofoName = grantName.split("/").pop() || grantName;
+    const nofoName = grantName;
     // The cap is taken only once access is confirmed, alongside the loads the answer needs.
     const capExempt = isAdminScope(callerScope);
     const [withinCap, grantSource, savedChat, grantHasPdf] = await Promise.all([

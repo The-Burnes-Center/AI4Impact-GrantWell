@@ -19,7 +19,7 @@
 import { S3Client, ListObjectsV2Command, CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { DynamoDBClient, GetItemCommand, PutItemCommand, DeleteItemCommand, QueryCommand, BatchWriteItemCommand } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { requireAdmin, assertCanEditNofoOr403, copyArtifacts, deleteArtifacts, deletePending } from 'grantwell-shared';
+import { requireAdmin, assertCanEditNofoOr403, copyArtifacts, deleteArtifacts, deletePending, grantNameProblem } from 'grantwell-shared';
 
 const dynamoClient = new DynamoDBClient();
 const scopeDeps = { client: dynamoClient, GetItemCommand, marshall, unmarshall };
@@ -57,11 +57,8 @@ export const handler = async (event) => {
       return response(400, { message: 'The new name is the same as the current name' });
     }
 
-    // The folder name becomes an S3 key prefix; a name that escapes its own prefix would
-    // let a rename write outside the NOFO's folder.
-    if (newName.includes('/') || newName.startsWith('.') || newName.includes('..')) {
-      return response(400, { message: "Invalid new name: cannot contain '/' or '..', or begin with '.'" });
-    }
+    const nameProblem = grantNameProblem(newName);
+    if (nameProblem) return response(400, { message: nameProblem });
 
     // A rename mutates the source NOFO; a state admin may only rename their own state's.
     const denied = await assertCanEditNofoOr403(
@@ -72,6 +69,9 @@ export const handler = async (event) => {
     const objects = await listFolder(s3Client, s3Bucket, oldName);
     if (objects.length === 0) {
       return response(404, { message: `Folder '${oldName}' not found or empty` });
+    }
+    if ((await listFolder(s3Client, s3Bucket, newName)).length > 0) {
+      return response(409, { message: `A grant named '${newName}' already exists.` });
     }
 
     // Claim the new name before touching S3. The conditional put fails if any NOFO already
@@ -102,7 +102,7 @@ export const handler = async (event) => {
 
     // Copy everything first; the source stays intact until every object has landed.
     for (const object of objects) {
-      const destinationKey = object.Key.replace(`${oldName}/`, `${newName}/`);
+      const destinationKey = movedKey(object.Key, oldName, newName);
       await s3Client.send(new CopyObjectCommand({
         Bucket: s3Bucket,
         CopySource: encodeURI(`${s3Bucket}/${object.Key}`),
@@ -157,6 +157,13 @@ export const handler = async (event) => {
   }
 };
 
+// Not String.replace: it would read `$&`, `$'` and the like in the new name as patterns.
+function movedKey(key, oldName, newName) {
+  const from = `${oldName}/`;
+  if (!key.startsWith(from)) throw new Error(`'${key}' is not in the folder '${from}'`);
+  return `${newName}/${key.slice(from.length)}`;
+}
+
 async function listFolder(s3Client, bucket, prefix) {
   const items = [];
   let continuationToken;
@@ -188,7 +195,7 @@ async function rewriteMetadataSidecars(s3Client, bucket, objects, oldName, newNa
   const sidecars = objects.filter((object) => object.Key.endsWith('.metadata.json'));
 
   for (const sidecar of sidecars) {
-    const destinationKey = sidecar.Key.replace(`${oldName}/`, `${newName}/`);
+    const destinationKey = movedKey(sidecar.Key, oldName, newName);
     try {
       const stored = await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: destinationKey }));
       const metadata = JSON.parse(await stored.Body.transformToString());

@@ -7,6 +7,7 @@ import {
   assertCanEditNofoOr403,
   canSeeEveryState,
   getSupportedStateCodes,
+  grantNameProblem,
   pendingDir,
   stagesNewVersion,
   grantViewerScope as resolveCallerScope,
@@ -22,6 +23,7 @@ const ALLOWED_KEY_PATTERN = /^[A-Za-z0-9 _.\-()]{1,200}\/NOFO-File-(PDF|TXT|DOCX
 function isSafeKey(fileName) {
   if (typeof fileName !== "string" || fileName.length === 0) return false;
   if (fileName.includes("..") || fileName.startsWith("/")) return false;
+  if (grantNameProblem(fileName.slice(0, fileName.indexOf("/")))) return false;
   return ALLOWED_KEY_PATTERN.test(fileName);
 }
 

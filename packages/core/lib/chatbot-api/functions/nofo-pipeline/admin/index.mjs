@@ -444,12 +444,8 @@ async function rejectReview(nofoName, event) {
   const metadataTableName = process.env.NOFO_METADATA_TABLE_NAME;
   const bucket = process.env.BUCKET;
 
-  let actualReviewId = reviewId;
-  if (!actualReviewId) {
-    const review = await getLatestReview(tableName, nofoName);
-    actualReviewId = review?.review_id;
-  }
-
+  const review = await readReview(tableName, nofoName, reviewId);
+  const actualReviewId = review?.review_id;
   if (!actualReviewId) {
     return httpResponse(404, { error: "Review not found" });
   }
@@ -457,8 +453,7 @@ async function rejectReview(nofoName, event) {
   const keepLive = await hasLiveVersion(metadataTableName, nofoName);
   if (keepLive) {
     // A closed review's staged files may belong to a newer run by now.
-    const review = await readReview(tableName, nofoName, actualReviewId);
-    if (review && !OPEN_REVIEW_STATUSES.includes(review.status)) return httpResponse(409, { error: CLOSED_REVIEW });
+    if (!OPEN_REVIEW_STATUSES.includes(review.status)) return httpResponse(409, { error: CLOSED_REVIEW });
     // Before the review is marked rejected, so a failure leaves it open to retry.
     await discardNewVersion(nofoName);
   }
