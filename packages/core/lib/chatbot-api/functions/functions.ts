@@ -1,8 +1,3 @@
-/**
- * This file defines the LambdaFunctionStack class, which sets up various Lambda functions for the GrantWell application using AWS CDK.
- * These Lambda functions handle session management and S3 operations.
- */
-
 import { NagSuppressions } from "cdk-nag";
 import * as cdk from "aws-cdk-lib";
 import { Construct } from "constructs";
@@ -15,18 +10,16 @@ import {
   regions,
   profileForm,
   profileFormEnv,
+  sesConfigurationSetName,
   sesEmail,
   stateEnv,
 } from "../../config/instance-config";
-
-// Import Lambda L2 construct
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as logs from "aws-cdk-lib/aws-logs";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as ses from "aws-cdk-lib/aws-ses";
 import * as sns from "aws-cdk-lib/aws-sns";
 import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
-import { Table } from "aws-cdk-lib/aws-dynamodb";
 import * as s3 from "aws-cdk-lib/aws-s3";
 import * as bedrock from "aws-cdk-lib/aws-bedrock";
 import { DynamoEventSource, SqsDlq, SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
@@ -39,9 +32,13 @@ import * as sfn from "aws-cdk-lib/aws-stepfunctions";
 import { DocumentConversionStack } from "./document-conversion-stack";
 import { NotificationsStack } from "./notifications-stack";
 import { ScraperStack } from "./scraper-stack";
-import { NofoPipelineStack } from "./nofo-pipeline-stack";
+import { NofoPipelineStack, citeRequirementsFunctionArn, citeRequirementsFunctionName } from "./nofo-pipeline-stack";
 import { DraftGenerationStack } from "./draft-generation-stack";
+import type { TableStack } from "../tables/tables";
+import type { S3BucketStack } from "../buckets/buckets";
+import { nodeFunction } from "./node-function";
 import {
+  grantBucketsReadPolicies,
   metadataTableReadWritePolicy,
   reviewTableReadWritePolicy,
   s3ListBucketPolicy,
@@ -63,24 +60,8 @@ export interface BedrockModelUse {
 interface LambdaFunctionStackProps {
   readonly config: InstanceConfig;
   readonly wsApiEndpoint: string;
-  readonly sessionTable: Table;
-  readonly draftTable: Table;
-  readonly draftVersionTable: Table;
-  readonly nofoMetadataTable: Table;
-  readonly nofoProcessingReviewTable: Table;
-  readonly draftGenerationJobsTable: Table;
-  readonly featureRolloutTable: Table;
-  readonly userNotificationPrefsTable: Table;
-  readonly digestSendLogTable: Table;
-  readonly digestSuppressionTable: Table;
-  readonly nofoStateOverlayTable: Table;
-  readonly analyticsTable: Table;
-  readonly dailyUsageTable: Table;
-  readonly applicationOutcomeTable: Table;
-  readonly userDocumentTable: Table;
-  readonly ffioNofosBucket: s3.Bucket;
-  readonly grantArtifactsBucket: s3.Bucket;
-  readonly userDocumentsBucket: s3.Bucket;
+  readonly tables: TableStack;
+  readonly buckets: S3BucketStack;
   readonly grantsGovApiKey: string;
   readonly digestLogoWidth: number;
   readonly userPool: cdk.aws_cognito.UserPool;
@@ -89,14 +70,14 @@ interface LambdaFunctionStackProps {
 export class LambdaFunctionStack extends cdk.Stack {
   public readonly chatFunction: lambda.Function;
   public readonly sessionFunction: lambda.Function;
-  public readonly deleteS3Function: lambda.Function;
-  public readonly getS3Function: lambda.Function;
-  public readonly uploadS3Function: lambda.Function;
-  public readonly downloadS3Function: lambda.Function;
-  public readonly uploadNOFOS3Function: lambda.Function;
-  public readonly getNOFOsList: lambda.Function;
-  public readonly getNOFOSummary: lambda.Function;
-  public readonly getNOFOQuestions: lambda.Function;
+  public readonly deleteDocumentFunction: lambda.Function;
+  public readonly listDocumentsFunction: lambda.Function;
+  public readonly documentUploadUrlFunction: lambda.Function;
+  public readonly documentDownloadUrlFunction: lambda.Function;
+  public readonly nofoUploadUrlFunction: lambda.Function;
+  public readonly nofoListFunction: lambda.Function;
+  public readonly nofoSummaryFunction: lambda.Function;
+  public readonly nofoQuestionsFunction: lambda.Function;
   public readonly nofoProcessingStateMachine: sfn.StateMachine;
   public readonly nofoAdminFunction: lambda.Function;
   public readonly nofoPipelineFunctions: {
@@ -117,17 +98,13 @@ export class LambdaFunctionStack extends cdk.Stack {
   public readonly draftVersionWriterFailures: sqs.Queue;
   public readonly draftGenerationStateMachine: sfn.StateMachine;
   public readonly scraperCoordinatorFunction: lambda.Function;
-  public readonly opportunityProcessorFunction: lambda.Function;
-  public readonly htmlToPdfConverterFunction: lambda.Function;
   public readonly applicationPdfGeneratorFunction: lambda.Function;
-  public readonly docxToTextConverterFunction: lambda.Function;
   public readonly applicationDocxGeneratorFunction: lambda.Function;
   public readonly applicationExportsBucket: s3.Bucket;
   public readonly autoArchiveExpiredNofosFunction: lambda.Function;
   public readonly notificationDigestFunction: lambda.Function;
   public readonly processingQueueEmailFunction?: lambda.Function;
   public readonly notificationUnsubscribeFunction: lambda.Function;
-  public readonly notificationSesFeedbackFunction: lambda.Function;
   public readonly aiGrantSearchFunction: lambda.Function;
   public readonly searchIndexBuilderFunction: lambda.Function;
   public readonly searchIndexDlq: sqs.Queue;
@@ -145,7 +122,7 @@ export class LambdaFunctionStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: LambdaFunctionStackProps) {
     super(scope, id);
 
-    const { config } = props;
+    const { config, tables, buckets } = props;
     const stackName = config.aws.stackName;
     const STATE_ENV = stateEnv(config);
 
@@ -215,9 +192,15 @@ export class LambdaFunctionStack extends cdk.Stack {
     const sonnetChatVerify = claude("chat answer checks (Sonnet)", sonnetChatVerifyProfile, SONNET_MODEL_ID, sonnetSystemProfileArn);
     // The document relevance check shares the NOFO pipeline's Haiku profile (and its cost tag).
     const haikuNofo = claude("NOFO synthesis and questions (Haiku)", haikuNofoProfile, HAIKU_MODEL_ID, haikuSystemProfileArn);
+    const haikuSearch = claude("grant search profiles (Haiku)", haikuSearchProfile, HAIKU_MODEL_ID, haikuSystemProfileArn);
     const DOC_CHECK_ENV = {
-      USER_DOCUMENT_TABLE_NAME: props.userDocumentTable.tableName,
+      USER_DOCUMENT_TABLE_NAME: tables.userDocumentTable.tableName,
       DOC_CHECK_MODEL_ID: haikuNofo.modelId,
+    };
+    const GRANT_STORE_ENV = {
+      BUCKET: buckets.ffioNofosBucket.bucketName,
+      ARTIFACTS_BUCKET: buckets.grantArtifactsBucket.bucketName,
+      NOFO_METADATA_TABLE_NAME: tables.nofoMetadataTable.tableName,
     };
     this.bedrockModels = [
       claude("chat (Sonnet)", sonnetChatProfile, SONNET_MODEL_ID, sonnetSystemProfileArn),
@@ -226,7 +209,7 @@ export class LambdaFunctionStack extends cdk.Stack {
       claude("draft generation (Sonnet)", sonnetDraftProfile, SONNET_MODEL_ID, sonnetSystemProfileArn),
       haikuNofo,
       claude("grants.gov scraper (Haiku)", haikuScraperProfile, HAIKU_MODEL_ID, haikuSystemProfileArn),
-      claude("grant search profiles (Haiku)", haikuSearchProfile, HAIKU_MODEL_ID, haikuSystemProfileArn),
+      haikuSearch,
       // ai-grant-search and the index builder embed through this profile; invoking a profile also needs the model.
       {
         label: "grant search embeddings (Titan)",
@@ -236,7 +219,6 @@ export class LambdaFunctionStack extends cdk.Stack {
       },
     ];
 
-    // Create Python shared models Lambda Layer
     const pythonSharedLayer = new lambda.LayerVersion(scope, "PythonSharedLayer", {
       layerVersionName: `${stackName}-python-shared-layer`,
       compatibleRuntimes: [lambda.Runtime.PYTHON_3_13],
@@ -264,7 +246,6 @@ export class LambdaFunctionStack extends cdk.Stack {
     });
     this.jsSharedLayer = jsSharedLayer;
 
-    // Add draft editor Lambda function
     const draftAPIHandlerFunction = new lambda.Function(
       scope,
       "DraftHandlerFunction",
@@ -274,9 +255,9 @@ export class LambdaFunctionStack extends cdk.Stack {
         handler: "lambda_function.lambda_handler",
         layers: [pythonSharedLayer],
         environment: {
-          DRAFT_TABLE_NAME: props.draftTable.tableName,
-          DRAFT_VERSION_TABLE_NAME: props.draftVersionTable.tableName,
-          ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
+          DRAFT_TABLE_NAME: tables.draftTable.tableName,
+          DRAFT_VERSION_TABLE_NAME: tables.draftVersionTable.tableName,
+          ANALYTICS_TABLE_NAME: tables.analyticsTable.tableName,
           ...STATE_ENV,
         },
         timeout: cdk.Duration.seconds(30),
@@ -285,8 +266,8 @@ export class LambdaFunctionStack extends cdk.Stack {
         }),
       }
     );
-    props.analyticsTable.grantWriteData(draftAPIHandlerFunction);
-    props.draftVersionTable.grantReadWriteData(draftAPIHandlerFunction);
+    tables.analyticsTable.grantWriteData(draftAPIHandlerFunction);
+    tables.draftVersionTable.grantReadWriteData(draftAPIHandlerFunction);
 
     draftAPIHandlerFunction.addToRolePolicy(
       new iam.PolicyStatement({
@@ -300,8 +281,8 @@ export class LambdaFunctionStack extends cdk.Stack {
           "dynamodb:Scan",
         ],
         resources: [
-          props.draftTable.tableArn,
-          props.draftTable.tableArn + "/index/*",
+          tables.draftTable.tableArn,
+          tables.draftTable.tableArn + "/index/*",
         ],
       })
     );
@@ -317,14 +298,14 @@ export class LambdaFunctionStack extends cdk.Stack {
         handler: "lambda_function.lambda_handler",
         layers: [pythonSharedLayer],
         environment: {
-          DRAFT_VERSION_TABLE_NAME: props.draftVersionTable.tableName,
+          DRAFT_VERSION_TABLE_NAME: tables.draftVersionTable.tableName,
           SNAPSHOT_MIN_INTERVAL_SECONDS: "300",
         },
         timeout: cdk.Duration.seconds(30),
       }
     );
 
-    props.draftVersionTable.grantReadWriteData(draftVersionWriterFunction);
+    tables.draftVersionTable.grantReadWriteData(draftVersionWriterFunction);
     // Holds batch metadata (shard + sequence range), not the records; the stream keeps those for 24 h.
     const draftVersionWriterFailures = new sqs.Queue(scope, "DraftVersionWriterFailures", {
       enforceSSL: true,
@@ -334,7 +315,7 @@ export class LambdaFunctionStack extends cdk.Stack {
       { id: "AwsSolutions-SQS3", reason: "This queue is itself the stream's failure destination; nothing consumes it to fail again." },
     ]);
     draftVersionWriterFunction.addEventSource(
-      new DynamoEventSource(props.draftTable, {
+      new DynamoEventSource(tables.draftTable, {
         startingPosition: lambda.StartingPosition.TRIM_HORIZON,
         batchSize: 10,
         retryAttempts: 3,
@@ -355,7 +336,7 @@ export class LambdaFunctionStack extends cdk.Stack {
         handler: "lambda_function.lambda_handler",
         layers: [pythonSharedLayer],
         environment: {
-          DDB_TABLE_NAME: props.sessionTable.tableName,
+          DDB_TABLE_NAME: tables.chatHistoryTable.tableName,
         },
         timeout: cdk.Duration.seconds(30),
       }
@@ -374,50 +355,44 @@ export class LambdaFunctionStack extends cdk.Stack {
           "dynamodb:Scan",
         ],
         resources: [
-          props.sessionTable.tableArn,
-          props.sessionTable.tableArn + "/index/*",
+          tables.chatHistoryTable.tableArn,
+          tables.chatHistoryTable.tableArn + "/index/*",
         ],
       })
     );
 
     this.sessionFunction = sessionAPIHandlerFunction;
 
-    // WebSocket chat function
-    const websocketAPIFunction = new lambda.Function(
-      scope,
-      "ChatHandlerFunction",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(path.join(__dirname, "websocket-chat")),
-        handler: "index.handler",
-        layers: [jsSharedLayer],
-        environment: {
-          WEBSOCKET_API_ENDPOINT: props.wsApiEndpoint.replace("wss", "https"),
-          SESSION_HANDLER: this.sessionFunction.functionName,
-          USER_DOCUMENTS_BUCKET: props.userDocumentsBucket.bucketName,
-          SONNET_MODEL_ID: sonnetChatProfile.attrInferenceProfileArn,
-          VERIFY_MODEL_ID: sonnetChatVerifyProfile.attrInferenceProfileArn,
-          NEXT_QUESTIONS_MODEL_ID: haikuNofoProfile.attrInferenceProfileArn,
-          USER_POOL_ID: props.userPool.userPoolId,
-          ...STATE_ENV,
-          DAILY_USAGE_TABLE_NAME: props.dailyUsageTable.tableName,
-          CHAT_MESSAGES_PER_DAY: String(limits(config).chatMessagesPerDay),
-          ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-          BUCKET: props.ffioNofosBucket.bucketName,
-          ...DOC_CHECK_ENV,
-        },
-        timeout: cdk.Duration.seconds(300),
-        memorySize: 1024,
-        reservedConcurrentExecutions: limits(config).chatConcurrency,
-      }
-    );
-    props.dailyUsageTable.grant(websocketAPIFunction, "dynamodb:UpdateItem");
-    props.userDocumentTable.grant(websocketAPIFunction, "dynamodb:BatchGetItem", "dynamodb:GetItem", "dynamodb:PutItem");
-    websocketAPIFunction.addToRolePolicy(s3ReadOnlyPolicy(props.grantArtifactsBucket.bucketArn));
-    websocketAPIFunction.addToRolePolicy(s3ReadOnlyPolicy(props.ffioNofosBucket.bucketArn));
+    const chatFunction = nodeFunction(scope, "ChatHandlerFunction", {
+      dir: "websocket-chat",
+      sharedLayer: jsSharedLayer,
+      environment: {
+        WEBSOCKET_API_ENDPOINT: props.wsApiEndpoint.replace("wss", "https"),
+        SESSION_HANDLER: this.sessionFunction.functionName,
+        USER_DOCUMENTS_BUCKET: buckets.userDocumentsBucket.bucketName,
+        SONNET_MODEL_ID: sonnetChatProfile.attrInferenceProfileArn,
+        VERIFY_MODEL_ID: sonnetChatVerifyProfile.attrInferenceProfileArn,
+        NEXT_QUESTIONS_MODEL_ID: haikuNofoProfile.attrInferenceProfileArn,
+        USER_POOL_ID: props.userPool.userPoolId,
+        ...STATE_ENV,
+        DAILY_USAGE_TABLE_NAME: tables.dailyUsageTable.tableName,
+        CHAT_MESSAGES_PER_DAY: String(limits(config).chatMessagesPerDay),
+        ARTIFACTS_BUCKET: buckets.grantArtifactsBucket.bucketName,
+        BUCKET: buckets.ffioNofosBucket.bucketName,
+        ...DOC_CHECK_ENV,
+        NOFO_METADATA_TABLE_NAME: tables.nofoMetadataTable.tableName,
+      },
+      timeout: cdk.Duration.seconds(300),
+      memorySize: 1024,
+      reservedConcurrentExecutions: limits(config).chatConcurrency,
+    });
+    tables.dailyUsageTable.grant(chatFunction, "dynamodb:UpdateItem");
+    tables.userDocumentTable.grant(chatFunction, "dynamodb:BatchGetItem", "dynamodb:GetItem", "dynamodb:PutItem");
+    chatFunction.addToRolePolicy(s3ReadOnlyPolicy(buckets.grantArtifactsBucket.bucketArn));
+    chatFunction.addToRolePolicy(s3ReadOnlyPolicy(buckets.ffioNofosBucket.bucketArn));
 
     // WebSocket messages lack JWT claims, so resolve state via AdminGetUser per message.
-    websocketAPIFunction.addToRolePolicy(
+    chatFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["cognito-idp:AdminGetUser"],
@@ -425,13 +400,9 @@ export class LambdaFunctionStack extends cdk.Stack {
       })
     );
 
-    websocketAPIFunction.addEnvironment(
-      "NOFO_METADATA_TABLE_NAME",
-      props.nofoMetadataTable.tableName
-    );
-    props.nofoMetadataTable.grantReadData(websocketAPIFunction);
+    tables.nofoMetadataTable.grantReadData(chatFunction);
 
-    websocketAPIFunction.addToRolePolicy(
+    chatFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: [
@@ -442,7 +413,7 @@ export class LambdaFunctionStack extends cdk.Stack {
       })
     );
 
-    websocketAPIFunction.addToRolePolicy(
+    chatFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["bedrock:InvokeModel"],
@@ -451,11 +422,11 @@ export class LambdaFunctionStack extends cdk.Stack {
     );
 
     // Reads the files a chat selected from the user's library (supporting-documents.mjs).
-    websocketAPIFunction.addToRolePolicy(
-      s3ReadOnlyPolicy(props.userDocumentsBucket.bucketArn)
+    chatFunction.addToRolePolicy(
+      s3ReadOnlyPolicy(buckets.userDocumentsBucket.bucketArn)
     );
 
-    websocketAPIFunction.addToRolePolicy(
+    chatFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["lambda:InvokeFunction"],
@@ -467,22 +438,22 @@ export class LambdaFunctionStack extends cdk.Stack {
 
     // The getChatbotResponse route hands each answer to an async copy of this function. No retries:
     // a retried answer would stream a second time and save a duplicate turn.
-    websocketAPIFunction.configureAsyncInvoke({ retryAttempts: 0, maxEventAge: cdk.Duration.minutes(2) });
+    chatFunction.configureAsyncInvoke({ retryAttempts: 0, maxEventAge: cdk.Duration.minutes(2) });
     // In the role's default policy the grant would reference the function, which already depends on
     // that policy, and CloudFormation rejects the loop.
     new iam.Policy(scope, "ChatHandlerSelfInvokePolicy", {
-      roles: [websocketAPIFunction.role!],
+      roles: [chatFunction.role!],
       statements: [
         new iam.PolicyStatement({
           actions: ["lambda:InvokeFunction"],
-          resources: [websocketAPIFunction.functionArn],
+          resources: [chatFunction.functionArn],
         }),
       ],
     });
 
-    this.chatFunction = websocketAPIFunction;
+    this.chatFunction = chatFunction;
 
-    const deleteS3APIHandlerFunction = new lambda.Function(
+    const deleteDocumentFunction = new lambda.Function(
       scope,
       "DeleteS3FilesHandlerFunction",
       {
@@ -493,82 +464,64 @@ export class LambdaFunctionStack extends cdk.Stack {
         handler: "lambda_function.lambda_handler",
         layers: [pythonSharedLayer],
         environment: {
-          USER_DOCUMENTS_BUCKET: props.userDocumentsBucket.bucketName,
-          USER_DOCUMENT_TABLE_NAME: props.userDocumentTable.tableName,
+          USER_DOCUMENTS_BUCKET: buckets.userDocumentsBucket.bucketName,
+          USER_DOCUMENT_TABLE_NAME: tables.userDocumentTable.tableName,
         },
         timeout: cdk.Duration.seconds(30),
       }
     );
-    props.userDocumentTable.grant(deleteS3APIHandlerFunction, "dynamodb:Query", "dynamodb:BatchWriteItem", "dynamodb:DeleteItem");
+    tables.userDocumentTable.grant(deleteDocumentFunction, "dynamodb:Query", "dynamodb:BatchWriteItem", "dynamodb:DeleteItem");
 
-    deleteS3APIHandlerFunction.addToRolePolicy(
+    deleteDocumentFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["s3:DeleteObject", "s3:GetObject"],
         resources: [
-          props.userDocumentsBucket.bucketArn + "/*",
+          buckets.userDocumentsBucket.bucketArn + "/*",
         ],
       })
     );
 
-    this.deleteS3Function = deleteS3APIHandlerFunction;
+    this.deleteDocumentFunction = deleteDocumentFunction;
 
-    const getS3APIHandlerFunction = new lambda.Function(
-      scope,
-      "GetS3FilesHandlerFunction",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "knowledge-management")
-        ),
-        handler: "list-documents/index.handler",
-        environment: {
-          USER_DOCUMENTS_BUCKET: props.userDocumentsBucket.bucketName,
-          USER_DOCUMENT_TABLE_NAME: props.userDocumentTable.tableName,
-        },
-        timeout: cdk.Duration.seconds(30),
-      }
-    );
-    props.userDocumentTable.grant(getS3APIHandlerFunction, "dynamodb:Query");
+    const listDocumentsFunction = nodeFunction(scope, "GetS3FilesHandlerFunction", {
+      dir: "knowledge-management",
+      handler: "list-documents/index.handler",
+      environment: {
+        USER_DOCUMENTS_BUCKET: buckets.userDocumentsBucket.bucketName,
+        USER_DOCUMENT_TABLE_NAME: tables.userDocumentTable.tableName,
+      },
+      timeout: cdk.Duration.seconds(30),
+    });
+    tables.userDocumentTable.grant(listDocumentsFunction, "dynamodb:Query");
 
-    getS3APIHandlerFunction.addToRolePolicy(
+    listDocumentsFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["s3:ListBucket"],
         resources: [
-          props.userDocumentsBucket.bucketArn,
+          buckets.userDocumentsBucket.bucketArn,
         ],
       })
     );
-    this.getS3Function = getS3APIHandlerFunction;
+    this.listDocumentsFunction = listDocumentsFunction;
 
-    const getS3APIHandlerFunctionForNOFOs = new lambda.Function(
-      scope,
-      "GetS3APIHandlerFunctionForNOFOs",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "landing-page/retrieve-nofos")
-        ),
-        handler: "index.handler",
-        layers: [jsSharedLayer],
-        environment: {
-          BUCKET: props.ffioNofosBucket.bucketName,
-          ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-          NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-          ENABLE_DYNAMODB_CACHE: "true",
-          ...STATE_ENV,
-        },
-        timeout: cdk.Duration.minutes(3),
-      }
-    );
+    const nofoListFunction = nodeFunction(scope, "GetS3APIHandlerFunctionForNOFOs", {
+      dir: "landing-page/retrieve-nofos",
+      sharedLayer: jsSharedLayer,
+      environment: {
+        ...GRANT_STORE_ENV,
+        ENABLE_DYNAMODB_CACHE: "true",
+        ...STATE_ENV,
+      },
+      timeout: cdk.Duration.minutes(3),
+    });
 
-    getS3APIHandlerFunctionForNOFOs.addToRolePolicy(s3ReadOnlyPolicy(props.ffioNofosBucket.bucketArn));
+    for (const statement of grantBucketsReadPolicies(buckets.ffioNofosBucket.bucketArn, buckets.grantArtifactsBucket.bucketArn)) {
+      nofoListFunction.addToRolePolicy(statement);
+    }
 
-    getS3APIHandlerFunctionForNOFOs.addToRolePolicy(s3ReadOnlyPolicy(props.grantArtifactsBucket.bucketArn));
-
-    // Grant DynamoDB read permissions
-    getS3APIHandlerFunctionForNOFOs.addToRolePolicy(
+    nofoListFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: [
@@ -577,13 +530,13 @@ export class LambdaFunctionStack extends cdk.Stack {
           "dynamodb:Scan",
         ],
         resources: [
-          props.nofoMetadataTable.tableArn,
-          props.nofoMetadataTable.tableArn + "/index/*",
+          tables.nofoMetadataTable.tableArn,
+          tables.nofoMetadataTable.tableArn + "/index/*",
         ],
       })
     );
 
-    this.getNOFOsList = getS3APIHandlerFunctionForNOFOs;
+    this.nofoListFunction = nofoListFunction;
 
     const nofoProcessingDLQ = new sqs.Queue(scope, "NOFOProcessingDLQ", {
       enforceSSL: true,
@@ -600,13 +553,11 @@ export class LambdaFunctionStack extends cdk.Stack {
       },
     });
 
-    // SQS DLQ for scraper downloads
     const scraperDownloadDLQ = new sqs.Queue(scope, "ScraperDownloadDLQ", {
       enforceSSL: true,
       retentionPeriod: cdk.Duration.days(14),
     });
 
-    // SQS queue for individual opportunity downloads
     const scraperDownloadQueue = new sqs.Queue(scope, "ScraperDownloadQueue", {
       enforceSSL: true,
       visibilityTimeout: cdk.Duration.minutes(12),
@@ -617,16 +568,12 @@ export class LambdaFunctionStack extends cdk.Stack {
       },
     });
 
-    // The NOFO processing pipeline — task Lambdas, state machine, SQS dispatcher, DLQ drain
-    // and the admin review API — lives in its own NestedStack to keep the main app stack under
-    // the 500-resource CloudFormation limit. The queues, the NOFO bucket, the metadata/review
-    // tables and the inference profiles stay here and are passed in.
     const nofoPipeline = new NofoPipelineStack(scope, "NofoPipelineStack", {
       stackName,
-      ffioNofosBucket: props.ffioNofosBucket,
-      grantArtifactsBucket: props.grantArtifactsBucket,
-      nofoMetadataTable: props.nofoMetadataTable,
-      nofoProcessingReviewTable: props.nofoProcessingReviewTable,
+      ffioNofosBucket: buckets.ffioNofosBucket,
+      grantArtifactsBucket: buckets.grantArtifactsBucket,
+      nofoMetadataTable: tables.nofoMetadataTable,
+      nofoProcessingReviewTable: tables.nofoProcessingReviewTable,
       jsSharedLayer: jsSharedLayer,
       sonnetNofoProfileArn: sonnetNofoProfile.attrInferenceProfileArn,
       haikuNofoProfileArn: haikuNofoProfile.attrInferenceProfileArn,
@@ -645,53 +592,49 @@ export class LambdaFunctionStack extends cdk.Stack {
       extractText: nofoPipeline.extractTextFunction,
       extractAndAnalyze: nofoPipeline.extractAndAnalyzeFunction,
       synthesize: nofoPipeline.synthesizeFunction,
-      contentCheck: nofoPipeline.validateFunction,
+      contentCheck: nofoPipeline.contentCheckFunction,
       dispatcher: nofoPipeline.dispatcherFunction,
       dlqProcessor: nofoPipeline.dlqProcessorFunction,
     };
 
-    // S3 → SQS notifications (same as before)
-    props.ffioNofosBucket.addEventNotification(
+    buckets.ffioNofosBucket.addEventNotification(
       s3.EventType.OBJECT_CREATED,
       new s3n.SqsDestination(nofoProcessingQueue),
       { prefix: "", suffix: "NOFO-File-PDF" }
     );
-    props.ffioNofosBucket.addEventNotification(
+    buckets.ffioNofosBucket.addEventNotification(
       s3.EventType.OBJECT_CREATED,
       new s3n.SqsDestination(nofoProcessingQueue),
       { prefix: "", suffix: "NOFO-File-TXT" }
     );
     // A live grant's new version is staged here until it publishes (PENDING_PREFIX in grantwell-shared).
     for (const suffix of ["NOFO-File-PDF", "NOFO-File-TXT"]) {
-      props.grantArtifactsBucket.addEventNotification(
+      buckets.grantArtifactsBucket.addEventNotification(
         s3.EventType.OBJECT_CREATED,
         new s3n.SqsDestination(nofoProcessingQueue),
         { prefix: "_pending/", suffix }
       );
     }
 
-    // --- Reprocess Lambda ---
-
-    const nofoReprocessFunction = new lambda.Function(scope, "NofoReprocessFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(path.join(__dirname, "nofo-pipeline")),
+    const nofoReprocessFunction = nodeFunction(scope, "NofoReprocessFunction", {
+      dir: "nofo-pipeline",
       handler: "reprocess/index.handler",
-      layers: [jsSharedLayer],
+      sharedLayer: jsSharedLayer,
       environment: {
-        BUCKET: props.ffioNofosBucket.bucketName,
-        ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
+        BUCKET: buckets.ffioNofosBucket.bucketName,
+        ARTIFACTS_BUCKET: buckets.grantArtifactsBucket.bucketName,
         QUEUE_URL: nofoProcessingQueue.queueUrl,
-        NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-        REVIEW_TABLE_NAME: props.nofoProcessingReviewTable.tableName,
+        NOFO_METADATA_TABLE_NAME: tables.nofoMetadataTable.tableName,
+        REVIEW_TABLE_NAME: tables.nofoProcessingReviewTable.tableName,
         ...STATE_ENV,
       },
       timeout: cdk.Duration.seconds(30),
       memorySize: 256,
     });
-    nofoReprocessFunction.addToRolePolicy(s3ReadWritePolicy(props.ffioNofosBucket.bucketArn));
-    nofoReprocessFunction.addToRolePolicy(s3ListBucketPolicy(props.grantArtifactsBucket.bucketArn));
-    nofoReprocessFunction.addToRolePolicy(metadataTableReadWritePolicy(props.nofoMetadataTable.tableArn));
-    nofoReprocessFunction.addToRolePolicy(reviewTableReadWritePolicy(props.nofoProcessingReviewTable.tableArn));
+    nofoReprocessFunction.addToRolePolicy(s3ReadWritePolicy(buckets.ffioNofosBucket.bucketArn));
+    nofoReprocessFunction.addToRolePolicy(s3ListBucketPolicy(buckets.grantArtifactsBucket.bucketArn));
+    nofoReprocessFunction.addToRolePolicy(metadataTableReadWritePolicy(tables.nofoMetadataTable.tableArn));
+    nofoReprocessFunction.addToRolePolicy(reviewTableReadWritePolicy(tables.nofoProcessingReviewTable.tableArn));
     nofoReprocessFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
@@ -702,131 +645,93 @@ export class LambdaFunctionStack extends cdk.Stack {
 
     this.nofoReprocessFunction = nofoReprocessFunction;
 
-    const RequirementsForNOFOs = new lambda.Function(
-      scope,
-      "GetRequirementsForNOFOs",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "landing-page/retrieveNOFOSummary")
-        ),
-        handler: "index.handler",
-        layers: [jsSharedLayer],
-        environment: {
-          BUCKET: props.ffioNofosBucket.bucketName,
-          ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-          NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-          NOFO_STATE_OVERLAY_TABLE_NAME: props.nofoStateOverlayTable.tableName,
-          ...STATE_ENV,
-          ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
-        },
-        timeout: cdk.Duration.minutes(2),
-      }
-    );
-    props.analyticsTable.grantWriteData(RequirementsForNOFOs);
+    const nofoSummaryFunction = nodeFunction(scope, "GetRequirementsForNOFOs", {
+      dir: "landing-page/retrieveNOFOSummary",
+      sharedLayer: jsSharedLayer,
+      environment: {
+        ...GRANT_STORE_ENV,
+        NOFO_STATE_OVERLAY_TABLE_NAME: tables.nofoStateOverlayTable.tableName,
+        ...STATE_ENV,
+        ANALYTICS_TABLE_NAME: tables.analyticsTable.tableName,
+      },
+      timeout: cdk.Duration.minutes(2),
+    });
+    tables.analyticsTable.grantWriteData(nofoSummaryFunction);
 
-    RequirementsForNOFOs.addToRolePolicy(s3ReadOnlyPolicy(props.ffioNofosBucket.bucketArn));
-    RequirementsForNOFOs.addToRolePolicy(s3ReadOnlyPolicy(props.grantArtifactsBucket.bucketArn));
-    props.nofoMetadataTable.grantReadData(RequirementsForNOFOs);
-    props.nofoStateOverlayTable.grantReadData(RequirementsForNOFOs);
-    this.getNOFOSummary = RequirementsForNOFOs;
+    for (const statement of grantBucketsReadPolicies(buckets.ffioNofosBucket.bucketArn, buckets.grantArtifactsBucket.bucketArn)) {
+      nofoSummaryFunction.addToRolePolicy(statement);
+    }
+    tables.nofoMetadataTable.grantReadData(nofoSummaryFunction);
+    tables.nofoStateOverlayTable.grantReadData(nofoSummaryFunction);
+    this.nofoSummaryFunction = nofoSummaryFunction;
 
-    const NOFOQuestionsForNOFOs = new lambda.Function(
-      scope,
-      "GetQuestionsForNOFOs",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "landing-page/retrieveNOFOQuestions")
-        ),
-        handler: "index.handler",
-        layers: [jsSharedLayer],
-        environment: {
-          BUCKET: props.ffioNofosBucket.bucketName,
-          ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-          NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-          NOFO_STATE_OVERLAY_TABLE_NAME: props.nofoStateOverlayTable.tableName,
-          ...STATE_ENV,
-        },
-        timeout: cdk.Duration.minutes(2),
-      }
-    );
+    const nofoQuestionsFunction = nodeFunction(scope, "GetQuestionsForNOFOs", {
+      dir: "landing-page/retrieveNOFOQuestions",
+      sharedLayer: jsSharedLayer,
+      environment: {
+        ...GRANT_STORE_ENV,
+        NOFO_STATE_OVERLAY_TABLE_NAME: tables.nofoStateOverlayTable.tableName,
+        ...STATE_ENV,
+      },
+      timeout: cdk.Duration.minutes(2),
+    });
 
-    NOFOQuestionsForNOFOs.addToRolePolicy(s3ReadOnlyPolicy(props.ffioNofosBucket.bucketArn));
-    NOFOQuestionsForNOFOs.addToRolePolicy(s3ReadOnlyPolicy(props.grantArtifactsBucket.bucketArn));
-    props.nofoMetadataTable.grantReadData(NOFOQuestionsForNOFOs);
-    props.nofoStateOverlayTable.grantReadData(NOFOQuestionsForNOFOs);
-    this.getNOFOQuestions = NOFOQuestionsForNOFOs;
+    for (const statement of grantBucketsReadPolicies(buckets.ffioNofosBucket.bucketArn, buckets.grantArtifactsBucket.bucketArn)) {
+      nofoQuestionsFunction.addToRolePolicy(statement);
+    }
+    tables.nofoMetadataTable.grantReadData(nofoQuestionsFunction);
+    tables.nofoStateOverlayTable.grantReadData(nofoQuestionsFunction);
+    this.nofoQuestionsFunction = nofoQuestionsFunction;
 
-    const nofoUploadS3APIHandlerFunction = new lambda.Function(
-      scope,
-      "nofoUploadS3FilesHandlerFunction",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X, // Choose any supported Node.js runtime
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "landing-page/upload-nofos")
-        ), // Points to the lambda directory
-        handler: "index.handler", // Points to the 'hello' file in the lambda directory
-        layers: [jsSharedLayer],
-        environment: {
-          BUCKET: props.ffioNofosBucket.bucketName,
-          ...STATE_ENV,
-          NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-          ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-        },
-        timeout: cdk.Duration.seconds(60),
-      }
-    );
+    const nofoUploadUrlFunction = nodeFunction(scope, "nofoUploadS3FilesHandlerFunction", {
+      dir: "landing-page/upload-nofos",
+      sharedLayer: jsSharedLayer,
+      environment: {
+        BUCKET: buckets.ffioNofosBucket.bucketName,
+        ...STATE_ENV,
+        NOFO_METADATA_TABLE_NAME: tables.nofoMetadataTable.tableName,
+        ARTIFACTS_BUCKET: buckets.grantArtifactsBucket.bucketName,
+      },
+      timeout: cdk.Duration.seconds(60),
+    });
 
     // Signs admins' upload URLs; it never reads or deletes.
-    nofoUploadS3APIHandlerFunction.addToRolePolicy(
+    nofoUploadUrlFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["s3:PutObject"],
-        resources: [props.ffioNofosBucket.bucketArn + "/*"],
+        resources: [buckets.ffioNofosBucket.bucketArn + "/*"],
       })
     );
 
     // Signs the upload of a live grant's new version, which waits in _pending/.
-    nofoUploadS3APIHandlerFunction.addToRolePolicy(
+    nofoUploadUrlFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["s3:PutObject"],
-        resources: [props.grantArtifactsBucket.arnForObjects("_pending/*")],
+        resources: [buckets.grantArtifactsBucket.arnForObjects("_pending/*")],
       })
     );
 
-    props.nofoMetadataTable.grantReadWriteData(nofoUploadS3APIHandlerFunction);
-    this.uploadNOFOS3Function = nofoUploadS3APIHandlerFunction;
+    tables.nofoMetadataTable.grantReadWriteData(nofoUploadUrlFunction);
+    this.nofoUploadUrlFunction = nofoUploadUrlFunction;
 
-    // Add the NOFO status update function
-    const nofoStatusHandlerFunction = new lambda.Function(
-      scope,
-      "NofoStatusHandlerFunction",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "landing-page/nofo-status")
-        ),
-        handler: "index.handler",
-        layers: [jsSharedLayer],
-        environment: {
-          BUCKET: props.ffioNofosBucket.bucketName,
-          ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-          NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-          ENABLE_DYNAMODB_CACHE: "true",
-          ...STATE_ENV,
-        },
-        timeout: cdk.Duration.seconds(30),
-      }
-    );
+    const nofoStatusHandlerFunction = nodeFunction(scope, "NofoStatusHandlerFunction", {
+      dir: "landing-page/nofo-status",
+      sharedLayer: jsSharedLayer,
+      environment: {
+        ...GRANT_STORE_ENV,
+        ENABLE_DYNAMODB_CACHE: "true",
+        ...STATE_ENV,
+      },
+      timeout: cdk.Duration.seconds(30),
+    });
 
     nofoStatusHandlerFunction.addToRolePolicy(
-      s3ReadWritePolicy(props.ffioNofosBucket.bucketArn)
+      s3ReadWritePolicy(buckets.ffioNofosBucket.bucketArn)
     );
-    nofoStatusHandlerFunction.addToRolePolicy(s3ReadWritePolicy(props.grantArtifactsBucket.bucketArn));
+    nofoStatusHandlerFunction.addToRolePolicy(s3ReadWritePolicy(buckets.grantArtifactsBucket.bucketArn));
 
-    // Grant DynamoDB write permissions
     nofoStatusHandlerFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
@@ -837,42 +742,31 @@ export class LambdaFunctionStack extends cdk.Stack {
           "dynamodb:Query",
         ],
         resources: [
-          props.nofoMetadataTable.tableArn,
-          props.nofoMetadataTable.tableArn + "/index/*",
+          tables.nofoMetadataTable.tableArn,
+          tables.nofoMetadataTable.tableArn + "/index/*",
         ],
       })
     );
 
     this.nofoStatusFunction = nofoStatusHandlerFunction;
 
-    // NOFO summary content update function
-    const nofoSummaryUpdateFunction = new lambda.Function(
-      scope,
-      "NofoSummaryUpdateFunction",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "landing-page/nofo-summary-update")
-        ),
-        handler: "index.handler",
-        layers: [jsSharedLayer],
-        environment: {
-          BUCKET: props.ffioNofosBucket.bucketName,
-          ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-          NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-          ENABLE_DYNAMODB_CACHE: "true",
-          ...STATE_ENV,
-          CITE_REQUIREMENTS_FUNCTION_NAME: `${stackName}-citeRequirementsFunction`,
-        },
-        timeout: cdk.Duration.seconds(30),
-      }
-    );
+    const nofoSummaryUpdateFunction = nodeFunction(scope, "NofoSummaryUpdateFunction", {
+      dir: "landing-page/nofo-summary-update",
+      sharedLayer: jsSharedLayer,
+      environment: {
+        ...GRANT_STORE_ENV,
+        ENABLE_DYNAMODB_CACHE: "true",
+        ...STATE_ENV,
+        CITE_REQUIREMENTS_FUNCTION_NAME: citeRequirementsFunctionName(stackName),
+      },
+      timeout: cdk.Duration.seconds(30),
+    });
 
     nofoSummaryUpdateFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["lambda:InvokeFunction"],
-        resources: [`arn:aws:lambda:${region}:${account}:function:${stackName}-citeRequirementsFunction`],
+        resources: [citeRequirementsFunctionArn(stackName, region, account)],
       })
     );
 
@@ -881,8 +775,8 @@ export class LambdaFunctionStack extends cdk.Stack {
         effect: iam.Effect.ALLOW,
         actions: ["s3:GetObject", "s3:PutObject"],
         resources: [
-          props.ffioNofosBucket.bucketArn,
-          props.ffioNofosBucket.bucketArn + "/*",
+          buckets.ffioNofosBucket.bucketArn,
+          buckets.ffioNofosBucket.bucketArn + "/*",
         ],
       })
     );
@@ -892,75 +786,58 @@ export class LambdaFunctionStack extends cdk.Stack {
         effect: iam.Effect.ALLOW,
         actions: ["dynamodb:GetItem", "dynamodb:UpdateItem"],
         resources: [
-          props.nofoMetadataTable.tableArn,
+          tables.nofoMetadataTable.tableArn,
         ],
       })
     );
 
-    nofoSummaryUpdateFunction.addToRolePolicy(s3ReadWritePolicy(props.grantArtifactsBucket.bucketArn));
+    nofoSummaryUpdateFunction.addToRolePolicy(s3ReadWritePolicy(buckets.grantArtifactsBucket.bucketArn));
 
     this.nofoSummaryUpdateFunction = nofoSummaryUpdateFunction;
 
     // State overlay CRUD: a state admin attaches guidance to a federal NOFO (state-locked).
-    const nofoStateOverlayFunction = new lambda.Function(scope, "NofoStateOverlayFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(path.join(__dirname, "landing-page/nofo-state-overlay")),
-      handler: "index.handler",
-      layers: [jsSharedLayer],
+    const nofoStateOverlayFunction = nodeFunction(scope, "NofoStateOverlayFunction", {
+      dir: "landing-page/nofo-state-overlay",
+      sharedLayer: jsSharedLayer,
       environment: {
-        NOFO_STATE_OVERLAY_TABLE_NAME: props.nofoStateOverlayTable.tableName,
-        NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
+        NOFO_STATE_OVERLAY_TABLE_NAME: tables.nofoStateOverlayTable.tableName,
+        NOFO_METADATA_TABLE_NAME: tables.nofoMetadataTable.tableName,
         ...STATE_ENV,
       },
       timeout: cdk.Duration.seconds(30),
     });
-    props.nofoStateOverlayTable.grantReadWriteData(nofoStateOverlayFunction);
-    props.nofoMetadataTable.grantReadData(nofoStateOverlayFunction);
+    tables.nofoStateOverlayTable.grantReadWriteData(nofoStateOverlayFunction);
+    tables.nofoMetadataTable.grantReadData(nofoStateOverlayFunction);
     this.nofoStateOverlayFunction = nofoStateOverlayFunction;
 
     // Promote a federal NOFO to a state-owned copy (fork): copy S3 folder + new scope:state row.
-    const nofoPromoteCopyFunction = new lambda.Function(scope, "NofoPromoteCopyFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(path.join(__dirname, "landing-page/nofo-promote-copy")),
-      handler: "index.handler",
-      layers: [jsSharedLayer],
+    const nofoPromoteCopyFunction = nodeFunction(scope, "NofoPromoteCopyFunction", {
+      dir: "landing-page/nofo-promote-copy",
+      sharedLayer: jsSharedLayer,
       environment: {
-        BUCKET: props.ffioNofosBucket.bucketName,
-        ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-        NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
+        ...GRANT_STORE_ENV,
         ...STATE_ENV,
       },
       timeout: cdk.Duration.seconds(60),
     });
     nofoPromoteCopyFunction.addToRolePolicy(
-      s3ReadWritePolicy(props.ffioNofosBucket.bucketArn)
+      s3ReadWritePolicy(buckets.ffioNofosBucket.bucketArn)
     );
-    nofoPromoteCopyFunction.addToRolePolicy(s3ReadWritePolicy(props.grantArtifactsBucket.bucketArn));
-    props.nofoMetadataTable.grantReadWriteData(nofoPromoteCopyFunction);
+    nofoPromoteCopyFunction.addToRolePolicy(s3ReadWritePolicy(buckets.grantArtifactsBucket.bucketArn));
+    tables.nofoMetadataTable.grantReadWriteData(nofoPromoteCopyFunction);
     this.nofoPromoteCopyFunction = nofoPromoteCopyFunction;
 
-    // Add the NOFO rename function
-    const nofoRenameHandlerFunction = new lambda.Function(
-      scope,
-      "NofoRenameHandlerFunction",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "landing-page/nofo-rename")
-        ),
-        handler: "index.handler",
-        layers: [jsSharedLayer],
-        environment: {
-          BUCKET: props.ffioNofosBucket.bucketName,
-          ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-          NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-          NOFO_STATE_OVERLAY_TABLE_NAME: props.nofoStateOverlayTable.tableName,
-          ENABLE_DYNAMODB_CACHE: "true",
-          ...STATE_ENV,
-        },
-        timeout: cdk.Duration.seconds(60),
-      }
-    );
+    const nofoRenameHandlerFunction = nodeFunction(scope, "NofoRenameHandlerFunction", {
+      dir: "landing-page/nofo-rename",
+      sharedLayer: jsSharedLayer,
+      environment: {
+        ...GRANT_STORE_ENV,
+        NOFO_STATE_OVERLAY_TABLE_NAME: tables.nofoStateOverlayTable.tableName,
+        ENABLE_DYNAMODB_CACHE: "true",
+        ...STATE_ENV,
+      },
+      timeout: cdk.Duration.seconds(60),
+    });
 
     nofoRenameHandlerFunction.addToRolePolicy(
       new iam.PolicyStatement({
@@ -973,8 +850,8 @@ export class LambdaFunctionStack extends cdk.Stack {
           "s3:CopyObject",
         ],
         resources: [
-          props.ffioNofosBucket.bucketArn,
-          props.ffioNofosBucket.bucketArn + "/*",
+          buckets.ffioNofosBucket.bucketArn,
+          buckets.ffioNofosBucket.bucketArn + "/*",
         ],
       })
     );
@@ -985,52 +862,41 @@ export class LambdaFunctionStack extends cdk.Stack {
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"],
-        resources: [props.nofoMetadataTable.tableArn],
+        resources: [tables.nofoMetadataTable.tableArn],
       })
     );
 
-    nofoRenameHandlerFunction.addToRolePolicy(s3ListBucketPolicy(props.grantArtifactsBucket.bucketArn));
-    nofoRenameHandlerFunction.addToRolePolicy(s3ObjectReadWriteDeletePolicy(props.grantArtifactsBucket.bucketArn));
+    nofoRenameHandlerFunction.addToRolePolicy(s3ListBucketPolicy(buckets.grantArtifactsBucket.bucketArn));
+    nofoRenameHandlerFunction.addToRolePolicy(s3ObjectReadWriteDeletePolicy(buckets.grantArtifactsBucket.bucketArn));
 
-    props.nofoStateOverlayTable.grantReadWriteData(nofoRenameHandlerFunction);
+    tables.nofoStateOverlayTable.grantReadWriteData(nofoRenameHandlerFunction);
 
     this.nofoRenameFunction = nofoRenameHandlerFunction;
 
-    // Add the NOFO delete function
-    const nofoDeleteHandlerFunction = new lambda.Function(
-      scope,
-      "NofoDeleteHandlerFunction",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "landing-page/nofo-delete")
-        ),
-        handler: "index.handler",
-        layers: [jsSharedLayer],
-        environment: {
-          BUCKET: props.ffioNofosBucket.bucketName,
-          ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-          NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-          ENABLE_DYNAMODB_CACHE: "true",
-          ...STATE_ENV,
-        },
-        timeout: cdk.Duration.seconds(60),
-      }
-    );
+    const nofoDeleteHandlerFunction = nodeFunction(scope, "NofoDeleteHandlerFunction", {
+      dir: "landing-page/nofo-delete",
+      sharedLayer: jsSharedLayer,
+      environment: {
+        ...GRANT_STORE_ENV,
+        ENABLE_DYNAMODB_CACHE: "true",
+        ...STATE_ENV,
+      },
+      timeout: cdk.Duration.seconds(60),
+    });
 
     nofoDeleteHandlerFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["s3:GetObject", "s3:DeleteObject", "s3:ListBucket"],
         resources: [
-          props.ffioNofosBucket.bucketArn,
-          props.ffioNofosBucket.bucketArn + "/*",
+          buckets.ffioNofosBucket.bucketArn,
+          buckets.ffioNofosBucket.bucketArn + "/*",
         ],
       })
     );
 
-    nofoDeleteHandlerFunction.addToRolePolicy(s3ListBucketPolicy(props.grantArtifactsBucket.bucketArn));
-    nofoDeleteHandlerFunction.addToRolePolicy(s3ObjectReadWriteDeletePolicy(props.grantArtifactsBucket.bucketArn));
+    nofoDeleteHandlerFunction.addToRolePolicy(s3ListBucketPolicy(buckets.grantArtifactsBucket.bucketArn));
+    nofoDeleteHandlerFunction.addToRolePolicy(s3ObjectReadWriteDeletePolicy(buckets.grantArtifactsBucket.bucketArn));
 
     nofoDeleteHandlerFunction.addToRolePolicy(
       new iam.PolicyStatement({
@@ -1040,93 +906,78 @@ export class LambdaFunctionStack extends cdk.Stack {
           "dynamodb:DeleteItem",
         ],
         resources: [
-          props.nofoMetadataTable.tableArn,
+          tables.nofoMetadataTable.tableArn,
         ],
       })
     );
 
     this.nofoDeleteFunction = nofoDeleteHandlerFunction;
 
-    const uploadS3APIHandlerFunction = new lambda.Function(
-      scope,
-      "UploadS3FilesHandlerFunction",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "knowledge-management")
-        ),
-        handler: "generate-upload-url/index.handler",
-        environment: {
-          USER_DOCUMENTS_BUCKET: props.userDocumentsBucket.bucketName,
-          USER_DOCUMENT_TABLE_NAME: props.userDocumentTable.tableName,
-        },
-        timeout: cdk.Duration.seconds(30),
-      }
-    );
-    props.userDocumentTable.grant(uploadS3APIHandlerFunction, "dynamodb:PutItem");
+    const documentUploadUrlFunction = nodeFunction(scope, "UploadS3FilesHandlerFunction", {
+      dir: "knowledge-management",
+      handler: "generate-upload-url/index.handler",
+      environment: {
+        USER_DOCUMENTS_BUCKET: buckets.userDocumentsBucket.bucketName,
+        USER_DOCUMENT_TABLE_NAME: tables.userDocumentTable.tableName,
+      },
+      timeout: cdk.Duration.seconds(30),
+    });
+    tables.userDocumentTable.grant(documentUploadUrlFunction, "dynamodb:PutItem");
 
-    uploadS3APIHandlerFunction.addToRolePolicy(
+    documentUploadUrlFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["s3:PutObject"],
         resources: [
-          props.userDocumentsBucket.bucketArn + "/*",
+          buckets.userDocumentsBucket.bucketArn + "/*",
         ],
       })
     );
-    this.uploadS3Function = uploadS3APIHandlerFunction;
+    this.documentUploadUrlFunction = documentUploadUrlFunction;
 
-    const downloadS3APIHandlerFunction = new lambda.Function(
-      scope,
-      "DownloadS3FilesHandlerFunction",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "knowledge-management")
-        ),
-        handler: "generate-download-url/index.handler",
-        layers: [jsSharedLayer],
-        environment: {
-          USER_DOCUMENTS_BUCKET: props.userDocumentsBucket.bucketName,
-          NOFO_BUCKET: props.ffioNofosBucket.bucketName,
-          NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-          ...STATE_ENV,
-        },
-        timeout: cdk.Duration.seconds(30),
-      }
-    );
+    const documentDownloadUrlFunction = nodeFunction(scope, "DownloadS3FilesHandlerFunction", {
+      dir: "knowledge-management",
+      handler: "generate-download-url/index.handler",
+      sharedLayer: jsSharedLayer,
+      environment: {
+        USER_DOCUMENTS_BUCKET: buckets.userDocumentsBucket.bucketName,
+        NOFO_BUCKET: buckets.ffioNofosBucket.bucketName,
+        NOFO_METADATA_TABLE_NAME: tables.nofoMetadataTable.tableName,
+        ...STATE_ENV,
+      },
+      timeout: cdk.Duration.seconds(30),
+    });
 
-    downloadS3APIHandlerFunction.addToRolePolicy(
+    documentDownloadUrlFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["s3:GetObject"],
         resources: [
-          props.userDocumentsBucket.bucketArn + "/*",
-          `${props.ffioNofosBucket.bucketArn}/*/NOFO-File-PDF`,
-          `${props.ffioNofosBucket.bucketArn}/*/NOFO-File-TXT`,
+          buckets.userDocumentsBucket.bucketArn + "/*",
+          `${buckets.ffioNofosBucket.bucketArn}/*/NOFO-File-PDF`,
+          `${buckets.ffioNofosBucket.bucketArn}/*/NOFO-File-TXT`,
         ],
       })
     );
-    downloadS3APIHandlerFunction.addToRolePolicy(s3ListBucketPolicy(props.ffioNofosBucket.bucketArn));
-    downloadS3APIHandlerFunction.addToRolePolicy(
+    documentDownloadUrlFunction.addToRolePolicy(s3ListBucketPolicy(buckets.ffioNofosBucket.bucketArn));
+    documentDownloadUrlFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["dynamodb:GetItem"],
-        resources: [props.nofoMetadataTable.tableArn],
+        resources: [tables.nofoMetadataTable.tableArn],
       })
     );
-    this.downloadS3Function = downloadS3APIHandlerFunction;
+    this.documentDownloadUrlFunction = documentDownloadUrlFunction;
 
     // Document types, the per-grant relevance check and the admins' review queue (document-safeguards/).
-    const documentSafeguardsFunction = new lambda.Function(scope, "DocumentSafeguardsFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(path.join(__dirname, "knowledge-management")),
+    const documentSafeguardsFunction = nodeFunction(scope, "DocumentSafeguardsFunction", {
+      dir: "knowledge-management",
       handler: "document-safeguards/index.handler",
-      layers: [jsSharedLayer],
+      sharedLayer: jsSharedLayer,
       environment: {
-        USER_DOCUMENTS_BUCKET: props.userDocumentsBucket.bucketName,
-        ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-        BUCKET: props.ffioNofosBucket.bucketName,
+        USER_DOCUMENTS_BUCKET: buckets.userDocumentsBucket.bucketName,
+        ARTIFACTS_BUCKET: buckets.grantArtifactsBucket.bucketName,
+        BUCKET: buckets.ffioNofosBucket.bucketName,
         ...STATE_ENV,
         ...DOC_CHECK_ENV,
       },
@@ -1134,47 +985,38 @@ export class LambdaFunctionStack extends cdk.Stack {
       timeout: cdk.Duration.seconds(29),
       memorySize: 1024,
     });
-    props.userDocumentTable.grantReadWriteData(documentSafeguardsFunction);
-    documentSafeguardsFunction.addToRolePolicy(s3ReadOnlyPolicy(props.userDocumentsBucket.bucketArn));
-    documentSafeguardsFunction.addToRolePolicy(s3ReadOnlyPolicy(props.grantArtifactsBucket.bucketArn));
-    documentSafeguardsFunction.addToRolePolicy(s3ReadOnlyPolicy(props.ffioNofosBucket.bucketArn));
+    tables.userDocumentTable.grantReadWriteData(documentSafeguardsFunction);
+    documentSafeguardsFunction.addToRolePolicy(s3ReadOnlyPolicy(buckets.userDocumentsBucket.bucketArn));
+    documentSafeguardsFunction.addToRolePolicy(s3ReadOnlyPolicy(buckets.grantArtifactsBucket.bucketArn));
+    documentSafeguardsFunction.addToRolePolicy(s3ReadOnlyPolicy(buckets.ffioNofosBucket.bucketArn));
     documentSafeguardsFunction.addToRolePolicy(
       new iam.PolicyStatement({ actions: ["bedrock:InvokeModel"], resources: haikuNofo.invokeResources })
     );
     this.documentSafeguardsFunction = documentSafeguardsFunction;
 
-    // Draft generation pipeline Lambdas and their Step Functions state machine live in
-    // their own NestedStack to keep the main app stack under the 500-resource
-    // CloudFormation limit. The NOFO bucket, the draft and job tables and the Bedrock
-    // inference profile stay here and are passed in.
     const draftGeneration = new DraftGenerationStack(scope, "DraftGenerationStack", {
-      ffioNofosBucket: props.ffioNofosBucket,
-      grantArtifactsBucket: props.grantArtifactsBucket,
-      userDocumentsBucket: props.userDocumentsBucket,
-      draftTable: props.draftTable,
-      draftGenerationJobsTable: props.draftGenerationJobsTable,
+      ffioNofosBucket: buckets.ffioNofosBucket,
+      grantArtifactsBucket: buckets.grantArtifactsBucket,
+      userDocumentsBucket: buckets.userDocumentsBucket,
+      draftTable: tables.draftTable,
+      draftGenerationJobsTable: tables.draftGenerationJobsTable,
       jsSharedLayer: jsSharedLayer,
       sonnetDraftProfileArn: sonnetDraftProfile.attrInferenceProfileArn,
-      userDocumentTable: props.userDocumentTable,
-      haikuDocCheckProfileArn: haikuNofo.modelId,
-      stateEnv: STATE_ENV,
+      userDocumentTable: tables.userDocumentTable,
       // Shares the NOFO pipeline's Haiku profile (and its cost tag).
-      haikuDraftPlanProfileArn: haikuNofoProfile.attrInferenceProfileArn,
-      dailyUsageTable: props.dailyUsageTable,
+      haikuNofoProfileArn: haikuNofoProfile.attrInferenceProfileArn,
+      stateEnv: STATE_ENV,
+      dailyUsageTable: tables.dailyUsageTable,
     });
 
     this.draftGenerationStateMachine = draftGeneration.draftGenerationStateMachine;
     this.draftGenerateSectionFunction = draftGeneration.draftGenerateSectionFunction;
 
-    // Scraper fan-out and NOFO lifecycle functions live in their own NestedStack to
-    // keep the main app stack under the 500-resource CloudFormation limit. The download
-    // queue, the NOFO bucket, the metadata table and the Bedrock inference profile stay
-    // here and are passed in.
     const scraper = new ScraperStack(scope, "ScraperStack", {
       dailySchedule: config.scraper.dailySchedule,
-      ffioNofosBucket: props.ffioNofosBucket,
-      grantArtifactsBucket: props.grantArtifactsBucket,
-      nofoMetadataTable: props.nofoMetadataTable,
+      ffioNofosBucket: buckets.ffioNofosBucket,
+      grantArtifactsBucket: buckets.grantArtifactsBucket,
+      nofoMetadataTable: tables.nofoMetadataTable,
       jsSharedLayer: jsSharedLayer,
       grantsGovApiKey: props.grantsGovApiKey,
       haikuScraperProfileArn: haikuScraperProfile.attrInferenceProfileArn,
@@ -1184,40 +1026,29 @@ export class LambdaFunctionStack extends cdk.Stack {
     });
 
     this.scraperCoordinatorFunction = scraper.scraperCoordinatorFunction;
-    this.opportunityProcessorFunction = scraper.opportunityProcessorFunction;
     this.autoArchiveExpiredNofosFunction =
       scraper.autoArchiveExpiredNofosFunction;
 
-    // Document conversion functions live in their own NestedStack to keep the
-    // main app stack under the 500-resource CloudFormation limit.
     const documentConversion = new DocumentConversionStack(
       scope,
       "DocumentConversionStack",
       {
-        ffioNofosBucket: props.ffioNofosBucket,
-        grantArtifactsBucket: props.grantArtifactsBucket,
-        analyticsTable: props.analyticsTable,
+        ffioNofosBucket: buckets.ffioNofosBucket,
+        grantArtifactsBucket: buckets.grantArtifactsBucket,
+        analyticsTable: tables.analyticsTable,
         jsSharedLayer: jsSharedLayer,
-        nofoProcessingReviewTable: props.nofoProcessingReviewTable,
-        draftGenerationJobsTable: props.draftGenerationJobsTable,
+        nofoProcessingReviewTable: tables.nofoProcessingReviewTable,
+        draftGenerationJobsTable: tables.draftGenerationJobsTable,
         stateEnv: STATE_ENV,
       }
     );
 
-    this.htmlToPdfConverterFunction =
-      documentConversion.htmlToPdfConverterFunction;
     this.applicationExportsBucket = documentConversion.applicationExportsBucket;
     this.applicationPdfGeneratorFunction =
       documentConversion.applicationPdfGeneratorFunction;
-    this.docxToTextConverterFunction =
-      documentConversion.docxToTextConverterFunction;
     this.applicationDocxGeneratorFunction =
       documentConversion.applicationDocxGeneratorFunction;
 
-    // Get the stack object
-    const stack = cdk.Stack.of(this);
-
-    // --- NOFO notification digest ------------------------------------------------
     const sesConfig = sesEmail(config);
     const notificationSender = sesConfig?.sender;
     const senderDomain = notificationSender?.split("@")[1];
@@ -1259,7 +1090,7 @@ export class LambdaFunctionStack extends cdk.Stack {
       scope,
       "NotificationDigestConfigurationSet",
       {
-        configurationSetName: `${config.aws.environment}-digest`,
+        configurationSetName: sesConfigurationSetName(config, "digest"),
         suppressionReasons: ses.SuppressionReasons.BOUNCES_AND_COMPLAINTS,
       }
     );
@@ -1292,17 +1123,14 @@ export class LambdaFunctionStack extends cdk.Stack {
       { id: "AwsSolutions-SMG4", reason: "Rotating the HMAC key would break the unsubscribe link in every email already sent." },
     ]);
 
-    // Notification digest functions and their schedules live in their own NestedStack to
-    // keep the main app stack under the 500-resource CloudFormation limit. The SES identity,
-    // configuration set, feedback topic and unsubscribe secret stay here and are passed in.
     const notifications = new NotificationsStack(scope, "NotificationsStack", {
       siteUrl: config.siteUrl,
       branding: config.branding,
       digestLogoWidth: props.digestLogoWidth,
-      userNotificationPrefsTable: props.userNotificationPrefsTable,
-      nofoMetadataTable: props.nofoMetadataTable,
-      digestSendLogTable: props.digestSendLogTable,
-      digestSuppressionTable: props.digestSuppressionTable,
+      userNotificationPrefsTable: tables.userNotificationPrefsTable,
+      nofoMetadataTable: tables.nofoMetadataTable,
+      digestSendLogTable: tables.digestSendLogTable,
+      digestSuppressionTable: tables.digestSuppressionTable,
       userPool: props.userPool,
       jsSharedLayer: jsSharedLayer,
       sesConfigurationSet: sesConfigurationSet,
@@ -1310,7 +1138,7 @@ export class LambdaFunctionStack extends cdk.Stack {
       unsubscribeSecret: unsubscribeSecret,
       notificationSender: notificationSender,
       stateEnv: STATE_ENV,
-      nofoProcessingReviewTable: props.nofoProcessingReviewTable,
+      nofoProcessingReviewTable: tables.nofoProcessingReviewTable,
       processingQueueEmail: processingQueueEmailEnabled(config)
         ? { recipientsParameter: queueEmailRecipientsParameter(config), deploymentId: config.id }
         : undefined,
@@ -1324,11 +1152,8 @@ export class LambdaFunctionStack extends cdk.Stack {
     this.notificationDigestFunction = notifications.notificationDigestFunction;
     this.notificationUnsubscribeFunction =
       notifications.notificationUnsubscribeFunction;
-    this.notificationSesFeedbackFunction =
-      notifications.notificationSesFeedbackFunction;
     this.processingQueueEmailFunction = notifications.processingQueueEmailFunction;
 
-    // AI Grant Search Lambda (hybrid BM25 + semantic over the per-grant index in the artifacts bucket)
     const titanSearchInvoke = new iam.PolicyStatement({
       effect: iam.Effect.ALLOW,
       actions: ["bedrock:InvokeModel"],
@@ -1338,47 +1163,39 @@ export class LambdaFunctionStack extends cdk.Stack {
     const listArtifacts = new iam.PolicyStatement({
       effect: iam.Effect.ALLOW,
       actions: ["s3:ListBucket"],
-      resources: [props.grantArtifactsBucket.bucketArn],
+      resources: [buckets.grantArtifactsBucket.bucketArn],
     });
 
-    const aiGrantSearchFunction = new lambda.Function(
-      scope,
-      "AIGrantSearchFunction",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "landing-page/ai-grant-search")
-        ),
-        handler: "index.handler",
-        layers: [jsSharedLayer],
-        environment: {
-          SEARCH_INDEX_BUCKET: props.grantArtifactsBucket.bucketName,
-          NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-          FEATURE_ROLLOUT_TABLE_NAME: props.featureRolloutTable.tableName,
-          TITAN_MODEL_ID: titanSearchProfile.attrInferenceProfileArn,
-          ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
-          ...STATE_ENV,
-        },
-        timeout: cdk.Duration.seconds(30),
-        // Holds the decoded index (about 8 MB for 2,000 grants); more memory also means more CPU for ranking.
-        memorySize: 1024,
-      }
-    );
-    props.analyticsTable.grantWriteData(aiGrantSearchFunction);
+    const aiGrantSearchFunction = nodeFunction(scope, "AIGrantSearchFunction", {
+      dir: "landing-page/ai-grant-search",
+      sharedLayer: jsSharedLayer,
+      environment: {
+        SEARCH_INDEX_BUCKET: buckets.grantArtifactsBucket.bucketName,
+        NOFO_METADATA_TABLE_NAME: tables.nofoMetadataTable.tableName,
+        FEATURE_ROLLOUT_TABLE_NAME: tables.featureRolloutTable.tableName,
+        TITAN_MODEL_ID: titanSearchProfile.attrInferenceProfileArn,
+        ANALYTICS_TABLE_NAME: tables.analyticsTable.tableName,
+        ...STATE_ENV,
+      },
+      timeout: cdk.Duration.seconds(30),
+      // Holds the decoded index (about 8 MB for 2,000 grants); more memory also means more CPU for ranking.
+      memorySize: 1024,
+    });
+    tables.analyticsTable.grantWriteData(aiGrantSearchFunction);
     aiGrantSearchFunction.addToRolePolicy(titanSearchInvoke);
     aiGrantSearchFunction.addToRolePolicy(listArtifacts);
     aiGrantSearchFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["s3:GetObject"],
-        resources: [props.grantArtifactsBucket.arnForObjects("_search/*")],
+        resources: [buckets.grantArtifactsBucket.arnForObjects("_search/*")],
       })
     );
     aiGrantSearchFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["dynamodb:GetItem", "dynamodb:Scan"],
-        resources: [props.nofoMetadataTable.tableArn, props.featureRolloutTable.tableArn],
+        resources: [tables.nofoMetadataTable.tableArn, tables.featureRolloutTable.tableArn],
       })
     );
 
@@ -1396,14 +1213,13 @@ export class LambdaFunctionStack extends cdk.Stack {
       deadLetterQueue: { queue: searchIndexDlq, maxReceiveCount: 3 },
     });
 
-    const searchIndexBuilderFunction = new lambda.Function(scope, "SearchIndexBuilderFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(path.join(__dirname, "landing-page/ai-grant-search")),
+    const searchIndexBuilderFunction = nodeFunction(scope, "SearchIndexBuilderFunction", {
+      dir: "landing-page/ai-grant-search",
       handler: "builder.handler",
       environment: {
-        ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-        BUCKET: props.ffioNofosBucket.bucketName,
-        NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
+        ARTIFACTS_BUCKET: buckets.grantArtifactsBucket.bucketName,
+        BUCKET: buckets.ffioNofosBucket.bucketName,
+        NOFO_METADATA_TABLE_NAME: tables.nofoMetadataTable.tableName,
         TITAN_MODEL_ID: titanSearchProfile.attrInferenceProfileArn,
         HAIKU_MODEL_ID: haikuSearchProfile.attrInferenceProfileArn,
         QUEUE_URL: searchIndexQueue.queueUrl,
@@ -1418,11 +1234,7 @@ export class LambdaFunctionStack extends cdk.Stack {
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["bedrock:InvokeModel"],
-        resources: [
-          haikuSearchProfile.attrInferenceProfileArn,
-          haikuSystemProfileArn,
-          `arn:aws:bedrock:*::foundation-model/${HAIKU_MODEL_ID.slice(HAIKU_MODEL_ID.indexOf(".") + 1)}`,
-        ],
+        resources: haikuSearch.invokeResources,
       })
     );
     searchIndexBuilderFunction.addToRolePolicy(listArtifacts);
@@ -1430,14 +1242,14 @@ export class LambdaFunctionStack extends cdk.Stack {
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["s3:GetObject"],
-        resources: [props.grantArtifactsBucket.arnForObjects("*")],
+        resources: [buckets.grantArtifactsBucket.arnForObjects("*")],
       })
     );
     searchIndexBuilderFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["s3:PutObject", "s3:DeleteObject"],
-        resources: [props.grantArtifactsBucket.arnForObjects("_search/*")],
+        resources: [buckets.grantArtifactsBucket.arnForObjects("_search/*")],
       })
     );
     // Summaries written before the artifacts bucket existed are still read from the grant bucket.
@@ -1445,21 +1257,21 @@ export class LambdaFunctionStack extends cdk.Stack {
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["s3:GetObject"],
-        resources: [props.ffioNofosBucket.arnForObjects("*/summary.json"), props.ffioNofosBucket.arnForObjects("*/raw-text.txt")],
+        resources: [buckets.ffioNofosBucket.arnForObjects("*/summary.json"), buckets.ffioNofosBucket.arnForObjects("*/raw-text.txt")],
       })
     );
     searchIndexBuilderFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["s3:ListBucket"],
-        resources: [props.ffioNofosBucket.bucketArn],
+        resources: [buckets.ffioNofosBucket.bucketArn],
       })
     );
     searchIndexBuilderFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: ["dynamodb:Scan"],
-        resources: [props.nofoMetadataTable.tableArn],
+        resources: [tables.nofoMetadataTable.tableArn],
       })
     );
     searchIndexBuilderFunction.addToRolePolicy(
@@ -1480,7 +1292,7 @@ export class LambdaFunctionStack extends cdk.Stack {
     // Every grant change writes or removes <grant>/summary.json: publish, admin edits, status
     // and archive changes, rename (copy + delete), promote-copy and delete.
     for (const eventType of [s3.EventType.OBJECT_CREATED, s3.EventType.OBJECT_REMOVED]) {
-      props.grantArtifactsBucket.addEventNotification(eventType, new s3n.SqsDestination(searchIndexQueue), { suffix: "/summary.json" });
+      buckets.grantArtifactsBucket.addEventNotification(eventType, new s3n.SqsDestination(searchIndexQueue), { suffix: "/summary.json" });
     }
 
     // 06:30 UTC: clear of the 02:00 archive, 09:00 scrape and 14:00 Eastern digest runs.
@@ -1511,90 +1323,66 @@ export class LambdaFunctionStack extends cdk.Stack {
     this.searchIndexDlq = searchIndexDlq;
     this.aiGrantSearchFunction = aiGrantSearchFunction;
 
-    // --- User profile Lambda (self-service; profile-completion gate + last-activity) ---
-    // Reads/writes the PROFILE row in the shared analytics table. Uses the js-shared layer for
-    // touchLastActive.
-    const userProfileFunction = new lambda.Function(scope, "UserProfileFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(
-        path.join(__dirname, "user-management/user-profile")
-      ),
-      handler: "index.handler",
-      layers: [jsSharedLayer],
+    const userProfileFunction = nodeFunction(scope, "UserProfileFunction", {
+      dir: "user-management/user-profile",
+      sharedLayer: jsSharedLayer,
       environment: {
-        ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
+        ANALYTICS_TABLE_NAME: tables.analyticsTable.tableName,
         ...STATE_ENV,
         ...(regions(config).length && { REGIONS: JSON.stringify(regions(config)) }),
         ...(profileForm(config) && { PROFILE_FORM: profileFormEnv(config) }),
       },
       timeout: cdk.Duration.seconds(30),
     });
-    props.analyticsTable.grantReadWriteData(userProfileFunction);
+    tables.analyticsTable.grantReadWriteData(userProfileFunction);
     this.userProfileFunction = userProfileFunction;
 
-    // --- Analytics Lambda (admin dashboard; read-only) ---
-    // Aggregates usage events + profile rows from the analytics table and registered-user counts
-    // from Cognito. Admin-gated via requireAdmin in the handler (js-shared layer).
-    const analyticsFunction = new lambda.Function(scope, "AnalyticsFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(path.join(__dirname, "analytics")),
-      handler: "index.handler",
-      layers: [jsSharedLayer],
+    const analyticsFunction = nodeFunction(scope, "AnalyticsFunction", {
+      dir: "analytics",
+      sharedLayer: jsSharedLayer,
       environment: {
-        ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
-        DRAFT_TABLE_NAME: props.draftTable.tableName,
+        ANALYTICS_TABLE_NAME: tables.analyticsTable.tableName,
+        DRAFT_TABLE_NAME: tables.draftTable.tableName,
         USER_POOL_ID: props.userPool.userPoolId,
         ...STATE_ENV,
       },
       timeout: cdk.Duration.seconds(60),
       memorySize: 512,
     });
-    props.analyticsTable.grantReadData(analyticsFunction);
-    props.draftTable.grantReadData(analyticsFunction);
+    tables.analyticsTable.grantReadData(analyticsFunction);
+    tables.draftTable.grantReadData(analyticsFunction);
     props.userPool.grant(analyticsFunction, "cognito-idp:ListUsers");
     this.analyticsFunction = analyticsFunction;
 
     // Application outcomes: users record and are reminded about them; admins read them all.
-    const applicationOutcomesFunction = new lambda.Function(scope, "ApplicationOutcomesFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(path.join(__dirname, "application-outcomes")),
-      handler: "index.handler",
-      layers: [jsSharedLayer],
+    const applicationOutcomesFunction = nodeFunction(scope, "ApplicationOutcomesFunction", {
+      dir: "application-outcomes",
+      sharedLayer: jsSharedLayer,
       environment: {
-        OUTCOME_TABLE_NAME: props.applicationOutcomeTable.tableName,
-        DRAFT_TABLE_NAME: props.draftTable.tableName,
-        NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-        ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
+        OUTCOME_TABLE_NAME: tables.applicationOutcomeTable.tableName,
+        DRAFT_TABLE_NAME: tables.draftTable.tableName,
+        NOFO_METADATA_TABLE_NAME: tables.nofoMetadataTable.tableName,
+        ANALYTICS_TABLE_NAME: tables.analyticsTable.tableName,
         USER_POOL_ID: props.userPool.userPoolId,
         ...STATE_ENV,
       },
       timeout: cdk.Duration.seconds(30),
       memorySize: 512,
     });
-    props.applicationOutcomeTable.grantReadWriteData(applicationOutcomesFunction);
-    props.draftTable.grantReadData(applicationOutcomesFunction);
-    props.nofoMetadataTable.grantReadData(applicationOutcomesFunction);
-    props.analyticsTable.grantReadData(applicationOutcomesFunction);
+    tables.applicationOutcomeTable.grantReadWriteData(applicationOutcomesFunction);
+    tables.draftTable.grantReadData(applicationOutcomesFunction);
+    tables.nofoMetadataTable.grantReadData(applicationOutcomesFunction);
+    tables.analyticsTable.grantReadData(applicationOutcomesFunction);
     props.userPool.grant(applicationOutcomesFunction, "cognito-idp:ListUsers");
     this.applicationOutcomesFunction = applicationOutcomesFunction;
 
-    // Feedback proxy Lambda — optionally forwards user feedback to an external form.
-    // If feedbackFormUrl is unset, the Lambda logs the feedback and returns success.
-    const feedbackProxyFunction = new lambda.Function(
-      scope,
-      "FeedbackProxyFunction",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "feedback-proxy")
-        ),
-        handler: "index.handler",
-        timeout: cdk.Duration.seconds(15),
-        environment: {
-          FEEDBACK_FORM_URL: config.feedbackFormUrl ?? "",
-        },
-      }
-    );
+    const feedbackProxyFunction = nodeFunction(scope, "FeedbackProxyFunction", {
+      dir: "feedback-proxy",
+      timeout: cdk.Duration.seconds(15),
+      environment: {
+        FEEDBACK_FORM_URL: config.feedbackFormUrl ?? "",
+      },
+    });
 
     this.feedbackProxyFunction = feedbackProxyFunction;
   }

@@ -1,28 +1,14 @@
 // The weekday processing-queue email: on only where configured, at 09:00 Eastern on weekdays, and
 // able to read exactly one SSM parameter that CDK never creates.
-import * as fs from "node:fs";
-import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { ENVS, appDir, outDir } from "../scripts/synth-ci.mjs";
-import { validateInstanceConfig, type InstanceConfig } from "../lib/config/instance-config";
+import { ENVS, outDir } from "../scripts/synth-ci.mjs";
+import { validateInstanceConfig } from "../lib/config/instance-config";
+import { configFor, loadGenericInstances, resourcesIn, roleStatements, templatesIn } from "./variant-synth";
 
-type Resource = { Type: string; Properties?: any };
+beforeAll(loadGenericInstances);
 
-let instances: InstanceConfig[];
-beforeAll(async () => {
-  instances = (await import(path.join(appDir, "config", "instances.ts"))).instances;
-});
-
-const configFor = (env: keyof typeof ENVS) => instances.find((i) => i.aws.environment === ENVS[env].ENVIRONMENT)!;
-
-const templates = (env: keyof typeof ENVS) =>
-  fs
-    .readdirSync(outDir(env))
-    .filter((f) => f.endsWith(".template.json"))
-    .map((f) => fs.readFileSync(path.join(outDir(env), f), "utf8"));
-
-const resources = (env: keyof typeof ENVS): Record<string, Resource> =>
-  Object.assign({}, ...templates(env).map((t) => JSON.parse(t).Resources ?? {}));
+const templates = (env: keyof typeof ENVS) => Object.values(templatesIn(outDir(env)));
+const resources = (env: keyof typeof ENVS) => resourcesIn(outDir(env));
 
 const PARAM = "/grantwell-generic-prod/queue-email/recipients";
 
@@ -66,10 +52,7 @@ describe("prod (processingQueueEmail on)", () => {
   it("may read exactly that parameter and send only from the deployment's sender", () => {
     const all = resources("prod");
     const [fnId, fn] = queueEmailFunction("prod")[0];
-    const roleId = fn.Properties.Role["Fn::GetAtt"][0];
-    const statements = Object.values(all)
-      .filter((r) => r.Type === "AWS::IAM::Policy" && r.Properties.Roles.some((role: any) => role.Ref === roleId))
-      .flatMap((p) => p.Properties.PolicyDocument.Statement as any[]);
+    const statements = roleStatements(all, fn);
 
     const ssm = statements.filter((s) => [s.Action].flat().some((a: string) => a.startsWith("ssm:")));
     expect(ssm).toHaveLength(1);

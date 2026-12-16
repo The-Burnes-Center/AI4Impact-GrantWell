@@ -5,13 +5,12 @@
  * CloudFormation limit.
  *
  * The SQS download queue, the NOFO bucket, the metadata table and the Bedrock
- * inference profile stay in the parent: they are shared with functions outside this
- * stack or their physical identity must survive this refactor.
+ * inference profile stay in the parent: they are shared with functions outside this stack.
  */
 
 import * as cdk from "aws-cdk-lib";
 import { Construct } from "constructs";
-import * as path from "path";
+import { nodeFunction } from "./node-function";
 
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as iam from "aws-cdk-lib/aws-iam";
@@ -52,35 +51,24 @@ export interface ScraperStackProps extends cdk.NestedStackProps {
 
 export class ScraperStack extends cdk.NestedStack {
   public readonly scraperCoordinatorFunction: lambda.Function;
-  public readonly opportunityProcessorFunction: lambda.Function;
   public readonly autoArchiveExpiredNofosFunction: lambda.Function;
 
   constructor(scope: Construct, id: string, props: ScraperStackProps) {
     super(scope, id, props);
 
-    // --- Scraper Fan-Out Architecture ---
-
-    // Coordinator Lambda — paginate search API, dedup via DynamoDB, queue new opportunities
-    const scraperCoordinatorFunction = new lambda.Function(
-      this,
-      "ScraperCoordinatorFunction",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "nofo-scraper")
-        ),
-        handler: "coordinator/index.handler",
-        layers: [props.jsSharedLayer],
-        environment: {
-          GRANTS_GOV_API_KEY: props.grantsGovApiKey,
-          NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-          SCRAPER_DOWNLOAD_QUEUE_URL: props.scraperDownloadQueueUrl,
-          ...props.stateEnv,
-        },
-        timeout: cdk.Duration.minutes(15),
-        memorySize: 256,
-      }
-    );
+    const scraperCoordinatorFunction = nodeFunction(this, "ScraperCoordinatorFunction", {
+      dir: "nofo-scraper",
+      handler: "coordinator/index.handler",
+      sharedLayer: props.jsSharedLayer,
+      environment: {
+        GRANTS_GOV_API_KEY: props.grantsGovApiKey,
+        NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
+        SCRAPER_DOWNLOAD_QUEUE_URL: props.scraperDownloadQueueUrl,
+        ...props.stateEnv,
+      },
+      timeout: cdk.Duration.minutes(15),
+      memorySize: 256,
+    });
 
     scraperCoordinatorFunction.addToRolePolicy(metadataTableReadWritePolicy(props.nofoMetadataTable.tableArn));
     scraperCoordinatorFunction.addToRolePolicy(
@@ -93,27 +81,19 @@ export class ScraperStack extends cdk.NestedStack {
 
     this.scraperCoordinatorFunction = scraperCoordinatorFunction;
 
-    // Opportunity Processor Lambda — fetch details, download file, upload to S3, write metadata
-    const opportunityProcessorFunction = new lambda.Function(
-      this,
-      "OpportunityProcessorFunction",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "nofo-scraper")
-        ),
-        handler: "opportunity-processor/index.handler",
-        environment: {
-          BUCKET: props.ffioNofosBucket.bucketName,
-          ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-          GRANTS_GOV_API_KEY: props.grantsGovApiKey,
-          NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-          HAIKU_MODEL_ID: props.haikuScraperProfileArn,
-        },
-        timeout: cdk.Duration.minutes(2),
-        memorySize: 256,
-      }
-    );
+    const opportunityProcessorFunction = nodeFunction(this, "OpportunityProcessorFunction", {
+      dir: "nofo-scraper",
+      handler: "opportunity-processor/index.handler",
+      environment: {
+        BUCKET: props.ffioNofosBucket.bucketName,
+        ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
+        GRANTS_GOV_API_KEY: props.grantsGovApiKey,
+        NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
+        HAIKU_MODEL_ID: props.haikuScraperProfileArn,
+      },
+      timeout: cdk.Duration.minutes(2),
+      memorySize: 256,
+    });
 
     opportunityProcessorFunction.addToRolePolicy(s3ReadWritePolicy(props.ffioNofosBucket.bucketArn));
     // An update of a live grant waits in _pending/ until its new version publishes.
@@ -144,9 +124,6 @@ export class ScraperStack extends cdk.NestedStack {
       })
     );
 
-    this.opportunityProcessorFunction = opportunityProcessorFunction;
-
-    // EventBridge rule to run the coordinator daily at 9 AM UTC.
     if (props.dailySchedule) {
       const scraperRule = new events.Rule(this, 'AutomatedNofoScraperRule', {
         schedule: events.Schedule.cron({
@@ -162,29 +139,19 @@ export class ScraperStack extends cdk.NestedStack {
       scraperRule.addTarget(new targets.LambdaFunction(scraperCoordinatorFunction));
     }
 
-    // Auto-Archive Expired NOFOs Lambda Function
-    const autoArchiveExpiredNofosFunction = new lambda.Function(
-      this,
-      'AutoArchiveExpiredNofosFunction',
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, 'landing-page/auto-archive-expired-nofos')
-        ),
-        handler: 'index.handler',
-        layers: [props.jsSharedLayer],
-        environment: {
-          NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-          BUCKET: props.ffioNofosBucket.bucketName,
-          ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-          GRACE_PERIOD_DAYS: '1', // 1 day grace period (archive next day)
-          DRY_RUN: 'false', // Set to 'true' for testing
-        },
-        timeout: cdk.Duration.minutes(15),
-      }
-    );
+    const autoArchiveExpiredNofosFunction = nodeFunction(this, "AutoArchiveExpiredNofosFunction", {
+      dir: "landing-page/auto-archive-expired-nofos",
+      sharedLayer: props.jsSharedLayer,
+      environment: {
+        NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
+        BUCKET: props.ffioNofosBucket.bucketName,
+        ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
+        GRACE_PERIOD_DAYS: '1',
+        DRY_RUN: 'false',
+      },
+      timeout: cdk.Duration.minutes(15),
+    });
 
-    // Grant DynamoDB permissions
     autoArchiveExpiredNofosFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
@@ -199,7 +166,6 @@ export class ScraperStack extends cdk.NestedStack {
       })
     );
 
-    // Grant S3 permissions
     autoArchiveExpiredNofosFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
@@ -219,7 +185,6 @@ export class ScraperStack extends cdk.NestedStack {
 
     this.autoArchiveExpiredNofosFunction = autoArchiveExpiredNofosFunction;
 
-    // Create EventBridge rule to run daily at 2 AM UTC
     const autoArchiveRule = new events.Rule(this, 'AutoArchiveExpiredNofosRule', {
       schedule: events.Schedule.cron({
         minute: '0',
@@ -231,7 +196,6 @@ export class ScraperStack extends cdk.NestedStack {
       description: 'Automatically archive expired NOFOs daily',
     });
 
-    // Add the Lambda function as a target for the EventBridge rule
     autoArchiveRule.addTarget(new targets.LambdaFunction(autoArchiveExpiredNofosFunction));
   }
 }

@@ -17,7 +17,6 @@ export const instances: InstanceConfig[] = [
       stackName: "grantwell-example-staging",
       environment: "grantwell-example-staging",
       cognitoDomainPrefix: "gw-auth-grantwell-example-staging",
-      knowledgeBaseIndexName: "knowledge-base-index-grantwell-example-staging",
     },
     siteUrl: "https://staging.grants.example.gov",
     customDomain: {
@@ -42,7 +41,6 @@ export const instances: InstanceConfig[] = [
       stackName: "grantwell-example",
       environment: "grantwell-example",
       cognitoDomainPrefix: "gw-auth-grantwell-example",
-      knowledgeBaseIndexName: "knowledge-base-index-grantwell-example",
     },
     siteUrl: "https://grants.example.gov",
     customDomain: {

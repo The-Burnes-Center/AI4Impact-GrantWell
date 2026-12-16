@@ -7,22 +7,22 @@ import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as ses from 'aws-cdk-lib/aws-ses';
 import * as path from 'path';
-import { InstanceConfig, e2eBypassParameter, sesEmail, stateEnv, stateSites } from '../config/instance-config';
+import { InstanceConfig, e2eBypassParameter, sesConfigurationSetName, sesEmail, stateEnv, stateSites } from '../config/instance-config';
 import { usStatesEnv } from '../config/us-states';
 
-export interface AuthorizationStackProps {
+export interface AuthorizationProps {
   readonly config: InstanceConfig;
   readonly turnstileSecretKey?: string;
 }
 
-export class AuthorizationStack extends Construct {
-  public readonly lambdaAuthorizer: lambda.Function;
+export class Authorization extends Construct {
+  public readonly websocketAuthorizerFunction: lambda.Function;
   /** PreSignUp, PostConfirmation and PreAuthentication share this one function. */
   public readonly signupTriggerFunction: lambda.Function;
   public readonly userPool: UserPool;
   public readonly userPoolClient: UserPoolClient;
 
-  constructor(scope: Construct, id: string, props: AuthorizationStackProps) {
+  constructor(scope: Construct, id: string, props: AuthorizationProps) {
     super(scope, id);
 
     const { config } = props;
@@ -30,7 +30,7 @@ export class AuthorizationStack extends Construct {
 
     // Suppression stays off: one bounce would suppress the address and lock the user out of password reset.
     const authEmailConfigurationSet = sesConfig && new ses.ConfigurationSet(this, 'AuthEmailConfigurationSet', {
-      configurationSetName: `${config.aws.environment}-auth`,
+      configurationSetName: sesConfigurationSetName(config, 'auth'),
       disableSuppressionList: true,
       reputationMetrics: true,
     });
@@ -40,7 +40,7 @@ export class AuthorizationStack extends Construct {
         {
           source: ses.CloudWatchDimensionSource.MESSAGE_TAG,
           name: 'ses:configuration-set',
-          defaultValue: `${config.aws.environment}-auth`,
+          defaultValue: sesConfigurationSetName(config, 'auth'),
         },
       ]),
       events: [
@@ -228,7 +228,7 @@ export class AuthorizationStack extends Construct {
       timeout: cdk.Duration.seconds(30)
     });
 
-    this.lambdaAuthorizer = authorizerHandlerFunction;
+    this.websocketAuthorizerFunction = authorizerHandlerFunction;
     
     new cdk.CfnOutput(this, "UserPool ID", {
       value: userPool.userPoolId || "",

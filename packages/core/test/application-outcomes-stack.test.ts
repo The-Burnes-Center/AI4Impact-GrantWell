@@ -2,7 +2,7 @@
 // and the user-management function's right to de-identify rows when an account is deleted.
 import { describe, expect, it } from "vitest";
 import { ENVS, outDir } from "../scripts/synth-ci.mjs";
-import { resourcesIn, type Resource } from "./variant-synth";
+import { fn, ofType, resourcesIn, roleStatements } from "./variant-synth";
 
 const ROUTES = [
   "GET /application-outcomes",
@@ -11,16 +11,6 @@ const ROUTES = [
   "PUT /application-outcomes/{sessionId}",
   "GET /admin/application-outcomes",
 ];
-
-const ofType = (all: Record<string, Resource>, type: string) => Object.entries(all).filter(([, r]) => r.Type === type);
-const fn = (all: Record<string, Resource>, prefix: string) =>
-  ofType(all, "AWS::Lambda::Function").find(([id]) => id.startsWith(prefix))![1];
-const statementsOf = (all: Record<string, Resource>, f: Resource) => {
-  const roleRef = f.Properties.Role["Fn::GetAtt"][0];
-  return ofType(all, "AWS::IAM::Policy")
-    .filter(([, p]) => p.Properties.Roles.some((r: any) => r.Ref === roleRef))
-    .flatMap(([, p]) => p.Properties.PolicyDocument.Statement as any[]);
-};
 
 for (const env of Object.keys(ENVS) as (keyof typeof ENVS)[]) {
   describe(env, () => {
@@ -54,7 +44,7 @@ for (const env of Object.keys(ENVS) as (keyof typeof ENVS)[]) {
       const resources = all();
       const users = fn(resources, "ChatbotAPIManageUsersFunction");
       expect(users.Properties.Environment.Variables).toHaveProperty("OUTCOME_TABLE_NAME");
-      const actions = statementsOf(resources, users).flatMap((s) => [s.Action].flat());
+      const actions = roleStatements(resources, users).flatMap((s) => [s.Action].flat());
       for (const a of ["dynamodb:Query", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:BatchWriteItem"]) {
         expect(actions).toContain(a);
       }

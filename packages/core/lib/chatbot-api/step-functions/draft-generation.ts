@@ -24,8 +24,6 @@ export class DraftGenerationStateMachine extends Construct {
   ) {
     super(scope, id);
 
-    // ── Step 1: Prepare ─────────────────────────────────────────────
-    // Fetches the NOFO summary and splits it into N section items
     const prepareSections = new tasks.LambdaInvoke(this, "PrepareSections", {
       lambdaFunction: props.prepareFunction,
       outputPath: "$.Payload",
@@ -38,9 +36,8 @@ export class DraftGenerationStateMachine extends Construct {
       backoffRate: 2,
     });
 
-    // ── Step 2: Plan — which sections have material to draft ────────
-    // Runs in the section function, which reads the applicant's documents. If it fails, prepare's
-    // split stands and every section is drafted.
+    // Which sections have material to draft. Runs in the section function, which reads the
+    // applicant's documents. If it fails, prepare's split stands and every section is drafted.
     const planSections = new tasks.LambdaInvoke(this, "PlanSections", {
       lambdaFunction: props.generateSectionFunction,
       payload: sfn.TaskInput.fromObject({ step: "plan", "state.$": "$" }),
@@ -56,9 +53,7 @@ export class DraftGenerationStateMachine extends Construct {
     const planFailed = new sfn.Pass(this, "PlanFailed");
     planSections.addCatch(planFailed, { resultPath: "$.planError" });
 
-    // ── Step 3: Map — fan out N parallel section generators ─────────
-    // Per-section error handler: catch failures gracefully so the Map
-    // never aborts — failed sections return a stub with status "error"
+    // A failed section returns a stub with status "error", so the Map never aborts.
     const sectionTask = (suffix: string) => {
       const sectionErrorFallback = new sfn.Pass(this, `SectionErrorFallback${suffix}`, {
         parameters: {
@@ -152,7 +147,6 @@ export class DraftGenerationStateMachine extends Construct {
     });
     generateSummarySections.itemProcessor(sectionTask("Summary"));
 
-    // ── Step 4: Assemble ────────────────────────────────────────────
     const assembleDraft = new tasks.LambdaInvoke(this, "AssembleDraft", {
       lambdaFunction: props.assembleFunction,
       outputPath: "$.Payload",
@@ -165,11 +159,7 @@ export class DraftGenerationStateMachine extends Construct {
       backoffRate: 2,
     });
 
-    // ── Top-level error handler ─────────────────────────────────────
-    // If Prepare or Assemble fails catastrophically, mark the job as error.
-    // This has to be a real write: a Pass state here left the row on
-    // "in_progress" forever, so the editor polled a job that would never finish
-    // and the user watched a spinner with no way to tell it had died.
+    // If Prepare or Assemble fails, the job row must say so, or the editor polls it forever.
     const markJobFailed = new tasks.DynamoUpdateItem(this, "MarkJobFailed", {
       table: props.draftGenerationJobsTable,
       key: {
@@ -196,8 +186,7 @@ export class DraftGenerationStateMachine extends Construct {
       resultPath: sfn.JsonPath.DISCARD,
     });
 
-    // Surface the failure to Step Functions too — reporting SUCCEEDED for a dead
-    // pipeline meant no alarm could ever fire on it.
+    // Fails the execution too, so the failure alarm sees it.
     const pipelineFailed = new sfn.Fail(this, "PipelineFailed", {
       error: "DraftGenerationFailed",
       cause: "Draft generation pipeline failed; job marked as error.",
@@ -205,7 +194,6 @@ export class DraftGenerationStateMachine extends Construct {
 
     const handlePipelineError = markJobFailed.next(pipelineFailed);
 
-    // ── Chain ───────────────────────────────────────────────────────
     planFailed.next(warmSection);
     const definition = prepareSections
       .next(planSections)
@@ -217,7 +205,6 @@ export class DraftGenerationStateMachine extends Construct {
     prepareSections.addCatch(handlePipelineError, { resultPath: "$.error" });
     assembleDraft.addCatch(handlePipelineError, { resultPath: "$.error" });
 
-    // ── State Machine ───────────────────────────────────────────────
     const logGroup = new logs.LogGroup(this, "DraftGenerationLogs", {
       retention: logs.RetentionDays.ONE_MONTH,
       removalPolicy: cdk.RemovalPolicy.DESTROY,

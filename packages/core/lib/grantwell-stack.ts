@@ -1,14 +1,9 @@
-/**
- * This file defines the main stack for the GrantWell application using AWS CDK.
- * It sets up the authorization stack, chatbot API, and user interface, integrating them with Cognito for user authentication.
- */
-
 import * as path from 'node:path';
 import * as cdk from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { emailLogoWidth } from "./user-interface/image-size";
 import { ChatBotApi } from "./chatbot-api";
-import { AuthorizationStack } from "./authorization";
+import { Authorization } from "./authorization";
 import { UserInterface } from "./user-interface";
 import { InstanceConfig, turnstileEnabled } from "./config/instance-config";
 import { MonitoringStack } from "./monitoring/monitoring-stack";
@@ -27,7 +22,6 @@ export class GrantWellStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: GrantWellStackProps) {
     super(scope, id, props);
 
-    // Set environment variable for Grants.gov API key
     const grantsGovApiKey = process.env.GRANTS_GOV_API_KEY;
     if (!grantsGovApiKey) {
       throw new Error('GRANTS_GOV_API_KEY environment variable is required');
@@ -43,13 +37,11 @@ export class GrantWellStack extends cdk.Stack {
       }
     }
 
-    // Create the authorization stack
-    const authentication = new AuthorizationStack(this, "Authorization", {
+    const authentication = new Authorization(this, "Authorization", {
       config: props.config,
       turnstileSecretKey,
     });
 
-    // Create the chatbot API and pass the authentication stack
     const chatbotAPI = new ChatBotApi(this, "ChatbotAPI", {
       config: props.config,
       authentication,
@@ -57,7 +49,6 @@ export class GrantWellStack extends cdk.Stack {
       digestLogoWidth: emailLogoWidth(props.config.branding, [props.publicDir, path.join(props.uiSourceDir, "public")]),
     });
 
-    // Create the user interface and pass necessary properties
     const userInterface = new UserInterface(this, "UserInterface", {
       config: props.config,
       uiSourceDir: props.uiSourceDir,
@@ -65,7 +56,6 @@ export class GrantWellStack extends cdk.Stack {
       chromeDir: props.chromeDir,
       userPoolId: authentication.userPool.userPoolId,
       userPoolClientId: authentication.userPoolClient.userPoolClientId,
-      cognitoDomain: props.config.aws.cognitoDomainPrefix,
       api: chatbotAPI
     });
 
@@ -73,11 +63,11 @@ export class GrantWellStack extends cdk.Stack {
     const fns = chatbotAPI.lambdaFunctions;
     const monitoring = new MonitoringStack(chatbotAPI, "MonitoringStack", {
       config: props.config,
-      httpApi: chatbotAPI.httpAPI.restAPI,
+      httpApi: chatbotAPI.httpAPI.httpApi,
       distribution: userInterface.distribution,
       chatFunction: fns.chatFunction,
       draftGeneratorApiLogGroup: chatbotAPI.draftGeneratorAPILogGroup,
-      websocketAuthorizerFunction: authentication.lambdaAuthorizer,
+      websocketAuthorizerFunction: authentication.websocketAuthorizerFunction,
       signupTriggerFunction: authentication.signupTriggerFunction,
       draftVersionWriterFunction: fns.draftVersionWriterFunction,
       draftVersionWriterFailures: fns.draftVersionWriterFailures,

@@ -30,6 +30,11 @@ export function s3ReadOnlyPolicy(bucketArn: string): iam.PolicyStatement {
   });
 }
 
+/** Read on the grant bucket, then the grant artifacts bucket. */
+export function grantBucketsReadPolicies(grantBucketArn: string, artifactsBucketArn: string): iam.PolicyStatement[] {
+  return [s3ReadOnlyPolicy(grantBucketArn), s3ReadOnlyPolicy(artifactsBucketArn)];
+}
+
 export function s3ListBucketPolicy(bucketArn: string): iam.PolicyStatement {
   return new iam.PolicyStatement({
     effect: iam.Effect.ALLOW,

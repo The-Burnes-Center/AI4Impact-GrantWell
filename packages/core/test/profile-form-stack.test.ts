@@ -1,10 +1,8 @@
 // The structured profile step: off unless the instance sets profileForm; then the profile function
 // checks answers against its lists and the admin user list reads them from profile rows.
-import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { ENVS, appDir } from "../scripts/synth-ci.mjs";
 import { validateInstanceConfig, type InstanceConfig, type ProfileForm } from "../lib/config/instance-config";
-import { resourcesIn, synthVariant, type Resource } from "./variant-synth";
+import { actionsOf, configFor, fn, loadGenericInstances, resourcesIn, synthVariant, vars, type Resource } from "./variant-synth";
 
 const FORM: ProfileForm = {
   title: "Tell us who you represent",
@@ -21,22 +19,10 @@ const FORM: ProfileForm = {
 let dev: InstanceConfig;
 let variantOut: string;
 beforeAll(async () => {
-  const instances: InstanceConfig[] = (await import(path.join(appDir, "config", "instances.ts"))).instances;
-  dev = instances.find((i) => i.aws.environment === ENVS.dev.ENVIRONMENT)!;
+  await loadGenericInstances();
+  dev = configFor("dev");
   variantOut = synthVariant(`({ ...i, profileForm: ${JSON.stringify(FORM)} })`);
 }, 300_000);
-
-const functions = (all: Record<string, Resource>) =>
-  Object.entries(all).filter(([, r]) => r.Type === "AWS::Lambda::Function");
-const fn = (all: Record<string, Resource>, prefix: string) => functions(all).find(([id]) => id.startsWith(prefix))![1];
-const vars = (r: Resource) => r.Properties.Environment?.Variables ?? {};
-const actionsOf = (all: Record<string, Resource>, f: Resource) => {
-  const roleRef = f.Properties.Role["Fn::GetAtt"][0];
-  return Object.values(all)
-    .filter((p) => p.Type === "AWS::IAM::Policy" && p.Properties.Roles.some((r: any) => r.Ref === roleRef))
-    .flatMap((p) => p.Properties.PolicyDocument.Statement)
-    .flatMap((s: any) => [s.Action].flat());
-};
 
 describe("validation", () => {
   const withForm = (form: unknown, extra: Partial<InstanceConfig> = {}) => () =>

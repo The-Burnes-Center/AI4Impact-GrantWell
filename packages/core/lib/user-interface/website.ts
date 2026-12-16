@@ -4,15 +4,11 @@ import * as origins from "aws-cdk-lib/aws-cloudfront-origins";
 import * as acm from "aws-cdk-lib/aws-certificatemanager";
 import * as s3 from "aws-cdk-lib/aws-s3";
 import { Construct } from "constructs";
-import { ChatBotApi } from "../chatbot-api";
 import { NagSuppressions } from "cdk-nag";
 import { spaRoutingCode } from "./spa-routing";
 
 
-export interface WebsiteProps {  
-  readonly userPoolId: string;
-  readonly userPoolClientId: string;
-  readonly api: ChatBotApi;
+export interface WebsiteProps {
   readonly websiteBucket: s3.Bucket;
   readonly spaRoutingFunctionName: string;
   readonly customDomain?: string;
@@ -26,10 +22,6 @@ export class Website extends Construct {
 
   constructor(scope: Construct, id: string, props: WebsiteProps) {
     super(scope, id);
-
-    /////////////////////////////////////
-    ///// CLOUDFRONT IMPLEMENTATION /////
-    /////////////////////////////////////
 
     const originAccessIdentity = new cf.OriginAccessIdentity(this, "S3OAI");
     props.websiteBucket.grantRead(originAccessIdentity);    
@@ -48,7 +40,6 @@ export class Website extends Construct {
       }
     );
 
-    // Configure custom domain if certificate ARN and domain are provided
     const certificate = props.certificateArn && props.customDomain
       ? acm.Certificate.fromCertificateArn(this, 'CloudfrontAcm', props.certificateArn)
       : undefined;
@@ -133,12 +124,8 @@ export class Website extends Construct {
 
     this.distribution = distribution;
     
-    // Use custom domain if configured, otherwise use CloudFront domain
     this.domainName = props.customDomain || distribution.distributionDomainName;
 
-    // ###################################################
-    // Outputs
-    // ###################################################
     new cdk.CfnOutput(this, "UserInterfaceDomainName", {
       value: `https://${this.domainName}`,
     });
@@ -155,7 +142,7 @@ export class Website extends Construct {
       [
         {
           id: "AwsSolutions-S1",
-          reason: "Bucket is the server access logs bucket for websiteBucket.",
+          reason: "Bucket is the CloudFront access logs bucket.",
         },
       ]
     );

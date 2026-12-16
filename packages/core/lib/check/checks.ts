@@ -5,6 +5,11 @@ import * as path from "node:path";
 import type { InstanceConfig } from "../config/instance-config";
 import { findContrastFailures } from "../config/palette";
 
+/** The app/ folder of the grantwell-ui package installed for the instance at `fromDir`. */
+export function installedUiAppDir(fromDir: string): string {
+  return path.join(path.dirname(require.resolve("grantwell-ui/package.json", { paths: [fromDir] })), "app");
+}
+
 export interface Finding {
   level: "fail" | "warn";
   message: string;
@@ -22,7 +27,7 @@ function walk(dir: string, skip: Set<string> = new Set()): string[] {
   });
 }
 
-export function chromeApiVersion(uiAppDir: string): number {
+function chromeApiVersion(uiAppDir: string): number {
   const source = fs.readFileSync(path.join(uiAppDir, "src", "common", "chrome-api.ts"), "utf8");
   const match = source.match(/export const CHROME_API_VERSION = (\d+);/);
   if (!match) throw new Error(`No CHROME_API_VERSION in ${uiAppDir}/src/common/chrome-api.ts`);
@@ -51,7 +56,7 @@ export function checkChromeVersion(chromeDir: string, uiAppDir: string): Finding
 const TOKEN = /--gw-[A-Za-z0-9_-]+/g;
 
 /** Every `--gw-*` name the GrantWell UI uses or defines: the only ones a chrome may set or read. */
-export function knownTokens(uiAppDir: string): Set<string> {
+function knownTokens(uiAppDir: string): Set<string> {
   const files = walk(path.join(uiAppDir, "src"), new Set(["node_modules", "instance-chrome", "generated"])).filter((f) =>
     /\.(css|scss|ts|tsx)$/.test(f)
   );

@@ -1,16 +1,15 @@
 /**
- * Nested stack holding the NOFO notification digest Lambda functions and the EventBridge
- * Scheduler entries that drive them. Split out of the main app stack to stay under the
- * 500-resource CloudFormation limit.
+ * Nested stack holding the notification Lambdas (digest, unsubscribe, SES feedback,
+ * processing-queue email) and their schedules. Split out of the main app stack to stay under
+ * the 500-resource CloudFormation limit.
  *
  * The SES identity/configuration set, the bounce/complaint SNS topic and the unsubscribe
- * HMAC secret stay in the parent: they are account-scoped or shared state whose physical
- * identity must survive this refactor.
+ * HMAC secret stay in the parent: they are account-scoped or shared state.
  */
 
 import * as cdk from "aws-cdk-lib";
 import { Construct } from "constructs";
-import * as path from "path";
+import { nodeFunction } from "./node-function";
 
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as iam from "aws-cdk-lib/aws-iam";
@@ -59,7 +58,6 @@ export interface NotificationsStackProps extends cdk.NestedStackProps {
 export class NotificationsStack extends cdk.NestedStack {
   public readonly notificationDigestFunction: lambda.Function;
   public readonly notificationUnsubscribeFunction: lambda.Function;
-  public readonly notificationSesFeedbackFunction: lambda.Function;
   public readonly processingQueueEmailFunction?: lambda.Function;
 
   constructor(scope: Construct, id: string, props: NotificationsStackProps) {
@@ -71,7 +69,7 @@ export class NotificationsStack extends cdk.NestedStack {
     const digestBrandEnv = {
       DIGEST_BRAND_COLOR: branding.colors.primary,
       // Gmail and desktop Outlook don't show SVG images, so the email uses the UI build's PNG copy.
-      DIGEST_LOGO_URL: branding.footer.wordmark ?? branding.logo ? `${siteUrl}${EMAIL_LOGO_PNG_PATH}` : "",
+      DIGEST_LOGO_URL: (branding.footer.wordmark ?? branding.logo) ? `${siteUrl}${EMAIL_LOGO_PNG_PATH}` : "",
       DIGEST_LOGO_WIDTH: String(props.digestLogoWidth),
       DIGEST_APP_NAME: branding.appName,
       DIGEST_ORG_NAME: branding.orgName,
@@ -79,31 +77,25 @@ export class NotificationsStack extends cdk.NestedStack {
       DIGEST_SUPPORT_EMAIL: branding.supportEmail,
     };
 
-    const notificationDigestFunction = new lambda.Function(
-      this,
-      "NotificationDigestFunction",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(path.join(__dirname, "notifications/digest")),
-        handler: "index.handler",
-        layers: [props.jsSharedLayer],
-        environment: {
-          USER_NOTIFICATION_PREFS_TABLE_NAME:
-            props.userNotificationPrefsTable.tableName,
-          NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-          USER_POOL_ID: props.userPool.userPoolId,
-          ...(notificationSender && { NOTIFICATION_SENDER: notificationSender }),
-          DEPLOYMENT_URL: siteUrl,
-          UNSUBSCRIBE_SECRET_ARN: props.unsubscribeSecret.secretArn,
-          DIGEST_SEND_LOG_TABLE_NAME: props.digestSendLogTable.tableName,
-          DIGEST_SUPPRESSION_TABLE_NAME: props.digestSuppressionTable.tableName,
-          SES_CONFIGURATION_SET: props.sesConfigurationSet.configurationSetName,
-          ...props.stateEnv,
-          ...digestBrandEnv,
-        },
-        timeout: cdk.Duration.minutes(15),
-      }
-    );
+    const notificationDigestFunction = nodeFunction(this, "NotificationDigestFunction", {
+      dir: "notifications/digest",
+      sharedLayer: props.jsSharedLayer,
+      environment: {
+        USER_NOTIFICATION_PREFS_TABLE_NAME:
+          props.userNotificationPrefsTable.tableName,
+        NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
+        USER_POOL_ID: props.userPool.userPoolId,
+        ...(notificationSender && { NOTIFICATION_SENDER: notificationSender }),
+        DEPLOYMENT_URL: siteUrl,
+        UNSUBSCRIBE_SECRET_ARN: props.unsubscribeSecret.secretArn,
+        DIGEST_SEND_LOG_TABLE_NAME: props.digestSendLogTable.tableName,
+        DIGEST_SUPPRESSION_TABLE_NAME: props.digestSuppressionTable.tableName,
+        SES_CONFIGURATION_SET: props.sesConfigurationSet.configurationSetName,
+        ...props.stateEnv,
+        ...digestBrandEnv,
+      },
+      timeout: cdk.Duration.minutes(15),
+    });
 
     props.userNotificationPrefsTable.grantReadWriteData(notificationDigestFunction);
     props.nofoMetadataTable.grantReadData(notificationDigestFunction);
@@ -119,49 +111,33 @@ export class NotificationsStack extends cdk.NestedStack {
 
     // Public one-click unsubscribe endpoint (no JWT — the signed token is the authorization). Sets
     // the caller's frequency to "off". Route is wired in chatbot-api/index.ts without an authorizer.
-    const notificationUnsubscribeFunction = new lambda.Function(
-      this,
-      "NotificationUnsubscribeFunction",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "notifications/unsubscribe")
-        ),
-        handler: "index.handler",
-        layers: [props.jsSharedLayer],
-        environment: {
-          USER_NOTIFICATION_PREFS_TABLE_NAME:
-            props.userNotificationPrefsTable.tableName,
-          UNSUBSCRIBE_SECRET_ARN: props.unsubscribeSecret.secretArn,
-          DIGEST_APP_NAME: branding.appName,
-          DIGEST_BRAND_COLOR: branding.colors.primary,
-        },
-        timeout: cdk.Duration.seconds(15),
-      }
-    );
+    const notificationUnsubscribeFunction = nodeFunction(this, "NotificationUnsubscribeFunction", {
+      dir: "notifications/unsubscribe",
+      sharedLayer: props.jsSharedLayer,
+      environment: {
+        USER_NOTIFICATION_PREFS_TABLE_NAME:
+          props.userNotificationPrefsTable.tableName,
+        UNSUBSCRIBE_SECRET_ARN: props.unsubscribeSecret.secretArn,
+        DIGEST_APP_NAME: branding.appName,
+        DIGEST_BRAND_COLOR: branding.colors.primary,
+      },
+      timeout: cdk.Duration.seconds(15),
+    });
     props.userNotificationPrefsTable.grantWriteData(notificationUnsubscribeFunction);
     props.unsubscribeSecret.grantRead(notificationUnsubscribeFunction);
     this.notificationUnsubscribeFunction = notificationUnsubscribeFunction;
 
     // Hard bounces and complaints land in the suppression table, the digest's send gate.
-    const notificationSesFeedbackFunction = new lambda.Function(
-      this,
-      "NotificationSesFeedbackFunction",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "notifications/ses-feedback")
-        ),
-        handler: "index.handler",
-        environment: {
-          DIGEST_SUPPRESSION_TABLE_NAME: props.digestSuppressionTable.tableName,
-          USER_NOTIFICATION_PREFS_TABLE_NAME:
-            props.userNotificationPrefsTable.tableName,
-          USER_POOL_ID: props.userPool.userPoolId,
-        },
-        timeout: cdk.Duration.seconds(30),
-      }
-    );
+    const notificationSesFeedbackFunction = nodeFunction(this, "NotificationSesFeedbackFunction", {
+      dir: "notifications/ses-feedback",
+      environment: {
+        DIGEST_SUPPRESSION_TABLE_NAME: props.digestSuppressionTable.tableName,
+        USER_NOTIFICATION_PREFS_TABLE_NAME:
+          props.userNotificationPrefsTable.tableName,
+        USER_POOL_ID: props.userPool.userPoolId,
+      },
+      timeout: cdk.Duration.seconds(30),
+    });
     notificationSesFeedbackFunction.addEventSource(
       new SnsEventSource(
         sns.Topic.fromTopicArn(
@@ -174,7 +150,6 @@ export class NotificationsStack extends cdk.NestedStack {
     props.digestSuppressionTable.grantWriteData(notificationSesFeedbackFunction);
     props.userNotificationPrefsTable.grantReadWriteData(notificationSesFeedbackFunction);
     props.userPool.grant(notificationSesFeedbackFunction, "cognito-idp:ListUsers");
-    this.notificationSesFeedbackFunction = notificationSesFeedbackFunction;
 
     if (!notificationSender) return;
 
@@ -221,11 +196,9 @@ export class NotificationsStack extends cdk.NestedStack {
     brandEnv: Record<string, string>,
   ): lambda.Function {
     const { recipientsParameter, deploymentId } = props.processingQueueEmail!;
-    const fn = new lambda.Function(this, "ProcessingQueueEmailFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(path.join(__dirname, "notifications/processing-queue")),
-      handler: "index.handler",
-      layers: [props.jsSharedLayer],
+    const fn = nodeFunction(this, "ProcessingQueueEmailFunction", {
+      dir: "notifications/processing-queue",
+      sharedLayer: props.jsSharedLayer,
       environment: {
         REVIEW_TABLE_NAME: props.nofoProcessingReviewTable.tableName,
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,

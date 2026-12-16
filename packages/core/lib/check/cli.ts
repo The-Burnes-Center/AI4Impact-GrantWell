@@ -19,6 +19,7 @@ import {
   checkPlaceholders,
   checkScripts,
   checkStateful,
+  installedUiAppDir,
   syncScripts,
 } from "./checks";
 
@@ -37,10 +38,6 @@ function loadInstances(): InstanceConfig[] {
     encoding: "utf8",
   });
   return JSON.parse(out);
-}
-
-function uiAppDir(): string {
-  return path.join(path.dirname(require.resolve("grantwell-ui/package.json", { paths: [instanceDir] })), "app");
 }
 
 function report(name: string, findings: Finding[] | string): boolean {
@@ -94,10 +91,10 @@ function main(argv: string[]): number {
   const chromeDir = path.join(instanceDir, "chrome");
   const hasChrome = fs.existsSync(path.join(chromeDir, "index.tsx"));
   const results = [
-    report("chrome API version", hasChrome ? checkChromeVersion(chromeDir, uiAppDir()) : "no chrome/"),
-    report("chrome theme tokens", hasChrome ? checkChromeTokens(chromeDir, uiAppDir()) : "no chrome/"),
-    report("chrome class names", hasChrome ? checkChromeClasses(chromeDir, uiAppDir()) : "no chrome/"),
-    report("chrome type-checks", hasChrome ? checkChromeCompiles(chromeDir, uiAppDir()) : "no chrome/"),
+    report("chrome API version", hasChrome ? checkChromeVersion(chromeDir, installedUiAppDir(instanceDir)) : "no chrome/"),
+    report("chrome theme tokens", hasChrome ? checkChromeTokens(chromeDir, installedUiAppDir(instanceDir)) : "no chrome/"),
+    report("chrome class names", hasChrome ? checkChromeClasses(chromeDir, installedUiAppDir(instanceDir)) : "no chrome/"),
+    report("chrome type-checks", hasChrome ? checkChromeCompiles(chromeDir, installedUiAppDir(instanceDir)) : "no chrome/"),
     report("brand colour contrast", checkBrandContrast(instances)),
     report("model canary output", checkCanaryOutput(path.resolve(templatesDir), instances)),
     report("scripts/", fs.existsSync(shippedScripts) ? checkScripts(instanceDir, shippedScripts, version) : "this build ships no scripts/ copy"),

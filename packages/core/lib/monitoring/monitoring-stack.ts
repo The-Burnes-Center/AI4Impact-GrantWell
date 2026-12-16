@@ -31,7 +31,7 @@ import * as apigwv2 from "aws-cdk-lib/aws-apigatewayv2";
 import * as cf from "aws-cdk-lib/aws-cloudfront";
 import * as cr from "aws-cdk-lib/custom-resources";
 import * as cognito from "aws-cdk-lib/aws-cognito";
-import { InstanceConfig, monitoringPrefix, sesEmail, stateEnv, turnstileEnabled } from "../config/instance-config";
+import { InstanceConfig, monitoringPrefix, sesConfigurationSetName, sesEmail, stateEnv, turnstileEnabled } from "../config/instance-config";
 import { usStatesEnv } from "../config/us-states";
 import type { BedrockModelUse } from "../chatbot-api/functions/functions";
 
@@ -44,7 +44,7 @@ import type { BedrockModelUse } from "../chatbot-api/functions/functions";
  */
 export type Severity = "critical" | "medium" | "low";
 
-/** Log lines the handlers already emit. Rewording one disarms its alarm; 16a's unit tests pin them. */
+/** Log lines the handlers already emit. Rewording one disarms its alarm; test/lambda/*.test.ts pin them. */
 export const LOG_MARKERS = {
   turnstileUnavailable: ["Turnstile siteverify returned a non-OK status", "Turnstile siteverify call failed"],
   turnstileNotConfigured: ["TURNSTILE_SECRET_KEY is not set"],
@@ -387,7 +387,7 @@ export class MonitoringStack extends cdk.NestedStack {
   private addEmailAlarms(config: InstanceConfig): void {
     const ses = sesEmail(config);
     if (!ses) return;
-    const configurationSet = `${config.aws.environment}-auth`;
+    const configurationSet = sesConfigurationSetName(config, "auth");
     const sesMetric = (metricName: string) =>
       new cloudwatch.Metric({
         namespace: "AWS/SES",

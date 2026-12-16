@@ -2,31 +2,19 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { ENVS, appDir, outDir } from "../scripts/synth-ci.mjs";
-import { coreTags, validateInstanceConfig, type InstanceConfig } from "../lib/config/instance-config";
+import { ENVS, outDir } from "../scripts/synth-ci.mjs";
+import { coreTags, validateInstanceConfig } from "../lib/config/instance-config";
+import { configFor, loadGenericInstances, templatesIn, type Resource } from "./variant-synth";
 
-type Resource = { Type: string; Properties?: any };
 type Tag = { Key?: string; Value?: string; key?: string; value?: string };
 
-let instances: InstanceConfig[];
-beforeAll(async () => {
-  instances = (await import(path.join(appDir, "config", "instances.ts"))).instances;
-});
-
-const configFor = (env: keyof typeof ENVS) => instances.find((i) => i.aws.environment === ENVS[env].ENVIRONMENT)!;
+beforeAll(loadGenericInstances);
 
 const tagMap = (tags: Tag[] | Record<string, string>): Record<string, string> =>
   Array.isArray(tags) ? Object.fromEntries(tags.map((t) => [t.Key ?? t.key, t.Value ?? t.value])) : tags;
 
-function templates(env: keyof typeof ENVS): Record<string, Record<string, Resource>> {
-  const dir = outDir(env);
-  return Object.fromEntries(
-    fs
-      .readdirSync(dir)
-      .filter((f) => f.endsWith(".template.json"))
-      .map((f) => [f, JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")).Resources ?? {}])
-  );
-}
+const templates = (env: keyof typeof ENVS): Record<string, Record<string, Resource>> =>
+  Object.fromEntries(Object.entries(templatesIn(outDir(env))).map(([f, t]) => [f, JSON.parse(t).Resources ?? {}]));
 
 for (const env of Object.keys(ENVS) as (keyof typeof ENVS)[]) {
   describe(`${env} tags`, () => {

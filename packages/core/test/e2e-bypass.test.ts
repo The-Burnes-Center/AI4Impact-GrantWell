@@ -1,30 +1,13 @@
 // The e2e Turnstile bypass must never reach prod. Checked on the synthesized templates, with the dev
 // side asserted too so the prod check can't pass because nothing was ever wired.
-import * as fs from "node:fs";
-import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { ENVS, appDir, outDir } from "../scripts/synth-ci.mjs";
+import { ENVS, outDir } from "../scripts/synth-ci.mjs";
 import { validateInstanceConfig, type InstanceConfig } from "../lib/config/instance-config";
+import { configFor, loadGenericInstances, resourceListIn, templatesIn } from "./variant-synth";
 
-type Resource = { Type: string; Properties?: any };
+beforeAll(loadGenericInstances);
 
-let instances: InstanceConfig[];
-beforeAll(async () => {
-  instances = (await import(path.join(appDir, "config", "instances.ts"))).instances;
-});
-
-const configFor = (env: keyof typeof ENVS) => instances.find((i) => i.aws.environment === ENVS[env].ENVIRONMENT)!;
-
-function templateTexts(env: keyof typeof ENVS): string[] {
-  const dir = outDir(env);
-  return fs
-    .readdirSync(dir)
-    .filter((f) => f.endsWith(".template.json"))
-    .map((f) => fs.readFileSync(path.join(dir, f), "utf8"));
-}
-
-const resources = (env: keyof typeof ENVS): Resource[] =>
-  templateTexts(env).flatMap((t) => Object.values(JSON.parse(t).Resources ?? {}) as Resource[]);
+const resources = (env: keyof typeof ENVS) => resourceListIn(outDir(env));
 
 const functions = (env: keyof typeof ENVS) => resources(env).filter((r) => r.Type === "AWS::Lambda::Function");
 
@@ -54,7 +37,7 @@ describe("prod template", () => {
   });
 
   it("never names the bypass parameter or a test address, so no IAM grant either", () => {
-    for (const text of templateTexts("prod")) {
+    for (const text of Object.values(templatesIn(outDir("prod")))) {
       expect(text).not.toContain("e2e/turnstile-bypass");
       expect(text).not.toContain("grantwell.invalid");
     }

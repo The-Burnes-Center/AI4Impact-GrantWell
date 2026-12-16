@@ -6,7 +6,7 @@
  *
  * The grant, artifact and user-document buckets, the draft and draft-generation-jobs tables
  * and the Bedrock inference profile stay in the parent: they are shared with functions
- * outside this stack or their physical identity must survive this refactor.
+ * outside this stack.
  *
  * The draft editor API handler and the draft version writer stay in the parent too:
  * the first is an API Gateway integration target, the second binds a DynamoDB stream
@@ -15,7 +15,7 @@
 
 import * as cdk from "aws-cdk-lib";
 import { Construct } from "constructs";
-import * as path from "path";
+import { nodeFunction } from "./node-function";
 
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as logs from "aws-cdk-lib/aws-logs";
@@ -43,10 +43,9 @@ export interface DraftGenerationStackProps extends cdk.NestedStackProps {
   readonly sonnetDraftProfileArn: string;
   /** Holds each document's per-grant relevance verdict; a section step checks a document that has none. */
   readonly userDocumentTable: Table;
-  readonly haikuDocCheckProfileArn: string;
+  /** Haiku profile for the document relevance check and the plan step's check of which sections have material. */
+  readonly haikuNofoProfileArn: string;
   readonly stateEnv: Record<string, string>;
-  /** Haiku profile for the plan step's check of which sections have material. */
-  readonly haikuDraftPlanProfileArn: string;
   /** Assemble gives back the day's application when a draft had nothing to write from. */
   readonly dailyUsageTable: Table;
 }
@@ -58,28 +57,20 @@ export class DraftGenerationStack extends cdk.NestedStack {
   constructor(scope: Construct, id: string, props: DraftGenerationStackProps) {
     super(scope, id, props);
 
-    const draftPrepareFunction = new lambda.Function(
-      this,
-      "DraftPrepareFunction",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "draft-pipeline/prepare")
-        ),
-        handler: "index.handler",
-        layers: [props.jsSharedLayer],
-        environment: {
-          BUCKET: props.ffioNofosBucket.bucketName,
-          ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-          DRAFT_GENERATION_JOBS_TABLE_NAME: props.draftGenerationJobsTable.tableName,
-        },
-        timeout: cdk.Duration.seconds(60),
-        memorySize: 256,
-        logGroup: new logs.LogGroup(this, "DraftPrepareFunctionLogGroup", {
-          retention: logs.RetentionDays.THREE_MONTHS,
-        }),
-      }
-    );
+    const draftPrepareFunction = nodeFunction(this, "DraftPrepareFunction", {
+      dir: "draft-pipeline/prepare",
+      sharedLayer: props.jsSharedLayer,
+      environment: {
+        BUCKET: props.ffioNofosBucket.bucketName,
+        ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
+        DRAFT_GENERATION_JOBS_TABLE_NAME: props.draftGenerationJobsTable.tableName,
+      },
+      timeout: cdk.Duration.seconds(60),
+      memorySize: 256,
+      logGroup: new logs.LogGroup(this, "DraftPrepareFunctionLogGroup", {
+        retention: logs.RetentionDays.THREE_MONTHS,
+      }),
+    });
 
     draftPrepareFunction.addToRolePolicy(
       s3ReadOnlyPolicy(props.ffioNofosBucket.bucketArn)
@@ -91,36 +82,28 @@ export class DraftGenerationStack extends cdk.NestedStack {
       dynamoUpdateItemPolicy(props.draftGenerationJobsTable.tableArn)
     );
 
-    const draftGenerateSectionFunction = new lambda.Function(
-      this,
-      "DraftGenerateSectionFunction",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "draft-pipeline/generate-section")
-        ),
-        handler: "index.handler",
-        layers: [props.jsSharedLayer],
-        environment: {
-          SONNET_MODEL_ID: props.sonnetDraftProfileArn,
-          ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-          BUCKET: props.ffioNofosBucket.bucketName,
-          USER_DOCUMENTS_BUCKET: props.userDocumentsBucket.bucketName,
-          DRAFT_GENERATION_JOBS_TABLE_NAME: props.draftGenerationJobsTable.tableName,
-          USER_DOCUMENT_TABLE_NAME: props.userDocumentTable.tableName,
-          DOC_CHECK_MODEL_ID: props.haikuDocCheckProfileArn,
-          ...props.stateEnv,
-          MATCH_MODEL_ID: props.haikuDraftPlanProfileArn,
-          DRAFT_TABLE_NAME: props.draftTable.tableName,
-        },
-        timeout: cdk.Duration.minutes(5),
-        // Holds the grant text, the applicant's PDFs (up to 20 MB) and their base64 request body at once.
-        memorySize: 1024,
-        logGroup: new logs.LogGroup(this, "DraftGenerateSectionFunctionLogGroup", {
-          retention: logs.RetentionDays.THREE_MONTHS,
-        }),
-      }
-    );
+    const draftGenerateSectionFunction = nodeFunction(this, "DraftGenerateSectionFunction", {
+      dir: "draft-pipeline/generate-section",
+      sharedLayer: props.jsSharedLayer,
+      environment: {
+        SONNET_MODEL_ID: props.sonnetDraftProfileArn,
+        ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
+        BUCKET: props.ffioNofosBucket.bucketName,
+        USER_DOCUMENTS_BUCKET: props.userDocumentsBucket.bucketName,
+        DRAFT_GENERATION_JOBS_TABLE_NAME: props.draftGenerationJobsTable.tableName,
+        USER_DOCUMENT_TABLE_NAME: props.userDocumentTable.tableName,
+        DOC_CHECK_MODEL_ID: props.haikuNofoProfileArn,
+        ...props.stateEnv,
+        MATCH_MODEL_ID: props.haikuNofoProfileArn,
+        DRAFT_TABLE_NAME: props.draftTable.tableName,
+      },
+      timeout: cdk.Duration.minutes(5),
+      // Holds the grant text, the applicant's PDFs (up to 20 MB) and their base64 request body at once.
+      memorySize: 1024,
+      logGroup: new logs.LogGroup(this, "DraftGenerateSectionFunctionLogGroup", {
+        retention: logs.RetentionDays.THREE_MONTHS,
+      }),
+    });
 
     draftGenerateSectionFunction.addToRolePolicy(
       bedrockInvokePolicy()
@@ -145,28 +128,20 @@ export class DraftGenerationStack extends cdk.NestedStack {
       draftGenerateSectionFunction.addToRolePolicy(s3ReadOnlyPolicy(bucket.bucketArn));
     }
 
-    const draftAssembleFunction = new lambda.Function(
-      this,
-      "DraftAssembleFunction",
-      {
-        runtime: lambda.Runtime.NODEJS_24_X,
-        code: lambda.Code.fromAsset(
-          path.join(__dirname, "draft-pipeline/assemble")
-        ),
-        handler: "index.handler",
-        layers: [props.jsSharedLayer],
-        environment: {
-          DRAFT_GENERATION_JOBS_TABLE_NAME: props.draftGenerationJobsTable.tableName,
-          DRAFT_TABLE_NAME: props.draftTable.tableName,
-          DAILY_USAGE_TABLE_NAME: props.dailyUsageTable.tableName,
-        },
-        timeout: cdk.Duration.seconds(30),
-        memorySize: 128,
-        logGroup: new logs.LogGroup(this, "DraftAssembleFunctionLogGroup", {
-          retention: logs.RetentionDays.THREE_MONTHS,
-        }),
-      }
-    );
+    const draftAssembleFunction = nodeFunction(this, "DraftAssembleFunction", {
+      dir: "draft-pipeline/assemble",
+      sharedLayer: props.jsSharedLayer,
+      environment: {
+        DRAFT_GENERATION_JOBS_TABLE_NAME: props.draftGenerationJobsTable.tableName,
+        DRAFT_TABLE_NAME: props.draftTable.tableName,
+        DAILY_USAGE_TABLE_NAME: props.dailyUsageTable.tableName,
+      },
+      timeout: cdk.Duration.seconds(30),
+      memorySize: 128,
+      logGroup: new logs.LogGroup(this, "DraftAssembleFunctionLogGroup", {
+        retention: logs.RetentionDays.THREE_MONTHS,
+      }),
+    });
 
     draftAssembleFunction.addToRolePolicy(
       new iam.PolicyStatement({

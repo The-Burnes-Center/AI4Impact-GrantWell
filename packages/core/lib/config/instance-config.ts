@@ -461,6 +461,11 @@ export function queueEmailRecipientsParameter(config: InstanceConfig): string {
   return `/${monitoringPrefix(config)}/queue-email/recipients`;
 }
 
+/** SES configuration sets are account+region scoped, so each deployment names its own. */
+export function sesConfigurationSetName(config: InstanceConfig, purpose: "auth" | "digest"): string {
+  return `${config.aws.environment}-${purpose}`;
+}
+
 export function processingQueueEmailEnabled(config: InstanceConfig): boolean {
   return config.notifications?.processingQueueEmail === true && sesEmail(config) !== undefined;
 }
@@ -475,7 +480,6 @@ export function monitoringPrefix(config: InstanceConfig): string {
   return `grantwell-${config.id}`;
 }
 
-/** [{code,name}] so handlers get both membership checks and display names from one env var. */
 /** The Region question's choices; empty when the deployment asks none. */
 export function regions(config: InstanceConfig): string[] {
   return config.regions ?? [];
@@ -502,6 +506,7 @@ export function stateSites(config: InstanceConfig): StateSite[] {
   return config.stateSites ?? [];
 }
 
+/** [{code,name}] so handlers get both membership checks and display names from one env var. */
 export function supportedStatesEnv(config: InstanceConfig): string {
   return JSON.stringify(config.states.map((s) => ({ code: s.code, name: s.name })));
 }

@@ -9,9 +9,6 @@ const states: UsState[] = [
   { code: "RI", name: "Rhode Island" },
 ];
 
-// What both live collections were created with; their tags can't change.
-const collectionTags = { Environment: "DEV", Project: "GrantWell" };
-
 export const instances: InstanceConfig[] = [
   {
     id: "generic-prod",
@@ -23,8 +20,6 @@ export const instances: InstanceConfig[] = [
       stackName: "grantwell-staging",
       environment: "grantwell-staging",
       cognitoDomainPrefix: "gw-auth-grantwell-staging",
-      knowledgeBaseIndexName: "knowledge-base-index-grantwell-staging",
-      collectionTags,
     },
     siteUrl: "https://grantwell.us",
     customDomain: {
@@ -51,8 +46,6 @@ export const instances: InstanceConfig[] = [
       stackName: "grantwell-burnes-staging",
       environment: "grantwell-burnes-staging",
       cognitoDomainPrefix: "gw-auth-grantwell-burnes-staging",
-      knowledgeBaseIndexName: "knowledge-base-index-grantwell-burnes-staging",
-      collectionTags,
     },
     siteUrl: "https://dghmgwzg4jiug.cloudfront.net",
     auth: { mfaRequired: false },
