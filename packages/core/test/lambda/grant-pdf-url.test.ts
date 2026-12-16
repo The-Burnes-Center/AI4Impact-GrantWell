@@ -161,7 +161,7 @@ describe("grant PDF URLs", () => {
     }
   });
 
-  it("asks for the grant", async () => {
+  it("answers 400 when no grant is named", async () => {
     expect((await pdf(undefined)).statusCode).toBe(400);
   });
 

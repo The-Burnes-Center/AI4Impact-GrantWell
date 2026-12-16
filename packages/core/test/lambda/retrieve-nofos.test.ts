@@ -24,24 +24,11 @@ vi.mock("@aws-sdk/client-dynamodb", () => ({
   QueryCommand: class {
     constructor(public input: any) {}
   },
-  ScanCommand: class {
-    constructor(public input: any) {}
-  },
 }));
 vi.mock("@aws-sdk/util-dynamodb", () => ({ marshall: (x: any) => x, unmarshall: (x: any) => x }));
 vi.mock("grantwell-shared", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  artifactsBucket: () => "grant-artifacts",
   resolveCallerScope: () => ({ role: "user", state: "MA" }),
-}));
-vi.mock("@aws-sdk/client-s3", () => ({
-  S3Client: class {
-    async send() {
-      return {};
-    }
-  },
-  ListObjectsV2Command: class {},
-  GetObjectCommand: class {},
 }));
 
 let handler: (event: any) => Promise<{ statusCode: number; body: string }>;
@@ -49,7 +36,7 @@ beforeAll(async () => {
   process.env.NOFO_METADATA_TABLE_NAME = "nofos";
   process.env.ENABLE_DYNAMODB_CACHE = "true";
   process.env.SUPPORTED_STATES = JSON.stringify([{ code: "MA", name: "Massachusetts" }]);
-  ({ handler } = await import("../lib/chatbot-api/functions/landing-page/retrieve-nofos/index.mjs"));
+  ({ handler } = await import("../../lib/chatbot-api/functions/landing-page/retrieve-nofos/index.mjs"));
 });
 
 const request = { requestContext: { authorizer: { jwt: { claims: { "custom:role": '["User"]', "custom:state": "MA" } } } } };

@@ -1,6 +1,4 @@
 /**
- * Draft Pipeline - Assemble Lambda
- *
  * Final step: merges per-section results, determines the overall job status,
  * and writes the final state to DDB. Sections are keyed by id. A section the
  * user saved after the job was created keeps the user's text: the editor is
@@ -19,11 +17,10 @@ import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { DynamoDBClient, UpdateItemCommand, GetItemCommand } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { normalizeApplicationSections } from 'grantwell-shared';
+import { NO_MATERIAL_MESSAGE, normalizeApplicationSections } from 'grantwell-shared';
 
 const MAX_DRAFT_WRITE_ATTEMPTS = 3;
 const AI_SWAP_LIMIT_BYTES = 350 * 1024;
-const NO_MATERIAL_MESSAGE = "Add your project basics or answer some questions first; GrantWell needs something to write from.";
 
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1' });
 
@@ -32,7 +29,7 @@ export const handler = async (event) => {
   const sectionResults = [...(event.warmResults || []), ...(event.sectionResults || []), ...(event.summaryResults || [])];
   const runIds = (event.sections || []).map((s) => s.id);
 
-  console.log(`Assemble: job ${jobId} (session ${sessionId}), ${sectionResults?.length ?? 0} results`);
+  console.log(`Assemble: job ${jobId} (session ${sessionId}), ${sectionResults.length} results`);
 
   if (event.noMaterial) {
     console.log(`Assemble: job ${jobId} had nothing to write from; no section drafted`);
@@ -49,7 +46,7 @@ export const handler = async (event) => {
   const failedSections = [];
   let completedCount = 0;
 
-  for (const result of sectionResults || []) {
+  for (const result of sectionResults) {
     const sectionId = result.sectionId || result.sectionName;
     const content = generatedSections[sectionId];
     if (result.status === 'skipped') continue;
@@ -66,7 +63,6 @@ export const handler = async (event) => {
     runIds,
   };
 
-  // Determine final status
   let status;
   // A run whose only results are summaries left empty still finished.
   if (completedCount === 0 && (failedSections.length > 0 || sectionResults.length === 0)) {
@@ -93,8 +89,6 @@ export const handler = async (event) => {
     sectionsFailed: failedSections.length,
   };
 };
-
-// ── Helpers ──────────────────────────────────────────────────────────
 
 async function fetchJob(jobId) {
   const tableName = process.env.DRAFT_GENERATION_JOBS_TABLE_NAME;
@@ -216,7 +210,6 @@ async function finalizeJob(jobId, sections, status, failedSections, extra = {}) 
       updates.failedSections = failedSections;
     }
 
-    // Build dynamic update expression
     const updateExpressions = [];
     const expressionAttributeValues = {};
     const expressionAttributeNames = {};

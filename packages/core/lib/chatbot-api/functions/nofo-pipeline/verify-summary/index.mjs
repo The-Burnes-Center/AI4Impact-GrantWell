@@ -6,31 +6,15 @@
  */
 
 import { S3Client } from "@aws-sdk/client-s3";
-import { artifactDirOf, isMissingObject, putArtifact, readArtifactText, sourceVersionMetadata } from "grantwell-shared";
-import { readRawText } from "../shared/s3.mjs";
+import { artifactDirOf, putArtifact, sourceVersionMetadata } from "grantwell-shared";
+import { readOptional, readRawText } from "../shared/s3.mjs";
+import { safeJsonParse } from "../shared/json.mjs";
 import { updateProcessingStatus } from "../shared/status.mjs";
 import { CITATIONS_FILE } from "../shared/cite.mjs";
-import { PAGE_MAP_FILE, usablePageStarts } from "../extract-text/page-map.mjs";
+import { PAGE_MAP_FILE, pageStartsFrom } from "../extract-text/page-map.mjs";
 import { verifyRequirements } from "../shared/verify-requirements.mjs";
 
 const s3 = new S3Client();
-
-async function readOptional(key) {
-  try {
-    return await readArtifactText(s3, key);
-  } catch (error) {
-    if (isMissingObject(error)) return null;
-    throw error;
-  }
-}
-
-const parseOrNull = (text) => {
-  try {
-    return text ? JSON.parse(text) : null;
-  } catch {
-    return null;
-  }
-};
 
 export const handler = async (event) => {
   const { nofoName, s3Bucket, rawTextKey, documentKey, documentVersionId, mergedSummary } = event;
@@ -44,15 +28,12 @@ export const handler = async (event) => {
     readOptional(`${dir}${PAGE_MAP_FILE}`),
     readOptional(`${nofoName}/${CITATIONS_FILE}`),
   ]);
-  let pageStarts = null;
-  try {
-    pageStarts = mapText ? usablePageStarts(JSON.parse(mapText), rawText) : null;
-  } catch {}
+  const pageStarts = pageStartsFrom(mapText, rawText);
 
   const result = await verifyRequirements({ nofoName, summary: mergedSummary, rawText, pageStarts });
 
   if (result.citationsFile) {
-    const approval = parseOrNull(existingText)?.approval;
+    const approval = safeJsonParse(existingText)?.approval;
     const file = { ...result.citationsFile, ...(approval && { approval }) };
     await putArtifact(s3, `${dir}${CITATIONS_FILE}`, JSON.stringify(file), "application/json", sourceVersionMetadata(documentVersionId));
   }

@@ -16,7 +16,7 @@ export const handler = async (event) => {
   );
 
   let reason = null;
-  if (missingSections.length === 4) {
+  if (missingSections.length === SUMMARY_ARRAY_FIELDS.length) {
     reason = "incomplete_document";
   } else if (missingSections.length >= 3) {
     reason = "mostly_empty";
@@ -122,7 +122,7 @@ function buildAdminGuidance(reason, context) {
     case "mostly_empty":
       guidance.title = "Document extraction found almost no content";
       guidance.message =
-        `The extraction for "${nofoName}" found content in only ${4 - emptyCategories.length} of 4 categories. ` +
+        `The extraction for "${nofoName}" found content in only ${SUMMARY_ARRAY_FIELDS.length - emptyCategories.length} of 4 categories. ` +
         `Missing: ${missingList}. The document may be incomplete, a partial draft, or in an unusual format. ` +
         `Please reject this entry and upload the correct complete document below.`;
       guidance.actions = [

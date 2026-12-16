@@ -19,36 +19,24 @@ import {
 import { Readable } from "node:stream";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { BASE_ENV, claims as as, loadHandler, post, stubEnv } from "./handler-harness";
 
 const ddb = mockClient(DynamoDBClient);
 const s3 = mockClient(S3Client);
 
 const ENV = {
-  AWS_REGION: "us-east-1",
-  AWS_ACCESS_KEY_ID: "AKIDEXAMPLE",
-  AWS_SECRET_ACCESS_KEY: "example",
+  ...BASE_ENV,
   BUCKET: "nofos-bucket",
   ARTIFACTS_BUCKET: "grant-artifacts",
   NOFO_METADATA_TABLE_NAME: "nofos",
   REVIEW_TABLE_NAME: "reviews",
   ENABLE_DYNAMODB_CACHE: "true",
-  SUPPORTED_STATES: JSON.stringify([{ code: "MA", name: "Massachusetts" }, { code: "NY", name: "New York" }]),
 };
 
-const stubEnv = () => {
-  for (const [k, v] of Object.entries(ENV)) vi.stubEnv(k, v);
-};
-
-async function load(path: string) {
-  vi.unstubAllEnvs();
-  stubEnv();
-  vi.resetModules();
-  const [dir, name] = path.split("/");
-  return (await import(`../../lib/chatbot-api/functions/${dir}/${name}/index.mjs`)).handler;
-}
+const load = (path: string) => loadHandler(path, ENV);
 
 const shared = async () => {
-  stubEnv();
+  stubEnv(ENV);
   return import("grantwell-shared");
 };
 
@@ -80,15 +68,6 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
-const as = (roles: string[], state = "") => ({
-  "custom:role": JSON.stringify(roles),
-  ...(state ? { "custom:state": state } : {}),
-});
-const post = (claims: Record<string, string>, body: Record<string, unknown>, path = "/") => ({
-  rawPath: path,
-  requestContext: { http: { method: "POST", path }, authorizer: { jwt: { claims } } },
-  body: JSON.stringify(body),
-});
 const touchedS3 = () =>
   s3.commandCalls(CopyObjectCommand).length + s3.commandCalls(DeleteObjectCommand).length + s3.commandCalls(DeleteObjectsCommand).length;
 
@@ -177,6 +156,19 @@ describe("renaming a grant", () => {
       const puts = s3.commandCalls(PutObjectCommand).map((c) => c.args[0].input.Key);
       expect(puts.every((k) => k!.startsWith(`${newName}/`))).toBe(true);
     }
+  });
+
+  it("names each source key exactly, spaces and URL-reserved characters included", async () => {
+    for (const oldName of ["Mine Grant", "Q&A? #1 + 50%"]) {
+      s3.resetHistory();
+      rows[oldName] = { nofo_name: oldName, scope: "state", state: "MA", status: "active" };
+      objects["nofos-bucket"] = [`${oldName}/NOFO-File-PDF`];
+      const res = await (await load("landing-page/nofo-rename"))(post(as(["Admin"], "MA"), { oldName, newName: "Renamed" }));
+      expect(res.statusCode).toBe(200);
+      const sources = s3.commandCalls(CopyObjectCommand).map((c) => c.args[0].input.CopySource);
+      expect(sources).toEqual([`nofos-bucket/${encodeURIComponent(oldName)}/NOFO-File-PDF`]);
+    }
+    expect(encodeURIComponent("Q&A? #1 + 50%")).toBe("Q%26A%3F%20%231%20%2B%2050%25");
   });
 
   it("refuses a name whose folder already has files, copying nothing", async () => {

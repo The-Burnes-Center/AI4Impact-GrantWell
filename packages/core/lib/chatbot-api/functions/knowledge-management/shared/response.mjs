@@ -1,8 +1,3 @@
-/**
- * Shared HTTP response builders for user-document Lambdas.
- * All responses include CORS headers and JSON-stringified bodies.
- */
-
 const CORS_HEADERS = { 'Access-Control-Allow-Origin': '*' };
 
 export function success(body) {
@@ -32,6 +27,22 @@ export function unauthorized(message = 'User not authenticated') {
 export function forbidden(message) {
   return {
     statusCode: 403,
+    headers: CORS_HEADERS,
+    body: JSON.stringify({ message }),
+  };
+}
+
+export function notFound(message) {
+  return {
+    statusCode: 404,
+    headers: CORS_HEADERS,
+    body: JSON.stringify({ message }),
+  };
+}
+
+export function conflict(message) {
+  return {
+    statusCode: 409,
     headers: CORS_HEADERS,
     body: JSON.stringify({ message }),
   };

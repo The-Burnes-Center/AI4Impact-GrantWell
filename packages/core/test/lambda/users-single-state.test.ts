@@ -51,7 +51,7 @@ beforeAll(async () => {
   process.env.USER_POOL_ID = "us-east-1_test";
   process.env.SUPPORTED_STATES = JSON.stringify([{ code: "MA" }]);
   process.env.SINGLE_STATE = "MA";
-  ({ handler } = await import("../lib/chatbot-api/functions/user-management/users/index.mjs"));
+  ({ handler } = await import("../../lib/chatbot-api/functions/user-management/users/index.mjs"));
 });
 
 beforeEach(() => {

@@ -1,8 +1,4 @@
-"""
-This Lambda function handles session management for the chatbot application.
-It supports creating, retrieving, updating, and deleting sessions stored in a DynamoDB table.
-The function also lists sessions by user ID and deletes all sessions for a user.
-"""
+"""Chat sessions API: chats and their turns (read a page at a time), document selections, and the user's chat list."""
 
 import os
 import boto3
@@ -12,13 +8,12 @@ from datetime import datetime
 from boto3.dynamodb.conditions import Key, Attr
 from pydantic import ValidationError
 from shared.models import SessionOperationRequest, parse_lambda_event_body
+from shared.api_gateway import caller_from_event, json_response, unauthorized_response
+from shared.document_keys import own_document_keys
 
-# Retrieve DynamoDB table name from environment variables
 DDB_TABLE_NAME = os.environ["DDB_TABLE_NAME"]
 
-# Initialize a DynamoDB resource using boto3 with a specific AWS region
 dynamodb = boto3.resource("dynamodb", region_name=os.environ.get("AWS_REGION", "us-east-1"))
-# Connect to the specified DynamoDB table
 table = dynamodb.Table(DDB_TABLE_NAME)
 
 # A chat is a header item (keyed by its session_id) plus one item per turn, keyed
@@ -269,10 +264,6 @@ def update_session(session_id, user_id, new_chat_entry, title=None, document_ide
             'body': 'An unexpected error occurred while updating the session.'
         }
 
-def _json(status, body):
-    return {'statusCode': status, 'headers': {'Access-Control-Allow-Origin': '*'}, 'body': json.dumps(body)}
-
-
 def get_document_keys(session_id, user_id):
     """The chat's selected library documents. null with exists=true is a chat from before the
     library, which reads its grant's old folder; exists=false is a chat not saved yet (a new one)."""
@@ -280,20 +271,19 @@ def get_document_keys(session_id, user_id):
         Key={'user_id': user_id, 'session_id': session_id}, ProjectionExpression='document_keys, session_id'
     ).get('Item')
     if not item:
-        return _json(200, {'document_keys': None, 'exists': False})
-    return _json(200, {'document_keys': item.get('document_keys'), 'exists': True})
+        return json_response(200, {'document_keys': None, 'exists': False}, content_type=False)
+    return json_response(200, {'document_keys': item.get('document_keys'), 'exists': True}, content_type=False)
 
 
 def set_document_keys(session_id, user_id, document_keys, owner):
     """Store the selection, creating a bare header if the chat isn't saved yet; add_session keeps it."""
-    keys = [k for k in dict.fromkeys(document_keys)
-            if isinstance(k, str) and k.startswith(f"{owner}/") and not any(s in ('.', '..') for s in k.split('/'))]
+    keys = own_document_keys(document_keys, owner)
     table.update_item(
         Key={'user_id': user_id, 'session_id': session_id},
         UpdateExpression='SET document_keys = :k',
         ExpressionAttributeValues={':k': keys},
     )
-    return _json(200, {'document_keys': keys})
+    return json_response(200, {'document_keys': keys}, content_type=False)
 
 
 # Turns go first so a failed delete leaves the chat listed and the user can retry.
@@ -328,37 +318,26 @@ def delete_session(session_id, user_id):
         "deleted": True
     }
 
-# Define a function to delete all sessions for a user from the DynamoDB table
 def delete_user_sessions(user_id):
     try:
-        # Fetch all sessions associated with the given user_id. This function should return a list of session dictionaries.
         sessions = list_sessions_by_user_id(user_id)
-        ret_value = []  # Initialize a list to hold the results of the deletion attempts.
+        ret_value = []
 
-        # Iterate through each session fetched from the database.
         for session in sessions:
-            # Attempt to delete each session and capture the result.
             result = delete_session(session["SessionId"], user_id)
-            # Append the result of the deletion attempt to the ret_value list. 
-            # This includes the session ID and whether the deletion was successful.
             ret_value.append({"id": session["SessionId"], "deleted": result["deleted"]})
 
-        # Return a list of dictionaries, each containing the session ID and deletion result.
         return ret_value
 
     except Exception as error:
-        # Handle any unexpected errors that might occur during the process.
-        # Return a list containing a single dictionary with an error message.
         return [{"error": str(error)}]
 
-# Define a function to list sessions by user ID from the DynamoDB table
 def list_sessions_by_user_id(user_id, document_identifier=None, limit=15):
-    items = []  # Initialize an empty list to store the fetched session items
+    items = []
 
     try:
-        last_evaluated_key = None  # Initialize the key to control the pagination loop
+        last_evaluated_key = None
 
-        # Keep fetching until we have 15 items or there are no more items to fetch
         while len(items) < limit:
             query_params = {
                 'IndexName': 'TimeIndex',
@@ -378,13 +357,12 @@ def list_sessions_by_user_id(user_id, document_identifier=None, limit=15):
 
             items.extend(response.get("Items", []))
 
-            last_evaluated_key = response.get("LastEvaluatedKey")  # Update the pagination key
-            if not last_evaluated_key:  # Break the loop if there are no more items to fetch
+            last_evaluated_key = response.get("LastEvaluatedKey")
+            if not last_evaluated_key:
                 break
 
     except ClientError as error:
         print("Caught error: DynamoDB error - could not list user sessions")
-        # More detailed client error handling based on DynamoDB error codes
         error_code = error.response['Error']['Code']
         if error_code == "ResourceNotFoundException":
             return {
@@ -395,51 +373,46 @@ def list_sessions_by_user_id(user_id, document_identifier=None, limit=15):
         elif error_code == "ProvisionedThroughputExceededException":
             return {
                 'statusCode': 429,
-                'headers': {'Access-Control-Allow-Origin': '*'},  # CORS header allowing access from any domain
+                'headers': {'Access-Control-Allow-Origin': '*'},
                 'body': "Request limit exceeded"
             }
         elif error_code == "ValidationException":
             return {
                 'statusCode': 400,
-                'headers': {'Access-Control-Allow-Origin': '*'},  # CORS header allowing access from any domain
+                'headers': {'Access-Control-Allow-Origin': '*'},
                 'body': "Invalid input parameters"
             }
         else:
             return {
                 'statusCode': 500,
-                'headers': {'Access-Control-Allow-Origin': '*'},  # CORS header allowing access from any domain
+                'headers': {'Access-Control-Allow-Origin': '*'},
                 'body': "Internal server error"
             }
     except KeyError as key_error:
         print("Caught error: DynamoDB error - could not list user sessions")
-        # Handle errors that might occur if expected keys are missing in the response
         return {
             'statusCode': 500,
-            'headers': {'Access-Control-Allow-Origin': '*'},  # CORS header allowing access from any domain
+            'headers': {'Access-Control-Allow-Origin': '*'},
             'body': f"Key error: {str(key_error)}"
         }
     except Exception as general_error:
         print("Caught error: DynamoDB error - could not list user sessions")
-        # Generic error handling for any other unforeseen errors
         return {
             'statusCode': 500,
-            'headers': {'Access-Control-Allow-Origin': '*'},  # CORS header allowing access from any domain
+            'headers': {'Access-Control-Allow-Origin': '*'},
             'body': json.dumps(f"An unexpected error occurred: {str(general_error)}")
         }
 
-    # Sort the items by 'time_stamp' in descending order to ensure the latest sessions appear first
     sorted_items = sorted(items, key=lambda x: x['time_stamp'], reverse=True)
     sorted_items = list(map(lambda x: {"time_stamp": x["time_stamp"], "session_id": x["session_id"], "title": x["title"].strip(), "document_identifier": x.get("document_identifier", "")}, sorted_items))
 
-    # Prepare the HTTP response object with a status code, headers, and body
     response = {
-        'statusCode': 200,  # HTTP status code indicating a successful operation
-        'headers': {'Access-Control-Allow-Origin': '*'},  # CORS header allowing access from any domain
-        'body': json.dumps(sorted_items)  # Convert the sorted list of items to JSON format for the response body
+        'statusCode': 200,
+        'headers': {'Access-Control-Allow-Origin': '*'},
+        'body': json.dumps(sorted_items)
     }
-    return response  # Return the response object
+    return response
 
-# Main Lambda handler function
 def lambda_handler(event, context):
     try:
         # When invoked through API Gateway, the caller is identified by the JWT
@@ -452,34 +425,13 @@ def lambda_handler(event, context):
         authenticated_user_id = None
         document_owner = None
         if is_apigw_invocation:
-            try:
-                claims = request_context['authorizer']['jwt']['claims']
-                authenticated_user_id = claims['sub']
-                # Library keys start with the Cognito username, which can differ from sub.
-                document_owner = claims.get('cognito:username') or claims.get('username') or authenticated_user_id
-            except (KeyError, TypeError):
-                return {
-                    'statusCode': 401,
-                    'headers': {'Access-Control-Allow-Origin': '*'},
-                    'body': json.dumps({'error': 'Unauthorized: missing JWT claims'})
-                }
+            caller = caller_from_event(event)
+            if caller is None:
+                return unauthorized_response()
+            authenticated_user_id, document_owner, _claims, event = caller
 
-            # Inject the authenticated sub into the body so Pydantic validation
-            # sees a valid user_id even when the client omits or spoofs it.
-            if isinstance(event.get('body'), str):
-                try:
-                    body_data = json.loads(event['body'])
-                except json.JSONDecodeError:
-                    body_data = {}
-            else:
-                body_data = dict(event.get('body') or {})
-            body_data['user_id'] = authenticated_user_id
-            event = {**event, 'body': body_data}
-
-        # Parse and validate request using Pydantic
         request = parse_lambda_event_body(event, SessionOperationRequest)
 
-        # Extract validated fields
         operation = request.operation
         user_id = authenticated_user_id if is_apigw_invocation else request.user_id
         session_id = request.session_id
@@ -490,7 +442,6 @@ def lambda_handler(event, context):
         title = request.title or f"Chat on {str(datetime.now())}"
         document_identifier = request.document_identifier
 
-        # Route to appropriate operation handler
         if operation == 'add_session':
             return add_session(session_id, user_id, chat_history, title, new_chat_entry, document_identifier, request.document_keys)
         elif operation == 'get_document_keys':
@@ -516,7 +467,7 @@ def lambda_handler(event, context):
                 'body': json.dumps(f'Operation not found/allowed! Operation Sent: {operation}')
             }
     except ValidationError as e:
-        # A model-level validator reports loc=(), and an unguarded err['loc'][0] made that a 500.
+        # A model-level validator reports loc=().
         error_messages = [
             f"{err['loc'][0] if err.get('loc') else 'request'}: {err['msg']}" for err in e.errors()
         ]
@@ -529,17 +480,10 @@ def lambda_handler(event, context):
             })
         }
     except ValueError as e:
-        # Handle custom validation errors
         return {
             'statusCode': 400,
             'headers': {'Access-Control-Allow-Origin': '*'},
             'body': json.dumps({'error': str(e)})
-        }
-    except json.JSONDecodeError:
-        return {
-            'statusCode': 400,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'body': json.dumps('Invalid JSON in request body')
         }
     except Exception as e:
         print(f"Unexpected error: {str(e)}")

@@ -1,8 +1,4 @@
-/**
- * This Lambda function handles WebSocket connections for the chatbot application.
- * It answers user messages from the active grant's extracted text (or its summary) with Claude.
- * The function supports connecting, disconnecting, and handling default and custom routes.
- */
+/** WebSocket chat: answers a message from the active grant's extracted text (or its summary) with Claude. */
 
 import { ApiGatewayManagementApiClient, PostToConnectionCommand, DeleteConnectionCommand } from '@aws-sdk/client-apigatewaymanagementapi';
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
@@ -15,7 +11,6 @@ import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
 import { grantFolderName, loadSupportingDocuments, pdfContentBlocks, SKIP_REASONS } from "./supporting-documents.mjs";
 import { relevanceGate } from "./document-relevance.mjs";
 import { numberCitations, usablePageMap } from "./citations.mjs";
-import { sourceKeys } from "./fact-check.mjs";
 import { CHECK_MARKER, verifyAnswer } from "./verify.mjs";
 import { NEXT_SENTINEL, nextQuestions } from "./next-questions.mjs";
 import {
@@ -28,6 +23,7 @@ import {
   parseRoles,
   readGrantRow,
   scopeFromRoles,
+  sourceKeys,
 } from "grantwell-shared";
 
 const ENDPOINT = process.env.WEBSOCKET_API_ENDPOINT;
@@ -47,6 +43,8 @@ const REFUSAL_MESSAGE = "I can't help with that request.";
 const CUT_OFF_NOTICE = "This answer was cut off. Ask me to continue.";
 
 const ERROR_MESSAGE = "Something went wrong while answering. Try again in a moment.";
+
+const EOF_STREAM = "!<|EOF_STREAM|>!";
 
 // Medium effort runs up to ~20 s; this only bounds a hung call.
 const CHECK_TIMEOUT_MS = 60000;
@@ -176,14 +174,14 @@ async function readArtifact(bucket, key, { optional = false } = {}) {
 }
 
 /** Whether /grant-pdf can open this grant: the same object grant-pdf-url signs. */
-async function hasGrantPdf(nofoName) {
-  if (!process.env.BUCKET || !nofoName) return false;
+async function hasGrantPdf(grantName) {
+  if (!process.env.BUCKET || !grantName) return false;
   try {
-    await s3Client.send(new HeadObjectCommand({ Bucket: process.env.BUCKET, Key: `${nofoName}/NOFO-File-PDF` }));
+    await s3Client.send(new HeadObjectCommand({ Bucket: process.env.BUCKET, Key: `${grantName}/NOFO-File-PDF` }));
     return true;
   } catch (err) {
     if (!(err.name === "NotFound" || err.$metadata?.httpStatusCode === 404)) {
-      console.warn(`Could not check ${nofoName}/NOFO-File-PDF:`, err.name || err.message);
+      console.warn(`Could not check ${grantName}/NOFO-File-PDF:`, err.name || err.message);
     }
     return false;
   }
@@ -193,30 +191,30 @@ async function hasGrantPdf(nofoName) {
  * What the model answers from: the grant's extracted text, else its summary.json (no or empty
  * raw-text.txt, a read error, or over the budget), else null.
  */
-async function loadGrantSource(nofoName) {
-  if (!process.env.ARTIFACTS_BUCKET || !nofoName) return null;
-  const textKey = `${nofoName}/raw-text.txt`;
+async function loadGrantSource(grantName) {
+  if (!process.env.ARTIFACTS_BUCKET || !grantName) return null;
+  const textKey = `${grantName}/raw-text.txt`;
   const [{ text, bucket }, pageMapText] = await Promise.all([
     readGrantArtifact(textKey),
-    readArtifact(process.env.ARTIFACTS_BUCKET, `${nofoName}/raw-text-pages.json`, { optional: true }),
+    readArtifact(process.env.ARTIFACTS_BUCKET, `${grantName}/raw-text-pages.json`, { optional: true }),
   ]);
   if (text.trim() && text.length <= FULL_TEXT_MAX_CHARS) {
     let pageStarts = null;
     try {
       pageStarts = pageMapText.trim() ? usablePageMap(JSON.parse(pageMapText), text) : null;
     } catch {
-      console.warn(`${nofoName}/raw-text-pages.json is not valid JSON`);
+      console.warn(`${grantName}/raw-text-pages.json is not valid JSON`);
     }
-    return { kind: "fullText", text, title: nofoName, pageStarts, source: { title: "Grant document", uri: `s3://${bucket}/${textKey}` } };
+    return { kind: "fullText", text, title: grantName, pageStarts, source: { title: "Grant document", uri: `s3://${bucket}/${textKey}` } };
   }
   if (text.trim()) console.warn(`${textKey} is ${text.length} chars, over the ${FULL_TEXT_MAX_CHARS}-char budget`);
-  const summaryKey = `${nofoName}/summary.json`;
+  const summaryKey = `${grantName}/summary.json`;
   const summary = await readGrantArtifact(summaryKey);
   if (summary.text.trim()) {
-    console.warn(`Answering ${nofoName} from its summary`);
+    console.warn(`Answering ${grantName} from its summary`);
     return { kind: "summary", text: summary.text, source: { title: "Grant summary", uri: `s3://${summary.bucket}/${summaryKey}` } };
   }
-  console.warn(`No raw-text.txt or summary.json for ${nofoName}`);
+  console.warn(`No raw-text.txt or summary.json for ${grantName}`);
   return null;
 }
 
@@ -306,16 +304,11 @@ async function loadApplicantDocuments(userId, documentIdentifier, documentKeys, 
   }
 }
 
-/**
- * Answers one chat message from the grant's text (or summary) and saves the turn.
- *
- * @param {string} id - The connection ID.
- * @param {object} requestJSON - The request JSON containing user data and message.
- */
+/** Answers one chat message from the grant's text (or summary) and saves the turn. */
 const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
   try {
     const data = requestJSON.data;
-    let userMessage = data.userMessage;
+    const userMessage = data.userMessage;
     // The WebSocket Lambda authorizer authenticates the principal at $connect
     // and propagates the user's sub via authorizer context. Trust that value
     // rather than data.user_id from the message body, which a connected client
@@ -330,23 +323,15 @@ const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
 
     const validName = Boolean(grantName) && !grantNameProblem(grantName);
 
-    const [callerScope, nofoRow] = await Promise.all([
+    const [callerScope, grantRow] = await Promise.all([
       resolveUserScope(userId),
       validName ? readGrantRow(process.env.NOFO_METADATA_TABLE_NAME, grantName) : null,
     ]);
     const userState = callerScope.state;
 
-    if (grantName && !(validName && canViewGrant(callerScope, nofoRow))) {
+    if (grantName && !(validName && canViewGrant(callerScope, grantRow))) {
       try {
-        await wsConnectionClient.send(new PostToConnectionCommand({
-          ConnectionId: id,
-          Data: `<!ACCESS_DENIED!>${JSON.stringify(grantAccessDeniedBody(callerScope, nofoRow))}`,
-        }));
-        await wsConnectionClient.send(new PostToConnectionCommand({
-          ConnectionId: id,
-          Data: "!<|EOF_STREAM|>!",
-        }));
-        await wsConnectionClient.send(new DeleteConnectionCommand({ ConnectionId: id }));
+        await endWith(id, `<!ACCESS_DENIED!>${JSON.stringify(grantAccessDeniedBody(callerScope, grantRow))}`, EOF_STREAM);
       } catch (e) {
         console.warn("Failed to send access-denied message:", e.message);
       }
@@ -354,12 +339,9 @@ const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
     }
 
     // Before the daily cap is taken, and the turn is not saved.
-    if (grantName && grantHeldFrom(callerScope, nofoRow)) {
+    if (grantName && grantHeldFrom(callerScope, grantRow)) {
       try {
-        await wsConnectionClient.send(new PostToConnectionCommand({ ConnectionId: id, Data: GRANT_IN_REVIEW_MESSAGE }));
-        await wsConnectionClient.send(new PostToConnectionCommand({ ConnectionId: id, Data: "!<|EOF_STREAM|>!" }));
-        await wsConnectionClient.send(new PostToConnectionCommand({ ConnectionId: id, Data: "[]" }));
-        await wsConnectionClient.send(new DeleteConnectionCommand({ ConnectionId: id }));
+        await endWith(id, GRANT_IN_REVIEW_MESSAGE, EOF_STREAM, "[]");
       } catch (e) {
         console.warn("Failed to send the grant-in-review message:", e.message);
       }
@@ -378,11 +360,7 @@ const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
     if (!withinCap) {
       console.warn(`${CHAT_CAP_MARKER} for ${userId}`);
       try {
-        await wsConnectionClient.send(new PostToConnectionCommand({
-          ConnectionId: id,
-          Data: `<!LIMIT!>You've reached today's limit of ${CHAT_MESSAGES_PER_DAY} chat messages. You can chat again tomorrow.`,
-        }));
-        await wsConnectionClient.send(new DeleteConnectionCommand({ ConnectionId: id }));
+        await endWith(id, `<!LIMIT!>You've reached today's limit of ${CHAT_MESSAGES_PER_DAY} chat messages. You can chat again tomorrow.`);
       } catch (e) {
         console.warn("Failed to send the daily limit message:", e.message);
       }
@@ -410,19 +388,19 @@ const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
       const citing = grantSource.kind === "fullText";
       const applicant = await loadApplicantDocuments(userId, documentIdentifier, savedChat.documentKeys, { citations: citing });
 
-      let uploadedFilesList = "";
+      let documentNotes = "";
       if (applicant.included.length > 0) {
-        uploadedFilesList += `\n\nThe user's supporting documents for this chat are included above:\n${applicant.included.map((f) => `- ${f}`).join("\n")}\n`;
+        documentNotes += `\n\nThe user's supporting documents for this chat are included above:\n${applicant.included.map((f) => `- ${f}`).join("\n")}\n`;
       }
       if (applicant.skipped.length > 0) {
-        uploadedFilesList += `\n\nThese ticked documents could not be included, so do not guess what they say; if asked, explain why:\n${applicant.skipped.map((f) => `- ${f.fileName} (${f.reason})`).join("\n")}\n`;
+        documentNotes += `\n\nThese ticked documents could not be included, so do not guess what they say; if asked, explain why:\n${applicant.skipped.map((f) => `- ${f.fileName} (${f.reason})`).join("\n")}\n`;
       }
 
       const today = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York", year: "numeric", month: "long", day: "numeric" });
       const omitted = savedChat.earlierOmitted
         ? "\n\nEarlier turns of this chat are not shown here. Don't say the user didn't ask something or that something wasn't discussed: it may be in those turns."
         : "";
-      const context = `Active grant (documentIdentifier): ${documentIdentifier}\n${grantLinkContext(grantName, { hasPdf: grantHasPdf })}${uploadedFilesList}${omitted}\n\nToday's date is ${today} (US Eastern). Use it only to tell whether a date the grant states has passed, and mention it or a date's status only when the answer is about dates or deadlines.`;
+      const context = `Active grant (documentIdentifier): ${documentIdentifier}\n${grantLinkContext(grantName, { hasPdf: grantHasPdf })}${documentNotes}${omitted}\n\nToday's date is ${today} (US Eastern). Use it only to tell whether a date the grant states has passed, and mention it or a date's status only when the answer is about dates or deadlines.`;
       const { system, messages } = buildChatRequest({
         instructions: getPromptText(userState, { source: grantSource.kind }),
         grantText: grantSource.text,
@@ -448,10 +426,7 @@ const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
       if (attempt.refusalCategory) {
         console.warn(`Model refused the request (category: ${attempt.refusalCategory})`);
         try {
-          await wsConnectionClient.send(new PostToConnectionCommand({ ConnectionId: id, Data: REFUSAL_MESSAGE }));
-          await wsConnectionClient.send(new PostToConnectionCommand({ ConnectionId: id, Data: "!<|EOF_STREAM|>!" }));
-          await wsConnectionClient.send(new PostToConnectionCommand({ ConnectionId: id, Data: "[]" }));
-          await wsConnectionClient.send(new DeleteConnectionCommand({ ConnectionId: id }));
+          await endWith(id, REFUSAL_MESSAGE, EOF_STREAM, "[]");
         } catch (e) {
           console.error("Error sending refusal message:", e);
         }
@@ -506,22 +481,10 @@ const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
       }
     }
 
-    let command;
-    let links = JSON.stringify(citations.length ? { Sources: sources, Citations: citations } : sources);
+    const links = JSON.stringify(citations.length ? { Sources: sources, Citations: citations } : sources);
     try {
-      let eofParams = {
-        ConnectionId: id,
-        Data: "!<|EOF_STREAM|>!"
-      };
-      command = new PostToConnectionCommand(eofParams);
-      await wsConnectionClient.send(command);
-
-      let responseParams = {
-        ConnectionId: id,
-        Data: links
-      };
-      command = new PostToConnectionCommand(responseParams);
-      await wsConnectionClient.send(command);
+      await postFrame(id, EOF_STREAM);
+      await postFrame(id, links);
     } catch (e) {
       console.error("Error sending EOF_STREAM and sources:", e);
     }
@@ -545,14 +508,17 @@ const getUserResponse = async (id, requestJSON, authenticatedUserId) => {
     if (check) await checkAnswer(check, { session: sessionId, grant: grantName, question: userMessage });
   } catch (error) {
     console.error("Error:", error);
-    let responseParams = {
-      ConnectionId: id,
-      Data: `<!ERROR!>: ${ERROR_MESSAGE}`
-    };
-    let command = new PostToConnectionCommand(responseParams);
-    await wsConnectionClient.send(command);
+    await postFrame(id, `<!ERROR!>: ${ERROR_MESSAGE}`);
   }
 };
+
+const postFrame = (id, data) => wsConnectionClient.send(new PostToConnectionCommand({ ConnectionId: id, Data: data }));
+
+/** Posts the frames in order, then closes the connection. */
+async function endWith(id, ...frames) {
+  for (const frame of frames) await postFrame(id, frame);
+  await wsConnectionClient.send(new DeleteConnectionCommand({ ConnectionId: id }));
+}
 
 const clip = (text, max) => {
   const s = String(text ?? "").replace(/\s+/g, " ").trim();
@@ -666,13 +632,6 @@ async function handOffToWorker(event) {
   }
 }
 
-/**
- * Main Lambda handler function for WebSocket events.
- * Handles connecting, disconnecting, and custom routes.
- * 
- * @param {object} event - The event object containing request data.
- * @returns {object} - A response object with a status code and optional body.
- */
 export const handler = async (event) => {
   if (event.requestContext) {
     const connectionId = event.requestContext.connectionId;

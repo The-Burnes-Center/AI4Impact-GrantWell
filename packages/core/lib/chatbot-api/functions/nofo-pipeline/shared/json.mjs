@@ -1,13 +1,8 @@
 /**
- * Schema validators and shared helpers for the NOFO pipeline.
- *
- * Each validator normalises the parsed data, filling in defaults for
- * missing fields so downstream code can rely on a consistent shape.
+ * Summary fields, placeholder checks, JSON parsing and schema validators for the NOFO pipeline.
+ * Each validator normalises the parsed data, filling in defaults for missing fields so downstream
+ * code can rely on a consistent shape.
  */
-
-// ---------------------------------------------------------------------------
-// Shared helpers
-// ---------------------------------------------------------------------------
 
 const SUMMARY_ARRAY_FIELDS = [
   "EligibilityCriteria",
@@ -24,10 +19,6 @@ export function countItems(summary) {
     0
   );
 }
-
-// ---------------------------------------------------------------------------
-// Content-presence check helpers
-// ---------------------------------------------------------------------------
 
 const PLACEHOLDER_PATTERNS = [
   /^n\/?a$/i,
@@ -69,35 +60,6 @@ export function safeJsonParse(str) {
     return JSON.parse(str);
   } catch {
     return null;
-  }
-}
-
-export function httpResponse(statusCode, body) {
-  return {
-    statusCode,
-    headers: {
-      "Access-Control-Allow-Origin": "*",
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(body),
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Schema validators — each returns { valid, data, errors }
-// ---------------------------------------------------------------------------
-
-function checkField(obj, field, type, errors, required = true) {
-  if (obj[field] === undefined || obj[field] === null) {
-    if (required) errors.push(`Missing required field: ${field}`);
-    return;
-  }
-  if (type === "array") {
-    if (!Array.isArray(obj[field])) {
-      errors.push(`${field} must be an array, got ${typeof obj[field]}`);
-    }
-  } else if (typeof obj[field] !== type) {
-    errors.push(`${field} must be ${type}, got ${typeof obj[field]}`);
   }
 }
 

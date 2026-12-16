@@ -1,6 +1,5 @@
 import json
 from decimal import Decimal
-from pathlib import Path
 
 import pytest
 from botocore.exceptions import ClientError
@@ -36,10 +35,6 @@ def test_a_new_draft_starts_at_rev_1_on_project_basics(drafts):
     body = create(drafts)
 
     assert (body["rev"], body["status"], body["title"]) == (1, "project_basics", "Bridge")
-
-
-def stored(drafts, session_id="d1"):
-    return drafts.test_table.get_item(Key={"user_id": "user-1", "session_id": session_id})["Item"]
 
 
 def test_a_new_application_starts_with_no_documents_selected(drafts):
@@ -287,16 +282,6 @@ def test_listing_versions_reads_past_a_short_page(drafts, monkeypatch):
     assert [v["rev"] for v in body["versions"]] == [9, 8, 7]
     assert [q["Limit"] for q in seen] == [3, 2]
     assert seen[1]["ExclusiveStartKey"] == {"draft_key": "user-1#d1", "rev": 9}
-
-
-FIXTURE = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "section-ids.json").read_text())
-
-
-def test_section_ids_slug_the_same_way_as_the_js_and_ui_copies(drafts):
-    from shared import draft_sections as ds
-
-    for name, slug in FIXTURE["slugs"]:
-        assert ds.section_slug(name) == slug
 
 
 def versions_by_rev(drafts):

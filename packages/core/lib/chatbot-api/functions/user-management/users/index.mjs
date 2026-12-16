@@ -9,7 +9,17 @@ import {
 } from "@aws-sdk/client-cognito-identity-provider";
 import { BatchGetItemCommand, DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
-import { accountStateProblem, effectiveStateCode, isAdminScope, parseRoles, resolveCallerScope, usStateCode } from "grantwell-shared";
+import {
+  accountStateProblem,
+  effectiveStateCode,
+  httpError,
+  isAdminScope,
+  parseJsonBody,
+  parseRoles,
+  profileKey,
+  resolveCallerScope,
+  usStateCode,
+} from "grantwell-shared";
 import { deleteUserData } from "./user-data.mjs";
 
 const cognitoClient = new CognitoIdentityProviderClient({
@@ -73,7 +83,7 @@ export const handler = async (event, context) => {
       return await handleMfaReset(scope, actor, event);
     }
     if (method === "POST") {
-      return await handleCreate(scope, parseBody(event.body));
+      return await handleCreate(scope, parseJsonBody(event.body));
     }
     if (method === "PATCH") {
       return await handleUpdate(scope, actor, event, context);
@@ -159,7 +169,7 @@ async function handleUpdate(scope, actor, event, context) {
     return respond(400, { message: "Username is required" });
   }
 
-  const body = parseBody(event.body);
+  const body = parseJsonBody(event.body);
   const hasRolePreset = Object.prototype.hasOwnProperty.call(body, "rolePreset");
   const hasState = Object.prototype.hasOwnProperty.call(body, "state");
   if (!hasRolePreset && !hasState) {
@@ -315,18 +325,6 @@ async function handleMfaReset(scope, actor, event) {
   return respond(200, { username, mfaReset: true });
 }
 
-function parseBody(body) {
-  if (!body) {
-    return {};
-  }
-
-  try {
-    return JSON.parse(body);
-  } catch {
-    return {};
-  }
-}
-
 function getActorContext(event) {
   const claims = event?.requestContext?.authorizer?.jwt?.claims || {};
   return {
@@ -338,9 +336,7 @@ function getActorContext(event) {
 function requireUserManager(event) {
   const scope = resolveCallerScope(event);
   if (!isAdminScope(scope)) {
-    const error = new Error("User is not authorized to manage users");
-    error.statusCode = 403;
-    throw error;
+    throw httpError(403, "User is not authorized to manage users");
   }
   return scope;
 }
@@ -362,34 +358,24 @@ function assertCanManageTarget(scope, target) {
 
   // Only a developer may manage another developer or a moderator.
   if (hasRole(target.roles, "Developer")) {
-    const error = new Error("Only developers can manage developer accounts");
-    error.statusCode = 403;
-    throw error;
+    throw httpError(403, "Only developers can manage developer accounts");
   }
   if (hasRole(target.roles, "Moderator")) {
-    const error = new Error("Only developers can manage moderator accounts");
-    error.statusCode = 403;
-    throw error;
+    throw httpError(403, "Only developers can manage moderator accounts");
   }
 
   if (scope.role === "stateAdmin" && effectiveStateCode(target.state) !== scope.state) {
-    const error = new Error("You can only manage users in your state");
-    error.statusCode = 403;
-    throw error;
+    throw httpError(403, "You can only manage users in your state");
   }
 }
 
 function requireRoleAssignmentPermission(scope, rolePreset) {
   if (rolePreset === "developer" && scope.role !== "developer") {
-    const error = new Error("Only developers can assign developer access");
-    error.statusCode = 403;
-    throw error;
+    throw httpError(403, "Only developers can assign developer access");
   }
   // A moderator has authority over every state, so only a developer may grant it.
   if (rolePreset === "moderator" && scope.role !== "developer") {
-    const error = new Error("Only developers can assign moderator access");
-    error.statusCode = 403;
-    throw error;
+    throw httpError(403, "Only developers can assign moderator access");
   }
 }
 
@@ -406,14 +392,10 @@ async function assertNotLastPrivilegedUser(target, nextRoles, context) {
   const { developers, moderators } = await countPrivilegedUsers(context);
 
   if (losesDeveloper && developers <= 1) {
-    const error = new Error("Cannot remove the last developer");
-    error.statusCode = 409;
-    throw error;
+    throw httpError(409, "Cannot remove the last developer");
   }
   if (losesModerator && moderators <= 1) {
-    const error = new Error("Cannot remove the last moderator");
-    error.statusCode = 409;
-    throw error;
+    throw httpError(409, "Cannot remove the last moderator");
   }
 }
 
@@ -426,11 +408,10 @@ async function countPrivilegedUsers(context) {
 
   do {
     if (outOfTime(context)) {
-      const error = new Error(
+      throw httpError(
+        503,
         "Couldn't check that another developer or moderator remains. Try again."
       );
-      error.statusCode = 503;
-      throw error;
     }
     const response = await cognitoClient.send(
       new ListUsersCommand({
@@ -468,9 +449,7 @@ function resolveCreateState(scope, rawState) {
 
   const next = String(rawState == null ? "" : rawState).trim().toUpperCase();
   if (next && !usStateCode(next)) {
-    const error = new Error(STATE_CODE_MESSAGE);
-    error.statusCode = 400;
-    throw error;
+    throw httpError(400, STATE_CODE_MESSAGE);
   }
   return next;
 }
@@ -543,7 +522,7 @@ async function withProfileFields(entries) {
   try {
     const subs = [...new Set(entries.map(({ sub }) => sub).filter(Boolean))];
     for (let i = 0; i < subs.length; i += BATCH_GET_SIZE) {
-      let keys = subs.slice(i, i + BATCH_GET_SIZE).map((sub) => marshall({ pk: `USER#${sub}`, sk: "PROFILE" }));
+      let keys = subs.slice(i, i + BATCH_GET_SIZE).map((sub) => marshall(profileKey(sub)));
       for (let attempt = 0; keys.length && attempt < BATCH_GET_ATTEMPTS; attempt += 1) {
         const response = await dynamoClient.send(
           new BatchGetItemCommand({
@@ -592,10 +571,9 @@ function mapCognitoUser(user) {
 
 // AdminGetUser exposes attributes as UserAttributes (top level), unlike ListUsers.
 function mapAdminGetUser(response) {
-  const sub = (response.UserAttributes || []).find((attribute) => attribute.Name === "sub")?.Value || "";
   return {
     ...mapAttributes(response.Username, response.UserStatus, response.Enabled, response.UserAttributes),
-    sub,
+    sub: subOf({ Attributes: response.UserAttributes }),
   };
 }
 

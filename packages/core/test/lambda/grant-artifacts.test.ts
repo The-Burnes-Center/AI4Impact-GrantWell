@@ -9,13 +9,13 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { noSuchKey } from "./handler-harness";
 import { copyArtifacts, copySource, deleteArtifacts, getArtifact, putArtifact, readArtifactText } from "grantwell-shared";
 
 const s3 = mockClient(S3Client);
 const client = new S3Client({ region: "us-east-1" });
 
 const body = (text: string) => ({ Body: Readable.from([Buffer.from(text)]) }) as any;
-const missing = () => Object.assign(new Error("NoSuchKey"), { name: "NoSuchKey", $metadata: { httpStatusCode: 404 } });
 const buckets = () => s3.commandCalls(GetObjectCommand).map((c) => c.args[0].input.Bucket);
 
 beforeEach(() => {
@@ -33,7 +33,7 @@ describe("reading a grant's derived files", () => {
   });
 
   it("falls back to the grant bucket for a file written before the move", async () => {
-    s3.on(GetObjectCommand, { Bucket: "grant-artifacts" }).rejects(missing());
+    s3.on(GetObjectCommand, { Bucket: "grant-artifacts" }).rejects(noSuchKey());
     s3.on(GetObjectCommand, { Bucket: "nofos" }).resolves(body("old"));
 
     expect(await readArtifactText(client, "G/summary.json")).toBe("old");
@@ -41,7 +41,7 @@ describe("reading a grant's derived files", () => {
   });
 
   it("uses the bucket the caller names as the fallback", async () => {
-    s3.on(GetObjectCommand, { Bucket: "grant-artifacts" }).rejects(missing());
+    s3.on(GetObjectCommand, { Bucket: "grant-artifacts" }).rejects(noSuchKey());
     s3.on(GetObjectCommand, { Bucket: "event-bucket" }).resolves(body("old"));
 
     expect(await readArtifactText(client, "G/raw-text.txt", "event-bucket")).toBe("old");
@@ -55,7 +55,7 @@ describe("reading a grant's derived files", () => {
   });
 
   it("reports a file missing from both buckets as missing", async () => {
-    s3.on(GetObjectCommand).rejects(missing());
+    s3.on(GetObjectCommand).rejects(noSuchKey());
 
     await expect(getArtifact(client, "G/questions.json")).rejects.toMatchObject({ name: "NoSuchKey" });
   });

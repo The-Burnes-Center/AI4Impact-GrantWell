@@ -138,6 +138,7 @@ beforeAll(async () => {
   process.env.HAIKU_MODEL_ID = "arn:aws:bedrock:us-east-1:111111111111:application-inference-profile/haiku";
   process.env.GRANTS_GOV_API_KEY = "key";
   process.env.BUCKET = "bucket";
+  process.env.ARTIFACTS_BUCKET = "artifacts";
   delete process.env.DRAFT_GENERATION_JOBS_TABLE_NAME;
   delete process.env.ENABLE_DYNAMODB_CACHE;
   ({ handler: generateSection } = await import("../lib/chatbot-api/functions/draft-pipeline/generate-section/index.mjs"));

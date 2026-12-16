@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { LOG_MARKERS } from "../lib/monitoring/monitoring-stack";
-import { haikuJudge } from "./lambda/chat-verify-fakes";
+import { LOG_MARKERS } from "../../lib/monitoring/monitoring-stack";
+import { haikuJudge, answer, stream } from "./chat-verify-fakes";
 
 const aws = vi.hoisted(() => {
   class Command {
@@ -58,22 +58,9 @@ process.env.SESSION_HANDLER = "session-handler";
 process.env.WEBSOCKET_API_ENDPOINT = "https://ws.example";
 process.env.NOFO_METADATA_TABLE_NAME = "nofos";
 
-const { handler } = await import("../lib/chatbot-api/functions/websocket-chat/index.mjs");
+const { handler } = await import("../../lib/chatbot-api/functions/websocket-chat/index.mjs");
 
-function stream(events: object[], failAfter?: Error) {
-  return {
-    body: (async function* () {
-      for (const e of events) yield { chunk: { bytes: new TextEncoder().encode(JSON.stringify(e)) } };
-      if (failAfter) throw failAfter;
-    })(),
-  };
-}
 
-const answer = (text: string) =>
-  stream([
-    { type: "content_block_delta", delta: { type: "text_delta", text } },
-    { type: "message_delta", delta: { stop_reason: "end_turn" } },
-  ]);
 
 const SOURCE_LIST = [{ title: "Grant document", uri: "s3://grant-artifacts/nofo-a/raw-text.txt" }];
 const SOURCES = JSON.stringify(SOURCE_LIST);

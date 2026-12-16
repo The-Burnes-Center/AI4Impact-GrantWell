@@ -4,7 +4,7 @@ import {
   UpdateItemCommand,
 } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
-import { effectiveStateCode } from "grantwell-shared";
+import { callerIdentity, httpError, parseJsonBody } from "grantwell-shared";
 
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || "us-east-1" });
 
@@ -35,14 +35,14 @@ export const handler = async (event) => {
       return respond(500, { message: "Notification preferences are not configured" });
     }
 
-    const { userId, state } = getUserContext(event);
+    const { userId, state } = callerIdentity(event);
     const method = event.requestContext?.http?.method || "GET";
 
     if (method === "GET") {
       return respond(200, await getPrefs(userId));
     }
     if (method === "PUT") {
-      const body = parseBody(event.body);
+      const body = parseJsonBody(event.body);
       const prefs = validatePrefs(body);
       // State is fixed to the user's assigned custom:state, not client-chosen.
       await putPrefs(userId, { ...prefs, state });
@@ -57,29 +57,6 @@ export const handler = async (event) => {
   }
 };
 
-function getUserContext(event) {
-  const claims = event?.requestContext?.authorizer?.jwt?.claims || {};
-  const userId = claims.sub || claims["cognito:username"] || "";
-  if (!userId) {
-    const error = new Error("Authenticated user is missing");
-    error.statusCode = 401;
-    throw error;
-  }
-  return {
-    userId: String(userId),
-    state: effectiveStateCode(claims["custom:state"]),
-  };
-}
-
-function parseBody(body) {
-  if (!body) return {};
-  try {
-    return JSON.parse(body);
-  } catch {
-    return {};
-  }
-}
-
 function stringArray(value) {
   if (!Array.isArray(value)) return [];
   return [...new Set(value.map((v) => String(v).trim()).filter(Boolean))];
@@ -88,9 +65,7 @@ function stringArray(value) {
 function validatePrefs(body) {
   const frequency = String(body.frequency || "off");
   if (!FREQUENCIES.has(frequency)) {
-    const error = new Error("frequency must be one of: off, daily, weekly");
-    error.statusCode = 400;
-    throw error;
+    throw httpError(400, "frequency must be one of: off, daily, weekly");
   }
   return {
     frequency,

@@ -1,8 +1,8 @@
 import { SQSClient, ReceiveMessageCommand, DeleteMessageCommand } from "@aws-sdk/client-sqs";
-import { DynamoDBClient, GetItemCommand, PutItemCommand, QueryCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
+import { DynamoDBClient, PutItemCommand, QueryCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { randomUUID } from "crypto";
-import { updateProcessingStatus, setNofoStatus, markProcessingComplete } from "../shared/status.mjs";
+import { updateProcessingStatus, setNofoStatus, markProcessingComplete, readMetadataRow } from "../shared/status.mjs";
 import { liveStatusOf } from "../shared/live.mjs";
 
 const sqsClient = new SQSClient();
@@ -56,25 +56,10 @@ async function recordRepeatFailure(reviewTableName, existing, { now, ttl, retryC
   }
 }
 
-async function readMetadataRow(nofoName) {
-  const tableName = process.env.NOFO_METADATA_TABLE_NAME;
-  if (!tableName) return null;
-  const result = await dynamoClient.send(
-    new GetItemCommand({
-      TableName: tableName,
-      Key: marshall({ nofo_name: nofoName }),
-      ProjectionExpression: "nofo_name, #status",
-      ExpressionAttributeNames: { "#status": "status" },
-    })
-  );
-  return result.Item ? unmarshall(result.Item) : null;
-}
-
 async function drainQueue(dlqUrl, reviewTableName, source) {
   let processedCount = 0;
-  let hasMore = true;
 
-  while (hasMore) {
+  for (;;) {
     const receiveResult = await sqsClient.send(
       new ReceiveMessageCommand({
         QueueUrl: dlqUrl,
@@ -85,16 +70,12 @@ async function drainQueue(dlqUrl, reviewTableName, source) {
     );
 
     const messages = receiveResult.Messages || [];
-    if (messages.length === 0) {
-      hasMore = false;
-      break;
-    }
+    if (messages.length === 0) break;
 
     for (const message of messages) {
       try {
         let nofoName = "unknown";
         let documentKey = "";
-        let errorInfo = message.Body;
 
         try {
           const parsed = JSON.parse(message.Body);
@@ -112,16 +93,12 @@ async function drainQueue(dlqUrl, reviewTableName, source) {
           if (parsed.opportunityTitle) {
             nofoName = parsed.opportunityTitle;
           }
-        } catch {
-          // Not parseable — keep defaults
-        }
+        } catch {}
 
         const now = new Date().toISOString();
         const ttl = Math.floor(Date.now() / 1000) + 90 * 86400;
         const actualRetryCount = parseInt(message.Attributes?.ApproximateReceiveCount || "0", 10);
-        const errorMessage = typeof errorInfo === "string"
-          ? errorInfo.substring(0, 1000)
-          : JSON.stringify(errorInfo).substring(0, 1000);
+        const errorMessage = String(message.Body ?? "").substring(0, 1000);
 
         // The scraper re-queues a grant daily until it has metadata, so a persistent failure
         // lands here every day; fold repeats into the open failed row instead of piling up new ones.
@@ -171,22 +148,15 @@ async function drainQueue(dlqUrl, reviewTableName, source) {
           );
         }
 
-        // A hard pipeline failure is a terminal "needs attention" state — treat it like a
-        // quarantine so the row leaves the `processing` bucket instead of lingering there: set
-        // the metadata status to `quarantined` (queried by the admin list) and the
-        // processing_status field the Grants "Needs review" pill keys off. A `failed` review row
-        // was already written or refreshed above, so it also surfaces in the attention segment.
-        // Only pipeline failures: a scraper-DLQ message is a failed fetch, often an update of a
-        // grant that is still live, and these helpers' UpdateItem would create a stub row for a
-        // grant that was never ingested (which the coordinator then treats as existing forever).
-        // A live grant stays up: only its new version failed.
+        // A pipeline failure holds the grant like a quarantine (a live grant stays up). Scraper failures
+        // don't touch metadata: UpdateItem would create a stub row the coordinator then treats as existing.
         const row = source === "dlq" && nofoName && nofoName !== "unknown" ? await readMetadataRow(nofoName).catch(() => null) : null;
         if (row) {
           if (!(await liveStatusOf(nofoName, row, { unknownIsLive: true }))) {
-            await setNofoStatus(nofoName, "quarantined").catch(() => {});
+            await setNofoStatus(nofoName, "quarantined");
           }
-          await updateProcessingStatus(nofoName, "quarantined").catch(() => {});
-          await markProcessingComplete(nofoName, "needs_review").catch(() => {});
+          await updateProcessingStatus(nofoName, "quarantined");
+          await markProcessingComplete(nofoName, "needs_review");
         }
 
         await sqsClient.send(

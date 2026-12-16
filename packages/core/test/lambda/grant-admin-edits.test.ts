@@ -4,26 +4,19 @@ import { DynamoDBClient, GetItemCommand, PutItemCommand, UpdateItemCommand } fro
 import { CopyObjectCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { BASE_ENV, claims as as, loadHandler, post } from "./handler-harness";
 
 const ddb = mockClient(DynamoDBClient);
 const s3 = mockClient(S3Client);
 
 const ENV = {
-  AWS_REGION: "us-east-1",
-  AWS_ACCESS_KEY_ID: "AKIDEXAMPLE",
-  AWS_SECRET_ACCESS_KEY: "example",
+  ...BASE_ENV,
   BUCKET: "nofos-bucket",
   ARTIFACTS_BUCKET: "grant-artifacts",
   NOFO_METADATA_TABLE_NAME: "nofos",
-  SUPPORTED_STATES: JSON.stringify([{ code: "MA", name: "Massachusetts" }, { code: "NY", name: "New York" }]),
 };
 
-async function load(path: string) {
-  vi.unstubAllEnvs();
-  for (const [k, v] of Object.entries(ENV)) vi.stubEnv(k, v);
-  vi.resetModules();
-  return (await import(`../../lib/chatbot-api/functions/landing-page/${path}/index.mjs`)).handler;
-}
+const load = (path: string) => loadHandler(`landing-page/${path}`, ENV);
 
 let rows: Record<string, Record<string, unknown>>;
 beforeEach(() => {
@@ -45,14 +38,6 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
-const as = (roles: string[], state = "") => ({
-  "custom:role": JSON.stringify(roles),
-  ...(state ? { "custom:state": state } : {}),
-});
-const post = (claims: Record<string, string>, body: Record<string, unknown>) => ({
-  requestContext: { http: { method: "POST" }, authorizer: { jwt: { claims } } },
-  body: JSON.stringify(body),
-});
 
 describe("changing a grant's status", () => {
   const setStatus = async (claims: Record<string, string>, nofoName: string) =>
@@ -101,5 +86,17 @@ describe("promoting a federal grant to a state copy", () => {
       expect(JSON.parse(res.body)).toEqual({ newName: `${status} Grant (Massachusetts)`, state: "MA" });
     }
     expect(ddb.commandCalls(PutItemCommand)).toHaveLength(2);
+  });
+
+  it("copies to the new name as written, with each source key encoded", async () => {
+    const name = "R&D? #1 + $& 50%";
+    rows[name] = { nofo_name: name, scope: "federal", status: "active" };
+    expect((await promote(name)).statusCode).toBe(200);
+    const [grantCopy] = s3.commandCalls(CopyObjectCommand).map((c) => c.args[0].input);
+    expect(grantCopy).toEqual({
+      Bucket: "nofos-bucket",
+      CopySource: "nofos-bucket/R%26D%3F%20%231%20%2B%20%24%26%2050%25/summary.json",
+      Key: `${name} (Massachusetts)/summary.json`,
+    });
   });
 });

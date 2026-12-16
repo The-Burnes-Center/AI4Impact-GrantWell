@@ -14,30 +14,12 @@ import {
   touchLastActive,
   orderedSections,
   effectiveStateCode,
+  redactEvent,
+  coverDraftData,
+  escapeHtml,
+  exportTitles,
+  fieldLabel,
 } from 'grantwell-shared';
-
-const SENSITIVE_HEADERS = new Set(['authorization', 'cookie', 'x-amz-security-token']);
-
-function redactEvent(event) {
-  const e = { ...event };
-  if (e.headers) {
-    e.headers = Object.fromEntries(
-      Object.entries(e.headers).map(([k, v]) =>
-        SENSITIVE_HEADERS.has(k.toLowerCase()) ? [k, '[REDACTED]'] : [k, v]
-      )
-    );
-  }
-  if (typeof e.body === 'string') e.body = `[${e.body.length} chars omitted]`;
-  else if (e.body) e.body = '[omitted]';
-  const claims = e.requestContext?.authorizer?.jwt?.claims;
-  if (claims) {
-    e.requestContext = {
-      ...e.requestContext,
-      authorizer: { jwt: { claims: { ...claims, email: '[REDACTED]' } } },
-    };
-  }
-  return e;
-}
 const require = createRequire(import.meta.url);
 const HTMLtoDOCX = require('html-to-docx');
 const JSZip = require('jszip');
@@ -102,26 +84,6 @@ async function repairOoxml(docxBuffer) {
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
-const CONTACT_FIELDS = new Set(['contactName', 'contactEmail', 'contact_name', 'contact_email']);
-
-/** Contact details go on the cover only when the request opts in. */
-function coverDraftData(draftData, includeContactDetails) {
-  if (includeContactDetails === true || !draftData.projectBasics) return draftData;
-  const projectBasics = Object.fromEntries(
-    Object.entries(draftData.projectBasics).filter(([key]) => !CONTACT_FIELDS.has(key))
-  );
-  return { ...draftData, projectBasics };
-}
-
-/**
- * Escape HTML special characters.
- */
-function escapeHtml(text) {
-  if (typeof text !== 'string') text = String(text);
-  const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' };
-  return text.replace(/[&<>"']/g, (m) => map[m]);
-}
-
 /** sanitizeContentHtml strips every attribute, so the borders have to be re-applied after it. */
 function withTableBorders(html) {
   return html
@@ -144,44 +106,9 @@ function renderSectionBody(content) {
  * No doctype and no whitespace between block elements: html-to-docx turns both into empty paragraphs.
  */
 function generateHtmlFromDraft(draftData) {
-  let title = draftData.title || 'Grant Application';
+  const { title, grantName } = exportTitles(draftData);
   const projectBasics = draftData.projectBasics || {};
   const sections = orderedSections(draftData);
-
-  title = title.replace(/\//g, ' ').replace(/\s+/g, ' ').trim();
-
-  let grantName = draftData.grantName;
-  if (!grantName && title) {
-    const match = title.match(/Application for (.+)/i);
-    grantName = match ? match[1].trim() : title;
-  }
-  grantName = (grantName || 'Grant Application')
-    .replace(/\//g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  const fieldLabelMap = {
-    projectName: 'Project Name',
-    organizationName: 'Organization Name',
-    requestedAmount: 'Requested Amount',
-    location: 'Location',
-    zipCode: 'Zip Code',
-    contactName: 'Primary Contact Name',
-    contactEmail: 'Contact Email',
-    project_name: 'Project Name',
-    organization_name: 'Organization Name',
-    requested_amount: 'Requested Amount',
-    zip_code: 'Zip Code',
-    contact_name: 'Primary Contact Name',
-    contact_email: 'Contact Email',
-  };
-
-  const getFieldLabel = (fieldName) =>
-    fieldLabelMap[fieldName] ||
-    fieldName
-      .replace(/([A-Z])/g, ' $1')
-      .replace(/^./, (s) => s.toUpperCase())
-      .trim();
 
   // Project basics block
   let projectBasicsHtml = '';
@@ -189,7 +116,7 @@ function generateHtmlFromDraft(draftData) {
   if (basicEntries.length > 0) {
     projectBasicsHtml = '<div style="text-align:center;margin-bottom:20pt;">';
     for (const [key, value] of basicEntries) {
-      projectBasicsHtml += `<p><strong>${escapeHtml(getFieldLabel(key))}:</strong> ${escapeHtml(value)}</p>`;
+      projectBasicsHtml += `<p><strong>${escapeHtml(fieldLabel(key))}:</strong> ${escapeHtml(value)}</p>`;
     }
     projectBasicsHtml += '</div>';
   }

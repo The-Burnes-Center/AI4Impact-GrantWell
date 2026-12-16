@@ -5,7 +5,7 @@
  * not drafted; its note says what to fill in. Summary sections (abstract, executive summary...)
  * are written last, from the drafted sections, and only when at least one of those is drafted.
  *
- * Fails open: when the check can't run, every section is drafted as before.
+ * Fails open: when the check can't run, every section is drafted.
  */
 
 import { InvokeModelCommand } from '@aws-sdk/client-bedrock-runtime';
@@ -78,13 +78,13 @@ const MATCH_SCHEMA = {
   additionalProperties: false,
 };
 
-const isMeaningful = (value) => typeof value === 'string' && value.trim() !== '';
+export const hasText = (value) => typeof value === 'string' && value.trim() !== '';
 
 /** The questions as the applicant numbered them, each with its answer when there is one. */
 export function numberedQuestions({ questions, questionnaireAnswers, questionnaire }) {
-  const answers = (Array.isArray(questionnaireAnswers) ? questionnaireAnswers : []).filter((a) => isMeaningful(a?.answer));
+  const answers = (Array.isArray(questionnaireAnswers) ? questionnaireAnswers : []).filter((a) => hasText(a?.answer));
   const listed = (Array.isArray(questions) ? questions : [])
-    .filter((q) => q && Number.isInteger(q.number) && isMeaningful(q.question))
+    .filter((q) => q && Number.isInteger(q.number) && hasText(q.question))
     .sort((a, b) => a.number - b.number);
   const unclaimed = [...answers];
   const rows = listed.map((q) => {
@@ -96,7 +96,7 @@ export function numberedQuestions({ questions, questionnaireAnswers, questionnai
   for (const a of unclaimed) rows.push({ number: null, question: a.question || '', answer: a.answer });
   if (answers.length === 0 && questionnaire && typeof questionnaire === 'object') {
     for (const value of Object.values(questionnaire)) {
-      if (isMeaningful(value)) rows.push({ number: null, question: '', answer: value });
+      if (hasText(value)) rows.push({ number: null, question: '', answer: value });
     }
   }
   return rows;
@@ -108,12 +108,12 @@ export function matchRequest({ sections, questions, projectBasics, additionalInf
   );
   const questionLines = questions.map((q) => {
     const number = q.number === null ? '' : ` number="${q.number}"`;
-    const answer = isMeaningful(q.answer) ? esc(clip(q.answer, MAX_ANSWER_CHARS)) : '(not answered)';
+    const answer = hasText(q.answer) ? esc(clip(q.answer, MAX_ANSWER_CHARS)) : '(not answered)';
     return `<question${number}>\n<text>${esc(q.question || '(question text unavailable)')}</text>\n<answer>${answer}</answer>\n</question>`;
   });
   const basics = projectBasics && typeof projectBasics === 'object' ? projectBasics : {};
   const basicsLines = Object.entries(PROJECT_BASICS_LABELS).map(([key, label]) =>
-    `<field name="${label}">${isMeaningful(basics[key]) ? esc(clip(basics[key], 300)) : '(empty)'}</field>`
+    `<field name="${label}">${hasText(basics[key]) ? esc(clip(basics[key], 300)) : '(empty)'}</field>`
   );
 
   let attachedPages = 0;
@@ -136,7 +136,7 @@ export function matchRequest({ sections, questions, projectBasics, additionalInf
     `<sections>\n${sectionLines.join('\n')}\n</sections>`,
     `<questionnaire>\n${questionLines.length ? questionLines.join('\n') : '(no questions answered)'}\n</questionnaire>`,
     `<project_basics>\n${basicsLines.join('\n')}\n</project_basics>`,
-    `<additional_information>\n${isMeaningful(additionalInfo) ? esc(clip(additionalInfo, MAX_ADDITIONAL_CHARS)) : '(none)'}\n</additional_information>`,
+    `<additional_information>\n${hasText(additionalInfo) ? esc(clip(additionalInfo, MAX_ADDITIONAL_CHARS)) : '(none)'}\n</additional_information>`,
     `<documents>\n${documentLines.length ? documentLines.join('\n') : '(none)'}\n</documents>`,
   ].join('\n\n');
 

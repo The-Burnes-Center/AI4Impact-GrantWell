@@ -11,8 +11,18 @@ import { BedrockRuntimeClient, InvokeModelCommand } from '@aws-sdk/client-bedroc
 import { DynamoDBClient, GetItemCommand, ScanCommand } from '@aws-sdk/client-dynamodb';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
-import { canViewGrant, grantHeldFrom, recordEvent, resolveCallerScope, touchLastActive, effectiveStateCode } from 'grantwell-shared';
-import { EMBEDDING_DIM, POINTER_KEY, decodeIndex, rankHybrid } from './search-core.mjs';
+import {
+  canViewGrant,
+  grantHeldFrom,
+  isMissingObject,
+  isRolling,
+  jsonResponse,
+  recordEvent,
+  resolveCallerScope,
+  touchLastActive,
+  effectiveStateCode,
+} from 'grantwell-shared';
+import { EMBEDDING_DIM, POINTER_KEY, decodeIndex, editDistance, rankHybrid } from './search-core.mjs';
 
 const REGION = process.env.AWS_REGION || 'us-east-1';
 const INDEX_BUCKET = process.env.SEARCH_INDEX_BUCKET;
@@ -127,8 +137,6 @@ const bedrockClient = new BedrockRuntimeClient({ region: REGION });
 const dynamoClient = new DynamoDBClient({ region: REGION });
 const s3Client = new S3Client({ region: REGION });
 
-// ── Main handler ──
-
 export const handler = async (event) => {
   const startTime = Date.now();
   console.log('AI Grant Search invoked');
@@ -139,12 +147,11 @@ export const handler = async (event) => {
     const email = String(claims.email_verified) === 'true' ? normalizeEmail(claims.email) : '';
 
     if (!email) {
-      return respond(401, { message: 'Authenticated user email is missing', results: [], query: '', searchTimeMs: 0 });
+      return jsonResponse(401, { message: 'Authenticated user email is missing', results: [], query: '', searchTimeMs: 0 });
     }
 
-    const access = await getFeatureAccess(email);
-    if (!access.canUse) {
-      return respond(403, { message: 'AI grant search is not enabled for this user', results: [], query: '', searchTimeMs: 0 });
+    if (!(await canUseSearch(email))) {
+      return jsonResponse(403, { message: 'AI grant search is not enabled for this user', results: [], query: '', searchTimeMs: 0 });
     }
 
     let body = {};
@@ -155,7 +162,7 @@ export const handler = async (event) => {
     const { query, committed } = body;
 
     if (!query || typeof query !== 'string' || query.trim().length < 3) {
-      return respond(400, { message: 'Query must be at least 3 characters' });
+      return jsonResponse(400, { message: 'Query must be at least 3 characters' });
     }
 
     const trimmedQuery = query.trim();
@@ -264,7 +271,7 @@ export const handler = async (event) => {
       indexStatus: loaded.status, indexBuildId: loaded.index?.buildId ?? null, ...timings,
     });
 
-    return respond(200, {
+    return jsonResponse(200, {
       results: finalResults,
       query: trimmedQuery,
       searchTimeMs,
@@ -282,16 +289,12 @@ export const handler = async (event) => {
       message = 'Search service configuration error. Please contact support.';
     }
 
-    return respond(500, { message, results: [], query: '', searchTimeMs: 0 });
+    return jsonResponse(500, { message, results: [], query: '', searchTimeMs: 0 });
   }
 };
 
-// ── Feature access ──
-
-async function getFeatureAccess(email) {
-  if (!FEATURE_ROLLOUT_TABLE) {
-    return { enabled: false, allowed: false, canUse: false };
-  }
+async function canUseSearch(email) {
+  if (!FEATURE_ROLLOUT_TABLE) return false;
 
   const [configResponse, userResponse] = await Promise.all([
     dynamoClient.send(
@@ -310,8 +313,7 @@ async function getFeatureAccess(email) {
 
   const config = configResponse.Item ? unmarshall(configResponse.Item) : null;
   const mode = resolveFeatureRolloutMode(config);
-  const allowed = Boolean(userResponse.Item);
-  return { mode, isAllowlisted: allowed, canUse: mode === 'all' || (mode === 'allowlisted' && allowed) };
+  return mode === 'all' || (mode === 'allowlisted' && Boolean(userResponse.Item));
 }
 
 function normalizeEmail(value) {
@@ -322,24 +324,6 @@ function resolveFeatureRolloutMode(config) {
   if (config && FEATURE_ROLLOUT_MODES.has(config.mode)) return config.mode;
   if (config?.enabled === true) return 'allowlisted';
   return 'disabled';
-}
-
-// ── Category matching — matches query against GRANT_CATEGORIES with fuzzy tolerance ──
-
-function editDistance(a, b) {
-  if (Math.abs(a.length - b.length) > 2) return 3;
-  const m = a.length, n = b.length;
-  const dp = Array.from({ length: m + 1 }, (_, i) => i);
-  for (let j = 1; j <= n; j++) {
-    let prev = dp[0];
-    dp[0] = j;
-    for (let i = 1; i <= m; i++) {
-      const tmp = dp[i];
-      dp[i] = a[i - 1] === b[j - 1] ? prev : 1 + Math.min(prev, dp[i], dp[i - 1]);
-      prev = tmp;
-    }
-  }
-  return dp[m];
 }
 
 function fuzzyMatchCategory(word, lookup) {
@@ -437,11 +421,6 @@ async function getMetadataCache() {
   return inflightMetadataFetch;
 }
 
-function isRolling(meta) {
-  const v = meta?.is_rolling;
-  return v === true || v === 'true';
-}
-
 function expirationTimestamp(meta) {
   if (!meta) return 0;
   if (meta.status === 'archived') return 0;
@@ -479,9 +458,7 @@ function grantsInCategory(metaMap, category) {
   return names;
 }
 
-// ── Name matching — grants whose name contains query words (with stemming) ──
-
-function stem(word) {
+function nameStem(word) {
   if (word.length < 6) return word;
   return word.replace(/(tion|sion|ment|ness|ence|ance|ient|able|ible|ing|ity|ous|ive|ful|less|al|ly|er|ed|es|s)$/i, '');
 }
@@ -500,13 +477,12 @@ function nameContainsWord(lowerName, word, stemmed) {
 
 /**
  * Returns Map<name, fraction> for grants matching at least NAME_MATCH_MIN_FRACTION of the
- * query words. Requiring *every* word (the previous rule) collapsed to ~10% recall as soon
- * as a user added a word not in the title ("grants", a state name) — the dominant real shape.
+ * query words, so a word that isn't in the title ("grants", a state name) doesn't drop a match.
  */
 function matchGrantsByName(metaMap, query, isVisible) {
   const queryWords = query.toLowerCase().split(/\s+/).filter((w) => w.length > 2);
   if (queryWords.length === 0) return new Map();
-  const queryStems = queryWords.map(stem);
+  const queryStems = queryWords.map(nameStem);
 
   const matches = new Map();
   for (const name of metaMap.keys()) {
@@ -522,8 +498,6 @@ function matchGrantsByName(metaMap, query, isVisible) {
   return matches;
 }
 
-// ── Embedding ──
-
 async function generateEmbedding(text) {
   const command = new InvokeModelCommand({
     modelId: TITAN_MODEL_ID,
@@ -536,13 +510,10 @@ async function generateEmbedding(text) {
   return JSON.parse(new TextDecoder().decode(response.body)).embedding;
 }
 
-// ── Search index — loaded from S3, kept across warm invocations, swapped when the pointer moves ──
-
 let searchIndex = null;
 let indexCheckedAt = 0;
 let inflightIndex = null;
 
-const isMissing = (e) => e?.name === 'NoSuchKey' || e?.$metadata?.httpStatusCode === 404;
 const isNotModified = (e) => e?.name === 'NotModified' || e?.$metadata?.httpStatusCode === 304;
 
 async function refreshSearchIndex() {
@@ -559,7 +530,7 @@ async function refreshSearchIndex() {
       indexCheckedAt = Date.now();
       return searchIndex.index;
     }
-    if (isMissing(error) && !searchIndex) return null;
+    if (isMissingObject(error) && !searchIndex) return null;
     throw error;
   }
   const pointer = JSON.parse(await pointerRes.Body.transformToString());
@@ -619,12 +590,4 @@ function hybridSearch(index, query, embedding, isVisible, userState) {
     console.error('Hybrid search error:', error.message);
     return [];
   }
-}
-
-function respond(statusCode, body) {
-  return {
-    statusCode,
-    headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
-    body: JSON.stringify(body),
-  };
 }

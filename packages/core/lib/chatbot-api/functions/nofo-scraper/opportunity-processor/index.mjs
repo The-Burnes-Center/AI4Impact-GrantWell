@@ -19,7 +19,7 @@ import {
   primaryFundingCategory,
   sleep,
   RATE_LIMIT_DELAY,
-  CLAUDE_MODEL_ID,
+  HAIKU_MODEL_ID,
 } from '../shared/utils.mjs';
 import { downloadFile } from './download.mjs';
 
@@ -35,18 +35,14 @@ const s3Client = new S3Client({ region: process.env.AWS_REGION || 'us-east-1' })
 const bedrockClient = new BedrockRuntimeClient({ region: process.env.AWS_REGION || 'us-east-1' });
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1' });
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 function sha256(buffer) {
   return createHash('sha256').update(buffer).digest('hex');
 }
 
-async function getExistingItem(title) {
+async function getExistingItem(nofoName) {
   try {
     const result = await dynamoClient.send(
-      new GetItemCommand({ TableName: METADATA_TABLE, Key: marshall({ nofo_name: title }) })
+      new GetItemCommand({ TableName: METADATA_TABLE, Key: marshall({ nofo_name: nofoName }) })
     );
     return result.Item ? unmarshall(result.Item) : null;
   } catch {
@@ -83,7 +79,7 @@ Return nofoIndex (1-${attachments.length}) and a brief reason.`;
   };
 
   const command = new InvokeModelCommand({
-    modelId: CLAUDE_MODEL_ID,
+    modelId: HAIKU_MODEL_ID,
     contentType: 'application/json',
     accept: 'application/json',
     body: JSON.stringify({
@@ -529,7 +525,7 @@ async function writeFederalScopeSidecar(sourceKey) {
  * content_hash and source_updated_at stay as they were, so a failed upload is retried rather than
  * recorded as done (see recordLandedContent).
  */
-async function writeMetadata(title, details, isUpdate, landedHash) {
+async function writeMetadata(nofoName, details, isUpdate, landedHash) {
   const now = new Date().toISOString();
   const sets = [
     'agency = :agency',
@@ -566,7 +562,7 @@ async function writeMetadata(title, details, isUpdate, landedHash) {
   await dynamoClient.send(
     new UpdateItemCommand({
       TableName: METADATA_TABLE,
-      Key: marshall({ nofo_name: title }),
+      Key: marshall({ nofo_name: nofoName }),
       UpdateExpression: `SET ${sets.join(', ')}`,
       ExpressionAttributeNames: { '#scope': 'scope', '#state': 'state', '#status': 'status' },
       ExpressionAttributeValues: marshall(values),
@@ -574,14 +570,14 @@ async function writeMetadata(title, details, isUpdate, landedHash) {
   );
 
   const action = isUpdate ? 'Updated' : 'Created';
-  console.log(`${action} metadata for ${title} — Agency: ${details.agency_name}, Category: ${details.category}`);
+  console.log(`${action} metadata for ${nofoName} — Agency: ${details.agency_name}, Category: ${details.category}`);
 }
 
-async function recordLandedContent(title, details, contentHash) {
+async function recordLandedContent(nofoName, details, contentHash) {
   await dynamoClient.send(
     new UpdateItemCommand({
       TableName: METADATA_TABLE,
-      Key: marshall({ nofo_name: title }),
+      Key: marshall({ nofo_name: nofoName }),
       UpdateExpression: 'SET content_hash = :hash, source_updated_at = :sourceUpdatedAt, updated_at = :now',
       ExpressionAttributeValues: marshall({
         ':hash': contentHash,
@@ -591,10 +587,6 @@ async function recordLandedContent(title, details, contentHash) {
     })
   );
 }
-
-// ---------------------------------------------------------------------------
-// SQS Handler (batchSize 1, reportBatchItemFailures)
-// ---------------------------------------------------------------------------
 
 export const handler = async (event) => {
   const batchItemFailures = [];

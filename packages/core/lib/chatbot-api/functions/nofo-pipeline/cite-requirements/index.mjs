@@ -13,8 +13,9 @@
 
 import { S3Client, ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
-import { artifactsBucket, isMissingObject, putArtifact, readArtifactText } from "grantwell-shared";
-import { pageMapKey, usablePageStarts } from "../extract-text/page-map.mjs";
+import { artifactsBucket, putArtifact } from "grantwell-shared";
+import { pageMapKey, pageStartsFrom } from "../extract-text/page-map.mjs";
+import { readOptional } from "../shared/s3.mjs";
 import {
   CITATIONS_FILE,
   CITATIONS_VERSION,
@@ -26,23 +27,12 @@ import {
 } from "../shared/cite.mjs";
 import { verifyLive } from "./verify-live.mjs";
 
-export { CATEGORIES, CITATIONS_FILE, CITATIONS_VERSION, citationPrompt, citationsById, citationsFile, itemsHash, requirementItems } from "../shared/cite.mjs";
-
 const RECONCILE_CONCURRENCY = 4;
 const RECONCILE_BUDGET_MS = 12 * 60 * 1000;
 const MAX_ROUNDS = 6;
 
 const s3 = new S3Client();
 const lambda = new LambdaClient();
-
-async function readOptional(key) {
-  try {
-    return await readArtifactText(s3, key);
-  } catch (error) {
-    if (isMissingObject(error)) return null;
-    throw error;
-  }
-}
 
 /** Writes the grant's citations file unless it is already current. Returns what it did. */
 export async function citeGrant(nofoName, { force = false } = {}) {
@@ -64,10 +54,7 @@ export async function citeGrant(nofoName, { force = false } = {}) {
   } catch {}
   if (!force && existing?.version === CITATIONS_VERSION && existing.itemsHash === hash && existing.textChars === rawText.length) return "current";
 
-  let pageStarts = null;
-  try {
-    pageStarts = mapText ? usablePageStarts(JSON.parse(mapText), rawText) : null;
-  } catch {}
+  const pageStarts = pageStartsFrom(mapText, rawText);
 
   const modelId = process.env.HAIKU_MODEL_ID;
   const file = citationsFile(items, await citeItems(nofoName, rawText, items, modelId), { textChars: rawText.length, pageStarts, model: modelId });

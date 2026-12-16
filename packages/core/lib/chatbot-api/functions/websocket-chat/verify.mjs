@@ -1,5 +1,5 @@
 import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedrock-runtime";
-import { extractFacts, sourceKeys, unsupportedFacts } from "./fact-check.mjs";
+import { extractFacts, sourceKeys, unsupportedFacts } from "grantwell-shared";
 
 /** One line per checked answer; the daily brief reads these. */
 export const CHECK_MARKER = "CHAT_CHECK";
@@ -197,10 +197,6 @@ export async function checkMeaning(options, { client, modelId = process.env.VERI
   });
 }
 
-/**
- * Both checks on one answer. `baseKeys` are sourceKeys of the grant, the user's documents and words
- * and the context; the answer's own cited passages are added here.
- */
 const PASSED = /\(passed\)|:\**\s*passed\b|\b(?:was|were)\s+due\b|\b(?:has|have|had)\s+(?:already\s+)?passed\b|\b(?:is|are|was|were)\s+(?:now\s+)?(?:past|closed|over)\b|\bhas\s+(?:already\s+)?(?:closed|ended|expired)\b|\balready\s+(?:passed|closed|ended)\b/i;
 const NOT_PASSED = /\b(?:has|have)\s*n[o']t\s+(?:yet\s+)?passed\b|\b(?:has|have)\s+not\s+(?:yet\s+)?passed\b|\bnot\s+yet\s+passed\b|\bstill\s+(?:open|ahead|to come)\b|\bis\s+(?:still\s+)?upcoming\b/i;
 
@@ -277,6 +273,10 @@ export function calculationResults(text) {
   return [...String(text).matchAll(CALCULATION)].map((m) => m[1]);
 }
 
+/**
+ * Both checks on one answer. `baseKeys` are sourceKeys of the grant, the user's documents and words
+ * and the context; the answer's own cited passages are added here.
+ */
 export async function verifyAnswer({ text, found = [], documents = [], summary = null, documentText = "", grantText = "", baseKeys, today = "", history = [], question = "" }, deps) {
   const units = splitSentences(text);
   const keys = unionKeys(baseKeys, [...found.map((f) => f.citation?.cited_text ?? ""), ...calculationResults(text)]);
@@ -345,71 +345,4 @@ export function mentions(text, topic) {
     if (stems.every((s) => window.includes(s))) return true;
   }
   return false;
-}
-
-/** The final user-turn block that asks for the answer again. */
-export function problemsText(statements) {
-  const line = (s) => {
-    const { text, reason } = typeof s === "string" ? { text: s, reason: null } : s;
-    return `- "${text.replace(/^\s*(?:[-*+•]|\d+[.)])\s+/, "")}"${reason ? ` (${reason})` : ""}`;
-  };
-  return [
-    "These statements could not be confirmed in the grant:",
-    ...statements.map(line),
-    "Answer again using only what the grant states; where the grant doesn't say, say so.",
-  ].join("\n");
-}
-
-/**
- * The answer without the failing units, and its citations with those inside a removed span dropped
- * and later ones shifted. A unit that starts its line takes the whitespace after it; one later in a
- * line takes the whitespace before it, so paragraphs and list lines keep their breaks.
- */
-export function removeUnits(text, units, failing, found = []) {
-  const drop = new Set(failing);
-  // A heading whose every sentence was removed would be left with nothing under it.
-  const isHeading = (u) => /^\s*#{1,6}\s/.test(u.text);
-  units.forEach((u, i) => {
-    if (!isHeading(u) || drop.has(i)) return;
-    let j = i + 1;
-    while (j < units.length && !isHeading(units[j])) j++;
-    if (j > i + 1 && units.slice(i + 1, j).every((_, k) => drop.has(i + 1 + k))) drop.add(i);
-  });
-  const ranges = [];
-  units.forEach((u, i) => {
-    if (!drop.has(i)) return;
-    const lineStart = text.lastIndexOf("\n", u.start - 1) + 1;
-    if (text.slice(lineStart, u.start).trim()) {
-      let a = u.start;
-      while (a > lineStart && /[ \t]/.test(text[a - 1])) a--;
-      ranges.push([a, u.end]);
-    } else {
-      let b = u.end;
-      while (b < text.length && /[ \t]/.test(text[b])) b++;
-      if (text[b] === "\n") b++;
-      ranges.push([lineStart, b]);
-    }
-  });
-  ranges.sort((x, y) => x[0] - y[0]);
-  const merged = [];
-  for (const r of ranges) {
-    const last = merged.at(-1);
-    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
-    else merged.push([...r]);
-  }
-  const shift = (offset) => merged.reduce((n, [a, b]) => n - (b <= offset ? b - a : a < offset ? offset - a : 0), offset);
-  let out = "";
-  let cursor = 0;
-  for (const [a, b] of merged) {
-    out += text.slice(cursor, a);
-    cursor = b;
-  }
-  out += text.slice(cursor);
-  const lead = out.length - out.trimStart().length;
-  const trimmed = out.trim();
-  const place = (offset) => Math.min(Math.max(0, shift(offset) - lead), trimmed.length);
-  const kept = found
-    .filter(({ at }) => !merged.some(([a, b]) => a < at && at <= b))
-    .map((f) => ({ ...f, at: place(f.at), ...(Number.isInteger(f.from) && { from: place(f.from) }) }));
-  return { text: trimmed, found: kept };
 }

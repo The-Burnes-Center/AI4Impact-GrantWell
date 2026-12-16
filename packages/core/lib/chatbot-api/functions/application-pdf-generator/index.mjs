@@ -19,41 +19,12 @@ import {
   touchLastActive,
   orderedSections,
   effectiveStateCode,
+  redactEvent,
+  coverDraftData,
+  escapeHtml,
+  exportTitles,
+  fieldLabel,
 } from 'grantwell-shared';
-
-const SENSITIVE_HEADERS = new Set(['authorization', 'cookie', 'x-amz-security-token']);
-
-function redactEvent(event) {
-  const e = { ...event };
-  if (e.headers) {
-    e.headers = Object.fromEntries(
-      Object.entries(e.headers).map(([k, v]) =>
-        SENSITIVE_HEADERS.has(k.toLowerCase()) ? [k, '[REDACTED]'] : [k, v]
-      )
-    );
-  }
-  if (typeof e.body === 'string') e.body = `[${e.body.length} chars omitted]`;
-  else if (e.body) e.body = '[omitted]';
-  const claims = e.requestContext?.authorizer?.jwt?.claims;
-  if (claims) {
-    e.requestContext = {
-      ...e.requestContext,
-      authorizer: { jwt: { claims: { ...claims, email: '[REDACTED]' } } },
-    };
-  }
-  return e;
-}
-
-const CONTACT_FIELDS = new Set(['contactName', 'contactEmail', 'contact_name', 'contact_email']);
-
-/** Contact details go on the cover only when the request opts in. */
-function coverDraftData(draftData, includeContactDetails) {
-  if (includeContactDetails === true || !draftData.projectBasics) return draftData;
-  const projectBasics = Object.fromEntries(
-    Object.entries(draftData.projectBasics).filter(([key]) => !CONTACT_FIELDS.has(key))
-  );
-  return { ...draftData, projectBasics };
-}
 
 /**
  * Generate HTML content from draft data for PDF conversion.
@@ -67,73 +38,22 @@ function coverDraftData(draftData, includeContactDetails) {
  * @returns {string} HTML string ready for PDF conversion
  */
 function generateHtmlFromDraft(draftData) {
-  let title = draftData.title || 'Grant Application';
+  const { title, grantName } = exportTitles(draftData);
   const projectBasics = draftData.projectBasics || {};
   const sections = orderedSections(draftData);
   
-  // Clean title: remove slashes that might come from path-like structures
-  title = title.replace(/\//g, ' ').replace(/\s+/g, ' ').trim();
-  
-  // Extract grant name from draftData.grantName, or try to extract from title
-  // Title format is often "Application for [Grant Name]" or just use grantName if provided
-  let grantName = draftData.grantName;
-  if (!grantName && title) {
-    // Try to extract grant name from title if it follows "Application for [Grant Name]" pattern
-    const match = title.match(/Application for (.+)/i);
-    if (match) {
-      grantName = match[1].trim();
-    } else {
-      // If title doesn't match pattern, use the title itself as grant name
-      grantName = title;
-    }
-  }
-  // Fallback to generic grant application if no grant name found
-  grantName = grantName || 'Grant Application';
-  
-  // Clean grant name: remove slashes and other path-like characters
-  // Replace forward slashes with spaces for better readability in PDF
-  grantName = grantName.replace(/\//g, ' ').replace(/\s+/g, ' ').trim();
-  
-  // Map database field names to human-readable labels
-  const fieldLabelMap = {
-    'projectName': 'Project Name',
-    'organizationName': 'Organization Name',
-    'requestedAmount': 'Requested Amount',
-    'location': 'Location',
-    'zipCode': 'Zip Code',
-    'contactName': 'Primary Contact Name',
-    'contactEmail': 'Contact Email',
-    // Handle snake_case variants
-    'project_name': 'Project Name',
-    'organization_name': 'Organization Name',
-    'requested_amount': 'Requested Amount',
-    'zip_code': 'Zip Code',
-    'contact_name': 'Primary Contact Name',
-    'contact_email': 'Contact Email',
-  };
-  
-  // Helper function to convert field name to human-readable label
-  const getFieldLabel = (fieldName) => {
-    return fieldLabelMap[fieldName] || fieldName
-      .replace(/([A-Z])/g, ' $1') // Add space before capital letters
-      .replace(/^./, str => str.toUpperCase()) // Capitalize first letter
-      .trim();
-  };
-  
-  // Build project basics HTML
   let projectBasicsHtml = '';
   if (Object.keys(projectBasics).length > 0) {
     projectBasicsHtml = '<div class="project-basics">';
     for (const [key, value] of Object.entries(projectBasics)) {
       if (value) {
-        const label = getFieldLabel(key);
+        const label = fieldLabel(key);
         projectBasicsHtml += `<p><strong>${escapeHtml(label)}:</strong> ${escapeHtml(value)}</p>`;
       }
     }
     projectBasicsHtml += '</div>';
   }
   
-  // Build table of contents
   let tocHtml = '';
   if (sections.length > 0) {
     tocHtml = '<div class="toc"><h2>Table of Contents</h2><ol>';
@@ -145,7 +65,6 @@ function generateHtmlFromDraft(draftData) {
     tocHtml += '</ol></div>';
   }
   
-  // Build sections HTML
   let sectionsHtml = '';
   let idx = 1;
   for (const { name: sectionName, content } of sections) {
@@ -158,9 +77,6 @@ function generateHtmlFromDraft(draftData) {
     idx++;
   }
   
-  // Complete HTML document with semantic structure for accessibility
-  // Using semantic HTML5 elements (header, main, footer, section) and proper heading hierarchy
-  // helps screen readers and assistive technologies navigate the document
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -311,23 +227,6 @@ function generateHtmlFromDraft(draftData) {
   return html;
 }
 
-/**
- * Escape HTML special characters to prevent XSS
- */
-function escapeHtml(text) {
-  if (typeof text !== 'string') {
-    text = String(text);
-  }
-  const map = {
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#039;'
-  };
-  return text.replace(/[&<>"']/g, m => map[m]);
-}
-
 const UNSAFE_CHROMIUM_ARGS = new Set(['--disable-web-security', '--allow-running-insecure-content']);
 const LOCAL_URL_RE = /^(data|about|blob):/i;
 
@@ -362,17 +261,12 @@ async function generatePdfBuffer(html) {
     console.log('Browser launched');
     const page = await openOfflinePage(browser);
     
-    // Set content and wait for it to load
     await page.setContent(html, {
       waitUntil: ['domcontentloaded', 'networkidle0', 'load'],
     });
     
-    // Scroll to ensure all content is rendered
     await page.evaluate('window.scrollTo(0, document.body.scrollHeight)');
     
-    // Generate PDF with accessibility features
-    // The HTML uses semantic structure (header, main, footer, sections, headings, ARIA roles)
-    // which Chromium preserves in the PDF structure for better accessibility
     const pdfBytes = await page.pdf({
       format: 'A4',
       printBackground: true,
@@ -570,7 +464,6 @@ export const handler = async (event) => {
   try {
     console.log('Event received:', JSON.stringify(redactEvent(event)));
 
-    // Parse request body
     let body;
     if (typeof event.body === 'string') {
       body = JSON.parse(event.body);
@@ -593,7 +486,6 @@ export const handler = async (event) => {
       };
     }
     
-    // Validate required fields
     if (!draftData.sections || Object.keys(draftData.sections).length === 0) {
       return {
         statusCode: 400,
@@ -611,32 +503,17 @@ export const handler = async (event) => {
       return await startExportJob(event, draftData);
     }
 
-    // Generate HTML from draft data
     console.log('Generating HTML from draft data');
     const htmlContent = generateHtmlFromDraft(draftData);
     
-    // Generate PDF
     console.log('Generating PDF from HTML');
     const pdfBuffer = await generatePdfBuffer(htmlContent);
     
-    // Return PDF as base64 encoded string
     const pdfBase64 = pdfBuffer.toString('base64');
     
     console.log(`PDF generated successfully, size: ${pdfBuffer.length} bytes, base64 length: ${pdfBase64.length}`);
 
-    // Successful export = a download. Best-effort tracking; never blocks the response.
-    const claims = event?.requestContext?.authorizer?.jwt?.claims || {};
-    if (claims.sub) {
-      const state = effectiveStateCode(claims["custom:state"]);
-      await recordEvent({
-        eventType: "draft_downloaded",
-        userId: claims.sub,
-        state,
-        nofoName: draftData.documentIdentifier || draftData.document_identifier || "",
-      });
-      await touchLastActive(claims.sub, state);
-    }
-
+    await recordExportAnalytics(event?.requestContext?.authorizer?.jwt?.claims, draftData);
 
     // API Gateway HTTP API v2 response format
     // Note: isBase64Encoded must be true for binary content

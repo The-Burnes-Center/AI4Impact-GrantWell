@@ -19,7 +19,7 @@ import {
   SecretsManagerClient,
   GetSecretValueCommand,
 } from "@aws-sdk/client-secrets-manager";
-import { verifyUnsubscribeToken } from "grantwell-shared";
+import { escapeDigestHtml, verifyUnsubscribeToken } from "grantwell-shared";
 
 const region = process.env.AWS_REGION || "us-east-1";
 const dynamoClient = new DynamoDBClient({ region });
@@ -90,15 +90,11 @@ function respond(event, statusCode, message) {
   return page(statusCode, message);
 }
 
-function escapeHtml(value) {
-  return String(value).replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-
 function page(statusCode, message) {
-  const safe = escapeHtml(message);
+  const safe = escapeDigestHtml(message);
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/><title>Unsubscribe</title></head>
 <body style="font-family:Arial,Helvetica,sans-serif;color:#333;max-width:520px;margin:64px auto;padding:0 20px;text-align:center;">
-<h1 style="font-size:20px;color:${BRAND_COLOR};">${escapeHtml(APP_NAME)}</h1><p style="font-size:15px;">${safe}</p></body></html>`;
+<h1 style="font-size:20px;color:${BRAND_COLOR};">${escapeDigestHtml(APP_NAME)}</h1><p style="font-size:15px;">${safe}</p></body></html>`;
   return { statusCode, headers: { "Content-Type": "text/html; charset=utf-8" }, body: html };
 }

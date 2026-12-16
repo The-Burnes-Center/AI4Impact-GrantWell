@@ -7,12 +7,16 @@
  * the status each had so approval can restore it. Published items are never rewritten.
  */
 
-import { S3Client, ListObjectsV2Command } from "@aws-sdk/client-s3";
-import { DynamoDBClient, GetItemCommand, QueryCommand } from "@aws-sdk/client-dynamodb";
+import { S3Client } from "@aws-sdk/client-s3";
+import { DynamoDBClient, QueryCommand } from "@aws-sdk/client-dynamodb";
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
-import { isMissingObject, putArtifact, readArtifactText } from "grantwell-shared";
-import { pageMapKey, usablePageStarts } from "../extract-text/page-map.mjs";
+import { putArtifact } from "grantwell-shared";
+import { pageMapKey, pageStartsFrom } from "../extract-text/page-map.mjs";
+import { findDocumentKey, readOptional } from "../shared/s3.mjs";
+import { safeJsonParse } from "../shared/json.mjs";
+import { LIVE_STATUSES } from "../shared/live.mjs";
+import { readMetadataRow } from "../shared/status.mjs";
 import { CITATIONS_FILE, itemsHash, requirementItems } from "../shared/cite.mjs";
 import { verifyRequirements } from "../shared/verify-requirements.mjs";
 import { unverifiedItemsGuidance } from "../shared/unverified-guidance.mjs";
@@ -23,7 +27,6 @@ const CONCURRENCY = 4;
 const ROUND_BUDGET_MS = 12 * 60 * 1000;
 const MAX_ROUNDS = 40;
 const REPORT_ID = /^[\w.-]{1,80}$/;
-const LIVE_STATUSES = ["active", "archived"];
 const MAX_ATTEMPTS = 2;
 
 const s3 = new S3Client();
@@ -32,26 +35,9 @@ const lambda = new LambdaClient();
 
 const reportKey = (id) => `${REPORT_PREFIX}${id}.json`;
 
-async function readOptional(key) {
-  try {
-    return await readArtifactText(s3, key);
-  } catch (error) {
-    if (isMissingObject(error)) return null;
-    throw error;
-  }
-}
-
-const parseOrNull = (text) => {
-  try {
-    return text ? JSON.parse(text) : null;
-  } catch {
-    return null;
-  }
-};
-
 async function readReport(id) {
   if (!REPORT_ID.test(String(id ?? ""))) throw new Error(`Not a report id: ${id}`);
-  const report = parseOrNull(await readOptional(reportKey(id)));
+  const report = safeJsonParse(await readOptional(reportKey(id)));
   if (!report) throw new Error(`No verification report ${id}`);
   return report;
 }
@@ -101,16 +87,13 @@ async function checkGrant(name) {
     readOptional(pageMapKey(name)),
     readOptional(`${name}/${CITATIONS_FILE}`),
   ]);
-  const summary = parseOrNull(summaryText);
+  const summary = safeJsonParse(summaryText);
   if (!summary) return { result: "skipped", why: "no readable summary.json" };
   const hash = itemsHash(requirementItems(summary));
-  const approval = parseOrNull(citationsText)?.approval;
+  const approval = safeJsonParse(citationsText)?.approval;
   if (approvedAsIs(approval, summary)) return { result: "approved", approvedAt: approval.at ?? null, itemsHash: hash };
 
-  let pageStarts = null;
-  try {
-    pageStarts = mapText && rawText ? usablePageStarts(JSON.parse(mapText), rawText) : null;
-  } catch {}
+  const pageStarts = pageStartsFrom(mapText, rawText);
   const { failing } = await verifyRequirements({ nofoName: name, summary, rawText, pageStarts, rewrite: false });
   return {
     result: failing.length ? "failing" : "passed",
@@ -219,21 +202,13 @@ async function dryRun(event, remainingMs) {
   return { reportId: report.id, total: report.grants.length, checked: report.checked, complete: report.complete, continued, ...report.counts };
 }
 
-async function documentKeyOf(name) {
-  const page = await s3.send(new ListObjectsV2Command({ Bucket: process.env.BUCKET, Prefix: `${name}/NOFO-File-`, MaxKeys: 5 }));
-  return page.Contents?.find((o) => o.Key.endsWith("NOFO-File-PDF") || o.Key.endsWith("NOFO-File-TXT"))?.Key ?? "";
-}
-
 async function unpublish(name, entry) {
-  const meta = await dynamo.send(
-    new GetItemCommand({ TableName: process.env.NOFO_METADATA_TABLE_NAME, Key: marshall({ nofo_name: name }) })
-  );
-  const row = meta.Item ? unmarshall(meta.Item) : null;
+  const row = await readMetadataRow(name);
   if (!LIVE_STATUSES.includes(row?.status) || row.processing_status) {
     return { skipped: `it is no longer live (status ${row?.status ?? "missing"}${row?.processing_status ? `, ${row.processing_status}` : ""})` };
   }
   const [summaryText, questionsText] = await Promise.all([readOptional(`${name}/summary.json`), readOptional(`${name}/questions.json`)]);
-  const summary = parseOrNull(summaryText);
+  const summary = safeJsonParse(summaryText);
   if (!summary) return { skipped: "summary.json is missing" };
   if (itemsHash(requirementItems(summary)) !== entry.itemsHash || deadlineOf(summary) !== (entry.applicationDeadline ?? null)) {
     return { skipped: "its requirements changed after the report; run a new dry run" };
@@ -243,9 +218,9 @@ async function unpublish(name, entry) {
     nofoName: name,
     s3Bucket: process.env.BUCKET,
     rawTextKey: `${name}/raw-text.txt`,
-    documentKey: await documentKeyOf(name),
+    documentKey: (await findDocumentKey(process.env.BUCKET, `${name}/`)) ?? "",
     mergedSummary: summary,
-    questionsData: parseOrNull(questionsText),
+    questionsData: safeJsonParse(questionsText),
     validationResult: { overallVerdict: "NEEDS_REVIEW" },
     adminGuidance: unverifiedItemsGuidance(name, entry.failing, { live: row.status }),
     source: "verification",
@@ -262,7 +237,7 @@ async function unpublish(name, entry) {
     })
   );
   if (result.FunctionError) {
-    const detail = parseOrNull(new TextDecoder().decode(result.Payload ?? new Uint8Array()));
+    const detail = safeJsonParse(new TextDecoder().decode(result.Payload ?? new Uint8Array()));
     throw new Error(`Quarantine failed for ${name}: ${detail?.errorMessage ?? result.FunctionError}`);
   }
   return { unpublished: true };

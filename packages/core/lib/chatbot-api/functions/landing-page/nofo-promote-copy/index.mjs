@@ -10,10 +10,20 @@
  *   POST /nofo-promote-copy { nofoName }  -> { newName }
  */
 
-import { S3Client, ListObjectsV2Command, CopyObjectCommand } from "@aws-sdk/client-s3";
-import { DynamoDBClient, GetItemCommand, PutItemCommand } from "@aws-sdk/client-dynamodb";
-import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
-import { requireAdmin, resolveCallerScope, jsonResponse, stateNameFromCode, copyArtifacts, grantNameProblem } from "grantwell-shared";
+import { S3Client, CopyObjectCommand } from "@aws-sdk/client-s3";
+import { DynamoDBClient, PutItemCommand } from "@aws-sdk/client-dynamodb";
+import { marshall } from "@aws-sdk/util-dynamodb";
+import {
+  requireAdmin,
+  resolveCallerScope,
+  jsonResponse,
+  stateNameFromCode,
+  copyArtifacts,
+  copySource,
+  grantNameProblem,
+  listKeys,
+  readGrantMetadataRow,
+} from "grantwell-shared";
 
 const s3Client = new S3Client({ requestChecksumCalculation: "WHEN_REQUIRED" });
 const dynamoClient = new DynamoDBClient();
@@ -41,7 +51,7 @@ export const handler = async (event) => {
     }
     const targetState = callerScope.state;
 
-    const sourceRow = await readMetadataRow(nofoName);
+    const sourceRow = await readGrantMetadataRow(METADATA_TABLE, nofoName);
     if (!sourceRow) return jsonResponse(404, { message: `Grant "${nofoName}" not found.` });
     if (sourceRow.scope && sourceRow.scope !== "federal") {
       return jsonResponse(400, { message: "Only federal grants can be promoted to a state copy." });
@@ -53,7 +63,7 @@ export const handler = async (event) => {
 
     // Suffix the copy so it's distinguishable and won't collide with the federal original.
     const newName = `${nofoName} (${stateNameFromCode(targetState)})`;
-    if (await readMetadataRow(newName)) {
+    if (await readGrantMetadataRow(METADATA_TABLE, newName)) {
       return jsonResponse(409, { message: `A copy named "${newName}" already exists.` });
     }
 
@@ -68,39 +78,21 @@ export const handler = async (event) => {
   }
 };
 
-async function readMetadataRow(nofoName) {
-  if (!METADATA_TABLE) return null;
-  const result = await dynamoClient.send(
-    new GetItemCommand({ TableName: METADATA_TABLE, Key: marshall({ nofo_name: nofoName }) })
-  );
-  return result.Item ? unmarshall(result.Item) : null;
-}
-
 async function copyS3Folder(oldName, newName) {
-  let continuationToken;
-  let copied = 0;
-  do {
-    const listed = await s3Client.send(
-      new ListObjectsV2Command({ Bucket: BUCKET, Prefix: `${oldName}/`, ContinuationToken: continuationToken })
-    );
-    for (const object of listed.Contents || []) {
-      const destinationKey = object.Key.replace(`${oldName}/`, `${newName}/`);
-      await s3Client.send(
-        new CopyObjectCommand({
-          Bucket: BUCKET,
-          CopySource: encodeURI(`${BUCKET}/${object.Key}`),
-          Key: destinationKey,
-        })
-      );
-      copied += 1;
-    }
-    continuationToken = listed.IsTruncated ? listed.NextContinuationToken : undefined;
-  } while (continuationToken);
-
-  if (copied === 0) {
+  const keys = await listKeys(s3Client, BUCKET, `${oldName}/`);
+  if (keys.length === 0) {
     const err = new Error(`Source grant "${oldName}" has no files to copy.`);
     err.statusCode = 404;
     throw err;
+  }
+  for (const key of keys) {
+    await s3Client.send(
+      new CopyObjectCommand({
+        Bucket: BUCKET,
+        CopySource: copySource(BUCKET, key),
+        Key: `${newName}/${key.slice(oldName.length + 1)}`,
+      })
+    );
   }
 }
 

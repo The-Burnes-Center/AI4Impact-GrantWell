@@ -1,7 +1,8 @@
-import { DynamoDBClient, GetItemCommand, PutItemCommand, QueryCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
+import { DynamoDBClient, PutItemCommand, QueryCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { randomUUID } from "crypto";
-import { updateProcessingStatus, setNofoStatus, markProcessingComplete } from "../shared/status.mjs";
+import { OPEN_REVIEW_STATUSES } from "grantwell-shared";
+import { updateProcessingStatus, setNofoStatus, markProcessingComplete, readMetadataRow } from "../shared/status.mjs";
 import { readRawText } from "../shared/s3.mjs";
 import { liveStatusOf } from "../shared/live.mjs";
 import { keptLiveGuidance } from "../shared/unverified-guidance.mjs";
@@ -34,7 +35,7 @@ export const handler = async (event) => {
     return { statusCode: 200, nofoName, quarantined: false, superseded: true };
   }
 
-  const row = await readMetadataRow(nofoName);
+  const row = await readRowOrUndefined(nofoName);
   // A live grant's failing new version waits here while its published version stays up. Only a
   // grant with no published version, or one the live check unpublishes, is marked `quarantined`.
   const liveStatus = unpublish === true ? null : await liveStatusOf(nofoName, row, { unknownIsLive: true });
@@ -42,14 +43,12 @@ export const handler = async (event) => {
   // An unreadable row leaves the status alone: a new grant is already `processing`, which is held too.
   if (!liveStatus && (row !== undefined || unpublish === true)) await setNofoStatus(nofoName, "quarantined", { previousStatus: heldFrom });
   await updateProcessingStatus(nofoName, "quarantined");
-  // Stamp completion so the Processing tab shows this as a "Needs review" outcome for a window.
   await markProcessingComplete(nofoName, "needs_review");
 
   const tableName = process.env.REVIEW_TABLE_NAME;
   const reviewId = randomUUID();
   const now = new Date().toISOString();
 
-  // Auto-supersede any existing pending/failed/needs_reupload reviews for this NOFO
   try {
     const existing = [];
     let lastKey;
@@ -65,8 +64,7 @@ export const handler = async (event) => {
       existing.push(...(page.Items || []).map((i) => unmarshall(i)));
       lastKey = page.LastEvaluatedKey;
     } while (lastKey);
-    const toSupersede = existing
-      .filter((r) => r.status === "pending_review" || r.status === "failed" || r.status === "needs_reupload");
+    const toSupersede = existing.filter((r) => OPEN_REVIEW_STATUSES.includes(r.status));
 
     for (const old of toSupersede) {
       await dynamoClient.send(
@@ -147,14 +145,9 @@ export const handler = async (event) => {
   };
 };
 
-async function readMetadataRow(nofoName) {
-  const tableName = process.env.NOFO_METADATA_TABLE_NAME;
-  if (!tableName || !nofoName) return null;
+async function readRowOrUndefined(nofoName) {
   try {
-    const result = await dynamoClient.send(
-      new GetItemCommand({ TableName: tableName, Key: marshall({ nofo_name: nofoName }) })
-    );
-    return result.Item ? unmarshall(result.Item) : null;
+    return await readMetadataRow(nofoName);
   } catch (error) {
     console.warn(`Could not read metadata for ${nofoName}:`, error.message);
     return undefined;

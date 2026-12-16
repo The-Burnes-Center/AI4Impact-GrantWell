@@ -118,8 +118,9 @@ describe("NOFO pipeline dispatcher", () => {
 
   describe("a grant that is already live", () => {
     const notFound = () => Object.assign(new Error("Not Found"), { name: "NotFound", $metadata: { httpStatusCode: 404 } });
-    const statusWrites = () => updates().filter((u) => String(u.UpdateExpression).includes("#status = :processing"));
-    const stages = () => updates().map((u) => u.ExpressionAttributeValues?.[":s"]?.S).filter(Boolean);
+    const setsStatus = (u: any) => u.ExpressionAttributeNames?.["#status"] === "status";
+    const statusWrites = () => updates().filter((u) => setsStatus(u) && u.ExpressionAttributeValues?.[":s"]?.S === "processing");
+    const stages = () => updates().filter((u) => !setsStatus(u)).map((u) => u.ExpressionAttributeValues?.[":s"]?.S).filter(Boolean);
     const STAGED = "_pending/Grant/NOFO-File-PDF";
     const dispatch = async (
       row: Record<string, unknown>,

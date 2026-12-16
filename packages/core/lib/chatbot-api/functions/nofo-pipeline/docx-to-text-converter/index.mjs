@@ -1,10 +1,6 @@
 /**
- * DOCX to Text Converter Lambda Function
- *
- * Triggered by S3 ObjectCreated events on keys ending with "NOFO-File-DOCX".
- * Extracts plain text from the DOCX using mammoth, writes it as "NOFO-File-TXT"
- * to the same S3 prefix, then deletes the original DOCX.
- * The new TXT file triggers the existing NOFO processing pipeline (SQS → Step Functions).
+ * Converts an uploaded NOFO-File-DOCX to NOFO-File-TXT beside it and deletes the DOCX.
+ * The TXT upload starts the processing pipeline.
  */
 
 import { createRequire } from 'module';
@@ -21,8 +17,6 @@ import {
 const s3Client = new S3Client({ region: process.env.AWS_REGION || 'us-east-1' });
 
 export const handler = async (event) => {
-  console.log('Event received:', JSON.stringify(event));
-
   for (const record of event.Records || []) {
     try {
       const s3Event = record.s3 || {};
@@ -39,7 +33,6 @@ export const handler = async (event) => {
 
       console.log(`Processing DOCX: ${docxKey}`);
 
-      // Download DOCX from S3
       const response = await s3Client.send(
         new GetObjectCommand({ Bucket: bucket, Key: docxKey })
       );
@@ -50,7 +43,6 @@ export const handler = async (event) => {
       const docxBuffer = Buffer.concat(chunks);
       console.log(`Downloaded DOCX, size: ${docxBuffer.length} bytes`);
 
-      // Extract plain text using mammoth
       const { value: text, messages } = await mammoth.extractRawText({
         buffer: docxBuffer,
       });
@@ -64,7 +56,6 @@ export const handler = async (event) => {
         continue;
       }
 
-      // Write extracted text as NOFO-File-TXT (triggers existing pipeline)
       const txtKey = docxKey.replace('NOFO-File-DOCX', 'NOFO-File-TXT');
       await s3Client.send(
         new PutObjectCommand({
@@ -76,14 +67,12 @@ export const handler = async (event) => {
       );
       console.log(`Written TXT: ${txtKey}`);
 
-      // Delete the original DOCX
       await s3Client.send(
         new DeleteObjectCommand({ Bucket: bucket, Key: docxKey })
       );
       console.log(`Deleted DOCX: ${docxKey}`);
     } catch (error) {
       console.error(`Error processing record: ${error.message}`, error);
-      // Don't rethrow — continue processing other records
     }
   }
 

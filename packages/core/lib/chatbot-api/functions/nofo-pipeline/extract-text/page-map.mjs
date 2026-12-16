@@ -45,3 +45,13 @@ export function usablePageStarts(map, text) {
     ? map.pageStarts
     : null;
 }
+
+/** usablePageStarts for a saved page map's JSON, or null when it is missing or unreadable. */
+export function pageStartsFrom(mapText, text) {
+  if (!mapText || typeof text !== "string") return null;
+  try {
+    return usablePageStarts(JSON.parse(mapText), text);
+  } catch {
+    return null;
+  }
+}

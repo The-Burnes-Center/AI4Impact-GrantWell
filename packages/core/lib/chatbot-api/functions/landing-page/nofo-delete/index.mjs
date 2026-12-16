@@ -1,13 +1,7 @@
-/**
- * This Lambda function deletes a NOFO folder and all its contents from S3.
- * It accepts a folder name in the request body and deletes all objects with that prefix.
- * After deletion, it also removes the NOFO entry from DynamoDB (if enabled).
- */
-
-import { S3Client, ListObjectsV2Command, DeleteObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { DynamoDBClient, DeleteItemCommand, GetItemCommand } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { requireAdmin, nofoEditDenial, deleteArtifacts, deletePending } from 'grantwell-shared';
+import { requireAdmin, nofoEditDenial, deleteArtifacts, deletePending, listKeys } from 'grantwell-shared';
 
 const scopeDeps = { client: new DynamoDBClient(), GetItemCommand, marshall, unmarshall };
 
@@ -18,12 +12,12 @@ export const handler = async (event) => {
   const forbidden = requireAdmin(event);
   if (forbidden) return forbidden;
 
+  const tableName = process.env.NOFO_METADATA_TABLE_NAME;
+
   try {
-    // Parse the request body to get the folder name to delete
     const requestBody = JSON.parse(event.body);
     const { nofoName } = requestBody;
 
-    // Validate input
     if (!nofoName) {
       return {
         statusCode: 400,
@@ -32,45 +26,20 @@ export const handler = async (event) => {
       };
     }
 
-    const tableNameForAuth = process.env.NOFO_METADATA_TABLE_NAME;
-    const denied = await nofoEditDenial(event, scopeDeps, tableNameForAuth, nofoName);
+    const denied = await nofoEditDenial(event, scopeDeps, tableName, nofoName);
     if (denied) return denied;
 
-    // Collect S3 objects under this NOFO's folder prefix.
     // DynamoDB may store names with "/" but S3 uses "-", so try both.
-    let objects = [];
-
-    async function listAllObjects(prefix) {
-      const items = [];
-      let continuationToken;
-      do {
-        const response = await s3Client.send(new ListObjectsV2Command({
-          Bucket: s3Bucket,
-          Prefix: `${prefix}/`,
-          ContinuationToken: continuationToken,
-        }));
-        if (response.Contents) items.push(...response.Contents);
-        continuationToken = response.IsTruncated ? response.NextContinuationToken : undefined;
-      } while (continuationToken);
-      return items;
-    }
-
     let folder = nofoName;
-    objects = await listAllObjects(folder);
+    let keys = await listKeys(s3Client, s3Bucket, `${folder}/`);
 
-    if (objects.length === 0 && nofoName.includes('/')) {
+    if (keys.length === 0 && nofoName.includes('/')) {
       folder = nofoName.replace(/\//g, '-');
-      objects = await listAllObjects(folder);
+      keys = await listKeys(s3Client, s3Bucket, `${folder}/`);
     }
 
-    // Delete all objects in the folder (including metadata files)
-    for (const object of objects) {
-      const deleteCommand = new DeleteObjectCommand({
-        Bucket: s3Bucket,
-        Key: object.Key,
-      });
-
-      await s3Client.send(deleteCommand);
+    for (const key of keys) {
+      await s3Client.send(new DeleteObjectCommand({ Bucket: s3Bucket, Key: key }));
     }
 
     const artifactCount = await deleteArtifacts(s3Client, folder);
@@ -80,7 +49,6 @@ export const handler = async (event) => {
     // Always remove the DynamoDB row even when S3 has no objects: the dashboard
     // lists NOFOs from DynamoDB, so an orphaned metadata row (S3 already gone)
     // would otherwise be undeletable — every retry 404s before reaching this step.
-    const tableName = process.env.NOFO_METADATA_TABLE_NAME;
     const enableDynamoDBCache = process.env.ENABLE_DYNAMODB_CACHE === 'true';
     let dynamoDeleted = false;
 
@@ -103,7 +71,7 @@ export const handler = async (event) => {
       }
     }
 
-    if (objects.length === 0 && artifactCount === 0 && !dynamoDeleted) {
+    if (keys.length === 0 && artifactCount === 0 && !dynamoDeleted) {
       return {
         statusCode: 404,
         headers: { 'Access-Control-Allow-Origin': '*' },
@@ -115,7 +83,7 @@ export const handler = async (event) => {
       statusCode: 200,
       headers: { 'Access-Control-Allow-Origin': '*' },
       body: JSON.stringify({
-        message: `Successfully deleted folder '${nofoName}' and all its contents (${objects.length} objects)`,
+        message: `Successfully deleted folder '${nofoName}' and all its contents (${keys.length} objects)`,
       }),
     };
   } catch (error) {

@@ -107,7 +107,7 @@ export const handler = async (event) => {
       feedback_text
     );
 
-    if (result.ok || result.status === 200 || result.status === 302) {
+    if (result.ok) {
       return respond(200, { message: "Feedback submitted successfully" });
     }
 

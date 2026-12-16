@@ -4,12 +4,11 @@ import {
   UpdateItemCommand,
 } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
-import { touchLastActive, effectiveStateCode } from "grantwell-shared";
+import { callerIdentity, httpError, parseJsonBody, profileKey, touchLastActive } from "grantwell-shared";
 
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || "us-east-1" });
 
 const TABLE_NAME = process.env.ANALYTICS_TABLE_NAME;
-const PROFILE_SK = "PROFILE";
 const MAX_FIELD = 200;
 // The deployment's Region choices; empty means no Region question.
 const REGIONS = JSON.parse(process.env.REGIONS || "[]");
@@ -36,7 +35,7 @@ export const handler = async (event) => {
       return respond(500, { message: "User profile is not configured" });
     }
 
-    const { userId, state } = getUserContext(event);
+    const { userId, state } = callerIdentity(event);
     const method = event.requestContext?.http?.method || "GET";
     const path = event.requestContext?.http?.path || event.rawPath || "";
     const isRecentlyViewed = path.replace(/\/+$/, "").endsWith("/recently-viewed");
@@ -46,7 +45,7 @@ export const handler = async (event) => {
         return respond(200, { items: await getRecentlyViewed(userId) });
       }
       if (method === "PUT") {
-        const body = parseBody(event.body);
+        const body = parseJsonBody(event.body);
         const incoming = validateRecentlyViewed(body.items);
         const items =
           body.mode === "replace"
@@ -64,7 +63,7 @@ export const handler = async (event) => {
       return respond(200, await getProfile(userId));
     }
     if (method === "PUT") {
-      const body = parseBody(event.body);
+      const body = parseJsonBody(event.body);
       const fields = validateProfile(body);
       await putProfile(userId, { ...fields, state });
       return respond(200, await getProfile(userId));
@@ -78,36 +77,9 @@ export const handler = async (event) => {
   }
 };
 
-function getUserContext(event) {
-  const claims = event?.requestContext?.authorizer?.jwt?.claims || {};
-  const userId = claims.sub || claims["cognito:username"] || "";
-  if (!userId) {
-    const error = new Error("Authenticated user is missing");
-    error.statusCode = 401;
-    throw error;
-  }
-  return {
-    userId: String(userId),
-    state: effectiveStateCode(claims["custom:state"]),
-  };
-}
-
-function parseBody(body) {
-  if (!body) return {};
-  try {
-    return JSON.parse(body);
-  } catch {
-    return {};
-  }
-}
-
 function cleanField(value, label) {
   const v = String(value ?? "").trim();
-  if (!v) {
-    const error = new Error(`${label} is required`);
-    error.statusCode = 400;
-    throw error;
-  }
+  if (!v) throw httpError(400, `${label} is required`);
   return v.slice(0, MAX_FIELD);
 }
 
@@ -122,14 +94,8 @@ function validateProfile(body) {
   };
   if (REGIONS.length === 0) return fields;
   const region = cleanField(body.region, "Region");
-  if (!REGIONS.includes(region)) throw badRequest("Region must be one of the listed regions");
+  if (!REGIONS.includes(region)) throw httpError(400, "Region must be one of the listed regions");
   return { ...fields, region };
-}
-
-function badRequest(message) {
-  const error = new Error(message);
-  error.statusCode = 400;
-  return error;
 }
 
 function formType(name) {
@@ -139,19 +105,19 @@ function formType(name) {
 
 function validateFormProfile(body) {
   const type = formType(String(body.applicantType ?? "").trim());
-  if (!type) throw badRequest("Applicant type must be one of the listed types");
+  if (!type) throw httpError(400, "Applicant type must be one of the listed types");
   const fields = { applicantType: type.name, jobTitle: cleanField(body.jobTitle, "Role"), organization: "", locations: [] };
   if (type.organization === "entity") {
     fields.organization = cleanField(body.organization, "Entity");
-    if (!FORM.entities.includes(fields.organization)) throw badRequest("Entity must be one of the listed entities");
+    if (!FORM.entities.includes(fields.organization)) throw httpError(400, "Entity must be one of the listed entities");
   } else if (type.organization === "name") {
     fields.organization = cleanField(body.organization, "Organization name");
   }
   if (type.location) {
     const picked = Array.isArray(body.locations) ? [...new Set(body.locations.map((l) => String(l ?? "").trim()))] : [];
-    if (picked.length === 0) throw badRequest("Choose at least one location");
+    if (picked.length === 0) throw httpError(400, "Choose at least one location");
     if (picked.includes(FORM.all) ? picked.length > 1 : !picked.every((l) => FORM.locations.includes(l))) {
-      throw badRequest(`Locations must be ${FORM.all} or listed locations`);
+      throw httpError(400, `Locations must be ${FORM.all} or listed locations`);
     }
     fields.locations = picked;
   }
@@ -172,7 +138,7 @@ async function getProfile(userId) {
   const response = await dynamoClient.send(
     new GetItemCommand({
       TableName: TABLE_NAME,
-      Key: marshall({ pk: `USER#${userId}`, sk: PROFILE_SK }),
+      Key: marshall(profileKey(userId)),
     })
   );
   const item = response.Item ? unmarshall(response.Item) : {};
@@ -209,7 +175,7 @@ async function putProfile(userId, fields) {
   await dynamoClient.send(
     new UpdateItemCommand({
       TableName: TABLE_NAME,
-      Key: marshall({ pk: `USER#${userId}`, sk: PROFILE_SK }),
+      Key: marshall(profileKey(userId)),
       UpdateExpression:
         "SET agency = :a, organization = :o, job_title = :j, #st = :s, profile_completed_at = :t, updated_at = :t" +
         (fields.region ? ", #rg = :r" : ""),
@@ -241,7 +207,7 @@ async function putFormProfile(userId, fields) {
   await dynamoClient.send(
     new UpdateItemCommand({
       TableName: TABLE_NAME,
-      Key: marshall({ pk: `USER#${userId}`, sk: PROFILE_SK }),
+      Key: marshall(profileKey(userId)),
       UpdateExpression: `SET ${set.join(", ")} REMOVE ${remove.join(", ")}`,
       ExpressionAttributeNames: { "#st": "state", "#rg": "region" },
       ExpressionAttributeValues: marshall(
@@ -261,9 +227,7 @@ async function putFormProfile(userId, fields) {
 
 function validateRecentlyViewed(input) {
   if (!Array.isArray(input)) {
-    const error = new Error("items must be an array");
-    error.statusCode = 400;
-    throw error;
+    throw httpError(400, "items must be an array");
   }
   const out = [];
   for (const raw of input.slice(0, MAX_RECENTLY_VIEWED_INPUT)) {
@@ -297,7 +261,7 @@ async function getRecentlyViewed(userId) {
   const response = await dynamoClient.send(
     new GetItemCommand({
       TableName: TABLE_NAME,
-      Key: marshall({ pk: `USER#${userId}`, sk: PROFILE_SK }),
+      Key: marshall(profileKey(userId)),
       ProjectionExpression: "recently_viewed",
     })
   );
@@ -310,7 +274,7 @@ async function putRecentlyViewed(userId, items) {
   await dynamoClient.send(
     new UpdateItemCommand({
       TableName: TABLE_NAME,
-      Key: marshall({ pk: `USER#${userId}`, sk: PROFILE_SK }),
+      Key: marshall(profileKey(userId)),
       UpdateExpression: "SET recently_viewed = :r, updated_at = :t",
       ExpressionAttributeValues: marshall(
         { ":r": items, ":t": new Date().toISOString() },

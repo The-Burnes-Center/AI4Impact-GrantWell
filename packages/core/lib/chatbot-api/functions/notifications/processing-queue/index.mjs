@@ -24,7 +24,7 @@ const sesClient = new SESv2Client({ region });
 const ssmClient = new SSMClient({ region });
 
 /** Pinned by LOG_MARKERS.queueEmailSendFailed; rewording it disarms the alarm. */
-export const SEND_FAILED = "Processing queue email send failed";
+const SEND_FAILED = "Processing queue email send failed";
 
 const STATUS_LABELS = {
   pending_review: "Pending Review",

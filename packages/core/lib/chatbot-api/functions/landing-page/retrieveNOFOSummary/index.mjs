@@ -1,10 +1,7 @@
 import { S3Client } from '@aws-sdk/client-s3';
-import { DynamoDBClient, GetItemCommand } from '@aws-sdk/client-dynamodb';
-import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 import {
-  getArtifact,
-  GRANT_IN_REVIEW_MESSAGE,
   isMissingObject,
+  readArtifactText,
   recordEvent,
   touchLastActive,
   withRequirementCitations,
@@ -14,33 +11,18 @@ import {
   effectiveGrantScope,
   grantAccessDeniedBody,
   grantHeldFrom,
+  grantInReviewBody,
   readGrantRow,
+  readStateOverlayRow,
   resolveCallerScope,
   stateNameFromCode,
 } from 'grantwell-shared';
 
-/**
- * A state's guidance overlay on a federal NOFO, if one exists for `stateCode`. Returns the
- * note text or null. Failures are swallowed — an overlay lookup must never block the summary.
- */
-async function readStateOverlay(tableName, nofoName, stateCode) {
-  if (!tableName || !nofoName || !stateCode) return null;
-  try {
-    const dynamoClient = new DynamoDBClient();
-    const result = await dynamoClient.send(
-      new GetItemCommand({
-        TableName: tableName,
-        Key: marshall({ nofo_name: nofoName, state: stateCode }),
-      })
-    );
-    if (!result.Item) return null;
-    const row = unmarshall(result.Item);
-    const note = typeof row.note === "string" ? row.note.trim() : "";
-    return note ? { note, updatedAt: row.updated_at || null } : null;
-  } catch (err) {
-    console.warn(`Could not read state overlay for ${nofoName}/${stateCode}:`, err.message);
-    return null;
-  }
+/** A state's guidance note on a federal grant, or null. */
+async function readStateOverlay(tableName, grantName, stateCode) {
+  const row = await readStateOverlayRow(tableName, grantName, stateCode);
+  const note = typeof row?.note === "string" ? row.note.trim() : "";
+  return note ? { note, updatedAt: row.updated_at || null } : null;
 }
 
 const corsHeaders = { 'Access-Control-Allow-Origin': '*' };
@@ -50,8 +32,8 @@ export const handler = async (event) => {
   const s3Client = new S3Client();
 
   try {
-    const baseFileName = event.queryStringParameters?.documentKey;
-    if (!baseFileName) {
+    const documentKey = event.queryStringParameters?.documentKey;
+    if (!documentKey) {
       return {
         statusCode: 400,
         headers: corsHeaders,
@@ -59,21 +41,21 @@ export const handler = async (event) => {
       };
     }
 
-    const basePath = baseFileName.split('/')[0];
+    const grantName = documentKey.split('/')[0];
 
-    const existingScope = await readGrantRow(process.env.NOFO_METADATA_TABLE_NAME, basePath);
-    const effectiveScope = effectiveGrantScope(existingScope);
+    const grantRow = await readGrantRow(process.env.NOFO_METADATA_TABLE_NAME, grantName);
+    const effectiveScope = effectiveGrantScope(grantRow);
 
     const callerScope = resolveCallerScope(event);
-    if (!canViewGrant(callerScope, existingScope)) {
+    if (!canViewGrant(callerScope, grantRow)) {
       return {
         statusCode: 403,
         headers: corsHeaders,
-        body: JSON.stringify(grantAccessDeniedBody(callerScope, existingScope)),
+        body: JSON.stringify(grantAccessDeniedBody(callerScope, grantRow)),
       };
     }
 
-    const inReview = grantHeldFrom(callerScope, existingScope);
+    const inReview = grantHeldFrom(callerScope, grantRow);
     // The applicant's own application stays editable while its grant is reviewed, so the editor
     // still gets the grant's name and narrative section names; nothing else is served.
     const forApplication = event.queryStringParameters?.for === "application";
@@ -81,15 +63,11 @@ export const handler = async (event) => {
       return {
         statusCode: 409,
         headers: corsHeaders,
-        body: JSON.stringify({
-          error: "GRANT_IN_REVIEW",
-          message: GRANT_IN_REVIEW_MESSAGE,
-          cta: { label: "Go to home", target: "/home" },
-        }),
+        body: JSON.stringify(grantInReviewBody()),
       };
     }
     if (inReview) {
-      const held = JSON.parse(await streamToString((await getArtifact(s3Client, `${basePath}/summary.json`, s3Bucket)).Body));
+      const held = JSON.parse(await readArtifactText(s3Client, `${grantName}/summary.json`, s3Bucket));
       const sections = Array.isArray(held.ProjectNarrativeSections)
         ? withSectionIds(held.ProjectNarrativeSections).map(({ item, id }) => ({ item, id }))
         : [];
@@ -104,11 +82,10 @@ export const handler = async (event) => {
       };
     }
 
-    const [result, citationsFile] = await Promise.all([
-      getArtifact(s3Client, `${basePath}/summary.json`, s3Bucket),
-      event.queryStringParameters?.citations === "1" ? readCitations(s3Client, basePath) : null,
+    const [fileContent, citationsFile] = await Promise.all([
+      readArtifactText(s3Client, `${grantName}/summary.json`, s3Bucket),
+      event.queryStringParameters?.citations === "1" ? readCitations(s3Client, grantName) : null,
     ]);
-    const fileContent = await streamToString(result.Body);
     const summary = withRequirementCitations(JSON.parse(fileContent), citationsFile);
     // Summaries written before section ids existed derive the same ids on every read.
     if (Array.isArray(summary.ProjectNarrativeSections)) {
@@ -118,7 +95,7 @@ export const handler = async (event) => {
     // A successful summary fetch is a user opening this grant — count it as a view. Best-effort.
     const viewerSub = event?.requestContext?.authorizer?.jwt?.claims?.sub;
     if (viewerSub) {
-      await recordEvent({ eventType: "nofo_view", userId: viewerSub, state: callerScope.state, nofoName: basePath });
+      await recordEvent({ eventType: "nofo_view", userId: viewerSub, state: callerScope.state, nofoName: grantName });
       await touchLastActive(viewerSub, callerScope.state);
     }
 
@@ -126,7 +103,7 @@ export const handler = async (event) => {
     // federal record is untouched; other states and stateless viewers see no overlay.
     if (effectiveScope === "federal" && callerScope.state) {
       const overlay = await readStateOverlay(
-        process.env.NOFO_STATE_OVERLAY_TABLE_NAME, basePath, callerScope.state
+        process.env.NOFO_STATE_OVERLAY_TABLE_NAME, grantName, callerScope.state
       );
       if (overlay) {
         summary.stateGuidance = {
@@ -161,21 +138,11 @@ export const handler = async (event) => {
 };
 
 /** The grant's requirement citations, or null; the page works without them. */
-async function readCitations(s3Client, basePath) {
+async function readCitations(s3Client, grantName) {
   try {
-    const result = await getArtifact(s3Client, `${basePath}/${REQUIREMENT_CITATIONS_FILE}`, null);
-    return JSON.parse(await streamToString(result.Body));
+    return JSON.parse(await readArtifactText(s3Client, `${grantName}/${REQUIREMENT_CITATIONS_FILE}`, null));
   } catch (error) {
-    if (!isMissingObject(error)) console.warn(`Could not read requirement citations for ${basePath}:`, error.message);
+    if (!isMissingObject(error)) console.warn(`Could not read requirement citations for ${grantName}:`, error.message);
     return null;
   }
 }
-
-const streamToString = (stream) => {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    stream.on('data', (chunk) => chunks.push(chunk));
-    stream.on('error', reject);
-    stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
-  });
-};

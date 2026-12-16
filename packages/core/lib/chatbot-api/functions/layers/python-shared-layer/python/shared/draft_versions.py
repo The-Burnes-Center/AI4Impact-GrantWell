@@ -105,7 +105,7 @@ def changed_section_keys(old_image, new_image):
 
 
 def changed_sections(old_sections, new_sections):
-    """Section names whose text differs between two sections maps."""
+    """Section keys (ids; names on rows keyed by name) whose text differs between two sections maps."""
     old_sections = old_sections or {}
     new_sections = new_sections or {}
     names = set(old_sections.keys()) | set(new_sections.keys())

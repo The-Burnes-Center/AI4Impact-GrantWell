@@ -52,7 +52,8 @@ process.env.ARTIFACTS_BUCKET = "grant-artifacts";
 process.env.NOFO_METADATA_TABLE_NAME = "nofos";
 
 const fns = "../lib/chatbot-api/functions/nofo-pipeline";
-const { handler: extractText, MAX_TEXTRACT_WAIT_MS, joinLines } = await import(`${fns}/extract-text/index.mjs`);
+const { handler: extractText, MAX_TEXTRACT_WAIT_MS } = await import(`${fns}/extract-text/index.mjs`);
+const { joinLines } = await import(`${fns}/extract-text/page-map.mjs`);
 const { handler: extract } = await import(`${fns}/extract-and-analyze/index.mjs`);
 const { handler: validate } = await import(`${fns}/validate/index.mjs`);
 const { handler: publish } = await import(`${fns}/publish/index.mjs`);
@@ -265,7 +266,7 @@ describe("extract-and-analyze chunk failures", () => {
     expect(error.name).toBe("ThrottlingException");
   });
 
-  it("fails a short document whose single chunk fails, as before", async () => {
+  it("fails a short document whose single chunk fails", async () => {
     serveText("A short grant document.");
     aws.bedrock.mockImplementation(async () => refusal());
 
@@ -322,7 +323,7 @@ describe("publish and the review approval record", () => {
     aws.dynamo.mockImplementation(async (name: string) => (name === "GetItemCommand" ? { Item: { nofo_name: "G", scope: "federal" } } : {}));
   });
 
-  it("publishes a grant that passed every check as before, with no approval record", async () => {
+  it("publishes a grant that passed every check, with no approval record", async () => {
     const out = await publish(publishEvent);
     expect(out).toMatchObject({ published: true });
     expect(citationPuts()).toHaveLength(0);

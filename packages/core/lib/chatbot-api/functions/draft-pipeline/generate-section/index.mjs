@@ -1,6 +1,4 @@
 /**
- * Draft Pipeline - Generate Section Lambda
- *
  * Generates content for ONE grant section using Bedrock structured output, grounded in the
  * grant's full extracted text and the applicant's selected library documents, read in full
  * from S3 (supporting-documents.mjs). Atomically updates the DDB job with the section content
@@ -17,9 +15,9 @@
 
 import { BedrockRuntimeClient, InvokeModelCommand } from '@aws-sdk/client-bedrock-runtime';
 import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
-import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { S3Client } from '@aws-sdk/client-s3';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
-import { stateNameFromCode } from 'grantwell-shared';
+import { getArtifact, isMissingObject, stateNameFromCode } from 'grantwell-shared';
 import { grantFolderName, loadSupportingDocuments, pdfContentBlocks } from './supporting-documents.mjs';
 import { relevanceGate } from './document-relevance.mjs';
 import { askMatcher, SUMMARY_SKIP_NOTE } from './material-match.mjs';
@@ -266,7 +264,7 @@ Write the content for the "${sectionName}" grant section.`,
   };
 }
 
-/** The section without notes to the applicant; empty is an error, as before. */
+/** The section without notes to the applicant; empty is an error. */
 function cleanSection(raw, sectionName) {
   if (typeof raw !== 'string' || raw.trim() === '') {
     throw new Error(`Model returned empty content for "${sectionName}" — refusing to save a blank section`);
@@ -327,8 +325,6 @@ ${drafted.map((d) => `<section title="${String(d.name).replace(/["<>]/g, '')}">\
 </drafted_sections>
 `;
 }
-
-// ── Helpers ──────────────────────────────────────────────────────────
 
 function draftContextText({ query, projectBasics, questionnaire, questionnaireAnswers, additionalInfo, userState, sectionNames, pdfs, texts }) {
   const documentName = (name) => String(name ?? '').replace(/["<>]/g, '');
@@ -399,22 +395,7 @@ ${questionnaireBlock}
 ${additional}${outline}`.trimEnd();
 }
 
-async function readText(bucket, key) {
-  const res = await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
-  return res.Body.transformToString();
-}
-
-const isMissing = (error) => error?.name === 'NoSuchKey' || error?.$metadata?.httpStatusCode === 404;
-
-/** A grant artifact from the artifacts bucket, or the grant bucket for grants processed before the move. */
-async function readArtifact(key) {
-  try {
-    return await readText(process.env.ARTIFACTS_BUCKET, key);
-  } catch (error) {
-    if (!isMissing(error) || !process.env.BUCKET) throw error;
-    return readText(process.env.BUCKET, key);
-  }
-}
+const readArtifact = async (key) => (await getArtifact(s3Client, key)).Body.transformToString();
 
 /** The grant's full extracted text; its summary when the text is missing or too long. */
 async function loadGrantText(documentIdentifier) {
@@ -424,7 +405,7 @@ async function loadGrantText(documentIdentifier) {
     if (text.trim() && text.length <= MAX_GRANT_TEXT_CHARS) return { source: 'full text', text };
     console.warn(`GenerateSection: raw text for "${grant}" is ${text.length} chars; using its summary`);
   } catch (error) {
-    if (!isMissing(error)) throw error;
+    if (!isMissingObject(error)) throw error;
     console.warn(`GenerateSection: no raw text for "${grant}"; using its summary`);
   }
   const summary = JSON.parse(await readArtifact(`${grant}/summary.json`));

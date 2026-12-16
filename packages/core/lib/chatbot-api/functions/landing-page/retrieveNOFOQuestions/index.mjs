@@ -1,55 +1,32 @@
-/**
- * This Lambda function retrieves a 'questions.json' file from an S3 bucket based on a provided document key.
- * It checks if the document key is provided, retrieves the JSON file from S3, and returns its content.
- * Access is gated by the same state-scoping rule as the NOFO summary endpoint.
- */
-
 import { S3Client } from "@aws-sdk/client-s3";
-import { DynamoDBClient, GetItemCommand } from "@aws-sdk/client-dynamodb";
-import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import {
-  getArtifact,
   isMissingObject,
-  GRANT_IN_REVIEW_MESSAGE,
+  readArtifactText,
   canViewGrant,
   effectiveGrantScope,
   grantAccessDeniedBody,
   grantHeldFrom,
+  grantInReviewBody,
   readGrantRow,
+  readStateOverlayRow,
   resolveCallerScope,
 } from "grantwell-shared";
 
 // Admin-authored questions layered onto a state NOFO, from the (nofo_name, state) overlay row.
-// Best-effort: a missing table/row or a read error yields no custom questions, never an error.
-async function readCustomQuestions(tableName, nofoName, stateCode) {
-  if (!tableName || !nofoName || !stateCode) return [];
-  try {
-    const dynamoClient = new DynamoDBClient();
-    const result = await dynamoClient.send(
-      new GetItemCommand({
-        TableName: tableName,
-        Key: marshall({ nofo_name: nofoName, state: stateCode }),
-      })
-    );
-    if (!result.Item) return [];
-    const row = unmarshall(result.Item);
-    return Array.isArray(row.customQuestions) ? row.customQuestions : [];
-  } catch (err) {
-    console.warn(`Could not read custom questions for ${nofoName}/${stateCode}:`, err.message);
-    return [];
-  }
+async function readCustomQuestions(tableName, grantName, stateCode) {
+  const row = await readStateOverlayRow(tableName, grantName, stateCode);
+  return Array.isArray(row?.customQuestions) ? row.customQuestions : [];
 }
 
 const corsHeaders = { "Access-Control-Allow-Origin": "*" };
 
 export const handler = async (event) => {
-  const s3Bucket = process.env.BUCKET; // Ensure BUCKET is set in environment variables
+  const s3Bucket = process.env.BUCKET;
   const s3Client = new S3Client();
 
   try {
-    // Get the filename/key from the event parameter
-    const baseFileName = event.queryStringParameters?.documentKey;
-    if (!baseFileName) {
+    const documentKey = event.queryStringParameters?.documentKey;
+    if (!documentKey) {
       return {
         statusCode: 400,
         headers: corsHeaders,
@@ -59,33 +36,29 @@ export const handler = async (event) => {
       };
     }
 
-    const basePath = baseFileName.split("/")[0];
+    const grantName = documentKey.split("/")[0];
 
-    const existingScope = await readGrantRow(process.env.NOFO_METADATA_TABLE_NAME, basePath);
-    const effectiveScope = effectiveGrantScope(existingScope);
-    const effectiveState = existingScope?.state || null;
+    const grantRow = await readGrantRow(process.env.NOFO_METADATA_TABLE_NAME, grantName);
+    const effectiveScope = effectiveGrantScope(grantRow);
+    const effectiveState = grantRow?.state || null;
 
     const callerScope = resolveCallerScope(event);
-    if (!canViewGrant(callerScope, existingScope)) {
+    if (!canViewGrant(callerScope, grantRow)) {
       return {
         statusCode: 403,
         headers: corsHeaders,
-        body: JSON.stringify(grantAccessDeniedBody(callerScope, existingScope)),
+        body: JSON.stringify(grantAccessDeniedBody(callerScope, grantRow)),
       };
     }
 
-    const inReview = grantHeldFrom(callerScope, existingScope);
+    const inReview = grantHeldFrom(callerScope, grantRow);
     // As with the summary, an application on a grant in review keeps the questions its answers
     // belong to, without their help text.
     if (inReview && event.queryStringParameters?.for !== "application") {
       return {
         statusCode: 409,
         headers: corsHeaders,
-        body: JSON.stringify({
-          error: "GRANT_IN_REVIEW",
-          message: GRANT_IN_REVIEW_MESSAGE,
-          cta: { label: "Go to home", target: "/home" },
-        }),
+        body: JSON.stringify(grantInReviewBody()),
       };
     }
 
@@ -94,9 +67,7 @@ export const handler = async (event) => {
     // questions can still be returned; any other S3 error is a genuine failure.
     let data = { questions: [] };
     try {
-      const result = await getArtifact(s3Client, `${basePath}/questions.json`, s3Bucket);
-      const fileContent = await streamToString(result.Body);
-      data = JSON.parse(fileContent);
+      data = JSON.parse(await readArtifactText(s3Client, `${grantName}/questions.json`, s3Bucket));
     } catch (s3Error) {
       if (!isMissingObject(s3Error)) throw s3Error;
     }
@@ -105,7 +76,7 @@ export const handler = async (event) => {
     // Layer in admin-authored custom questions for a state NOFO (keyed by the NOFO's own state).
     if (effectiveScope === "state" && effectiveState) {
       const custom = await readCustomQuestions(
-        process.env.NOFO_STATE_OVERLAY_TABLE_NAME, basePath, effectiveState
+        process.env.NOFO_STATE_OVERLAY_TABLE_NAME, grantName, effectiveState
       );
       for (const q of custom) {
         if (q && typeof q.question === "string") {
@@ -150,14 +121,4 @@ export const handler = async (event) => {
       }),
     };
   }
-};
-
-// Helper function to convert stream data to a string
-const streamToString = (stream) => {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    stream.on("data", (chunk) => chunks.push(chunk));
-    stream.on("error", reject);
-    stream.on("end", () => resolve(Buffer.concat(chunks).toString("utf-8")));
-  });
 };

@@ -1,25 +1,16 @@
 import { SFNClient, StartExecutionCommand, DescribeExecutionCommand, StopExecutionCommand } from "@aws-sdk/client-sfn";
-import { DynamoDBClient, GetItemCommand, QueryCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
+import { DynamoDBClient, QueryCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { createHash } from "node:crypto";
 import { S3Client, CopyObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
-import { artifactsBucket, copySource, deletePending, grantOfKey, isPendingKey, pendingDir } from "grantwell-shared";
-import { updateProcessingStatus } from "../shared/status.mjs";
+import { OPEN_REVIEW_STATUSES, artifactsBucket, copySource, deletePending, grantOfKey, isPendingKey, pendingDir } from "grantwell-shared";
+import { readMetadataRow, setNofoStatus, updateProcessingStatus } from "../shared/status.mjs";
 import { liveStatusOf } from "../shared/live.mjs";
 import { SWAP_JOURNAL, SWAP_ETAGS, isStaleRun, normalizeEtag } from "../shared/swap.mjs";
 
 const sfnClient = new SFNClient();
 const dynamoClient = new DynamoDBClient();
 const s3Client = new S3Client();
-
-async function readMetadataRow(nofoName) {
-  const tableName = process.env.NOFO_METADATA_TABLE_NAME;
-  if (!tableName || !nofoName) return null;
-  const result = await dynamoClient.send(
-    new GetItemCommand({ TableName: tableName, Key: marshall({ nofo_name: nofoName }), ConsistentRead: true })
-  );
-  return result.Item ? unmarshall(result.Item) : null;
-}
 
 /**
  * True when this event is publish copying a staged document into place (publish records its ETag
@@ -61,7 +52,6 @@ async function clearEarlierStagedFiles(nofoName, documentKey) {
   }
 }
 
-const STALE_REVIEW_STATUSES = new Set(["pending_review", "failed", "needs_reupload"]);
 const CLAIM_TTL_MS = 50 * 60 * 1000;
 
 /**
@@ -116,7 +106,7 @@ async function stagedVersionOf(bucket, documentKey, eventVersionId) {
   }
 }
 
-/** Record the ARN so a later reprocess can stop this exact execution — no name matching. */
+/** Record the ARN so a later reprocess can stop this exact execution. */
 async function recordExecutionArn(nofoName, executionArn) {
   const tableName = process.env.NOFO_METADATA_TABLE_NAME;
   if (!tableName || !nofoName) return;
@@ -187,8 +177,7 @@ async function supersedeOpenReviews(nofoName) {
       existing.push(...(page.Items || []).map((i) => unmarshall(i)));
       lastKey = page.LastEvaluatedKey;
     } while (lastKey);
-    const openReviews = existing
-      .filter((r) => STALE_REVIEW_STATUSES.has(r.status));
+    const openReviews = existing.filter((r) => OPEN_REVIEW_STATUSES.includes(r.status));
 
     for (const review of openReviews) {
       await dynamoClient.send(
@@ -209,27 +198,6 @@ async function supersedeOpenReviews(nofoName) {
   }
 }
 
-async function markProcessingStatus(nofoName) {
-  const tableName = process.env.NOFO_METADATA_TABLE_NAME;
-  if (!tableName || !nofoName) return;
-  try {
-    await dynamoClient.send(
-      new UpdateItemCommand({
-        TableName: tableName,
-        Key: marshall({ nofo_name: nofoName }),
-        UpdateExpression: "SET #status = :processing, updated_at = :now",
-        ExpressionAttributeNames: { "#status": "status" },
-        ExpressionAttributeValues: marshall({
-          ":processing": "processing",
-          ":now": new Date().toISOString(),
-        }),
-      })
-    );
-  } catch (error) {
-    console.warn(`Could not mark ${nofoName} as processing:`, error.message);
-  }
-}
-
 export const handler = async (event) => {
   const stateMachineArn = process.env.STATE_MACHINE_ARN;
 
@@ -247,8 +215,9 @@ export const handler = async (event) => {
         const nofoName = grantOfKey(documentKey);
 
         // Every upload path records the grant's scope first; a run without one would publish it as federal.
-        const row = await readMetadataRow(nofoName);
+        const row = await readMetadataRow(nofoName, { consistentRead: true });
         if (process.env.NOFO_METADATA_TABLE_NAME && !row?.scope) {
+          // Pinned by LOG_MARKERS.pipelineRunRefused.
           console.warn("Refused a pipeline run for a grant with no scope:", documentKey);
           continue;
         }
@@ -300,7 +269,7 @@ export const handler = async (event) => {
         if (staged) await clearEarlierStagedFiles(nofoName, documentKey);
         const liveStatus = await liveStatusOf(nofoName, claim.row);
         if (liveStatus) console.log(`${nofoName} stays ${liveStatus} while its new version is processed.`);
-        else await markProcessingStatus(nofoName);
+        else await setNofoStatus(nofoName, "processing");
         await updateProcessingStatus(nofoName, "uploading");
 
         try {
@@ -320,6 +289,7 @@ export const handler = async (event) => {
         }
       }
     } catch (error) {
+      // Pinned by LOG_MARKERS.pipelineDispatchFailed.
       console.error("Error dispatching SQS record:", error);
       batchItemFailures.push({ itemIdentifier: sqsRecord.messageId });
     }

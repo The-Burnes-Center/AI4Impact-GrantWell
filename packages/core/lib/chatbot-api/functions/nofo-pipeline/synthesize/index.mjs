@@ -1,14 +1,10 @@
-import { DynamoDBClient, GetItemCommand } from "@aws-sdk/client-dynamodb";
-import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { DEADLINE_EXTRACTION_PROMPT } from "./prompts.mjs";
-import { updateProcessingStatus } from "../shared/status.mjs";
+import { readMetadataRow, updateProcessingStatus } from "../shared/status.mjs";
 import { readRawText } from "../shared/s3.mjs";
-import { invokeBedrockWithRetry } from "../shared/bedrock.mjs";
+import { invokeModelJson } from "../shared/bedrock.mjs";
 import { countItems } from "../shared/json.mjs";
 import { documentSampleOf, generateQuestionsWithRetry } from "../shared/questions.mjs";
 import { grantDeadline } from "grantwell-shared";
-
-const dynamoClient = new DynamoDBClient();
 
 const HAIKU_MODEL = process.env.HAIKU_MODEL_ID;
 
@@ -17,30 +13,21 @@ export const handler = async (event) => {
 
   await updateProcessingStatus(nofoName, "synthesizing");
 
-  const tableName = process.env.NOFO_METADATA_TABLE_NAME;
   let agency = null;
   let category = null;
   let existingExpirationDate = null;
   let isRolling;
 
-  if (tableName) {
-    try {
-      const existing = await dynamoClient.send(
-        new GetItemCommand({
-          TableName: tableName,
-          Key: marshall({ nofo_name: nofoName }),
-        })
-      );
-      if (existing.Item) {
-        const item = unmarshall(existing.Item);
-        agency = item.agency || null;
-        category = item.category || null;
-        existingExpirationDate = item.expiration_date || null;
-        isRolling = item.is_rolling;
-      }
-    } catch (error) {
-      console.warn(`Could not fetch metadata for ${nofoName}:`, error.message);
+  try {
+    const item = await readMetadataRow(nofoName);
+    if (item) {
+      agency = item.agency || null;
+      category = item.category || null;
+      existingExpirationDate = item.expiration_date || null;
+      isRolling = item.is_rolling;
     }
+  } catch (error) {
+    console.warn(`Could not fetch metadata for ${nofoName}:`, error.message);
   }
 
   const documentSample = documentSampleOf(await readRawText(s3Bucket, rawTextKey));
@@ -89,21 +76,14 @@ async function extractDeadline(keyDeadlines) {
       .map((d) => `${d.item}: ${d.description}`)
       .join("\n");
 
-    const response = await invokeBedrockWithRetry({
-      modelId: HAIKU_MODEL,
-      contentType: "application/json",
-      accept: "application/json",
-      body: JSON.stringify({
-        anthropic_version: "bedrock-2023-05-31",
-        messages: [
-          { role: "user", content: `${DEADLINE_EXTRACTION_PROMPT}\n\n${deadlineText}` },
-        ],
-        max_tokens: 2048,
-        output_config: { effort: "low" },
-      }),
+    const body = await invokeModelJson(HAIKU_MODEL, {
+      anthropic_version: "bedrock-2023-05-31",
+      messages: [
+        { role: "user", content: `${DEADLINE_EXTRACTION_PROMPT}\n\n${deadlineText}` },
+      ],
+      max_tokens: 2048,
+      output_config: { effort: "low" },
     });
-
-    const body = JSON.parse(new TextDecoder().decode(response.body));
     if (body.stop_reason === "refusal" || body.stop_reason === "max_tokens") {
       console.warn(
         `Deadline extraction stopped with ${body.stop_reason}` +

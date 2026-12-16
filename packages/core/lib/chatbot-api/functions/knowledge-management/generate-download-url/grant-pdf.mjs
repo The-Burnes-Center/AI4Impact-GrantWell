@@ -6,64 +6,35 @@
  * Env: NOFO_BUCKET, NOFO_METADATA_TABLE_NAME, SUPPORTED_STATES, SINGLE_STATE
  */
 
-import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import {
-  canViewGrant,
-  grantHeldFrom,
-  grantNameProblem,
-  isMissingObject,
-  readGrantRow,
-  resolveCallerScope,
-} from 'grantwell-shared';
-import { success, badRequest, serverError } from '../shared/response.mjs';
-import { getS3Client } from '../shared/s3.mjs';
+import { canViewGrant, grantHeldFrom, grantNameProblem, readGrantRow, resolveCallerScope } from 'grantwell-shared';
+import { success, badRequest, notFound, serverError } from '../shared/response.mjs';
+import { headObject, signedDownloadUrl } from '../shared/s3.mjs';
 
-const URL_EXPIRATION_SECONDS = 300;
-
-const notFound = () => ({
-  statusCode: 404,
-  headers: { 'Access-Control-Allow-Origin': '*' },
-  body: JSON.stringify({ message: 'No PDF for this grant' }),
-});
-
-async function exists(bucket, key) {
-  try {
-    await getS3Client().send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
-    return true;
-  } catch (error) {
-    if (isMissingObject(error)) return false;
-    throw error;
-  }
-}
+const noPdf = () => notFound('No PDF for this grant');
 
 export async function grantPdfUrl(event) {
   const grant = event.queryStringParameters?.grant;
   if (!grant) return badRequest('grant is required');
-  if (grantNameProblem(grant)) return notFound();
+  if (grantNameProblem(grant)) return noPdf();
 
   try {
     const row = await readGrantRow(process.env.NOFO_METADATA_TABLE_NAME, grant);
-    const viewer = resolveCallerScope(event);
-    if (!canViewGrant(viewer, row) || grantHeldFrom(viewer, row)) return notFound();
+    const callerScope = resolveCallerScope(event);
+    if (!canViewGrant(callerScope, row) || grantHeldFrom(callerScope, row)) return noPdf();
 
     const bucket = process.env.NOFO_BUCKET;
     const pdfKey = `${grant}/NOFO-File-PDF`;
-    if (!(await exists(bucket, pdfKey))) {
-      return (await exists(bucket, `${grant}/NOFO-File-TXT`)) ? success({ available: false }) : notFound();
+    if (!(await headObject(bucket, pdfKey))) {
+      return (await headObject(bucket, `${grant}/NOFO-File-TXT`)) ? success({ available: false }) : noPdf();
     }
 
-    const asciiName = `${grant}.pdf`.replace(/[^\x20-\x7e]|["\\]/g, '_');
-    const signedUrl = await getSignedUrl(
-      getS3Client(),
-      new GetObjectCommand({
-        Bucket: bucket,
-        Key: pdfKey,
-        ResponseContentType: 'application/pdf',
-        ResponseContentDisposition: `inline; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(`${grant}.pdf`)}`,
-      }),
-      { expiresIn: URL_EXPIRATION_SECONDS }
-    );
+    const signedUrl = await signedDownloadUrl({
+      bucket,
+      key: pdfKey,
+      fileName: `${grant}.pdf`,
+      disposition: 'inline',
+      contentType: 'application/pdf',
+    });
     return success({ available: true, signedUrl });
   } catch (e) {
     console.error('Error generating the grant PDF URL:', e.message);

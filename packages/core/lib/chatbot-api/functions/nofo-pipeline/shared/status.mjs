@@ -1,7 +1,21 @@
-import { DynamoDBClient, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
-import { marshall } from "@aws-sdk/util-dynamodb";
+import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
+import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 
 const client = new DynamoDBClient();
+
+/** The grant's metadata row, or null when there is none. Read errors throw. */
+export async function readMetadataRow(nofoName, { consistentRead = false } = {}) {
+  const tableName = process.env.NOFO_METADATA_TABLE_NAME;
+  if (!tableName || !nofoName) return null;
+  const result = await client.send(
+    new GetItemCommand({
+      TableName: tableName,
+      Key: marshall({ nofo_name: nofoName }),
+      ...(consistentRead && { ConsistentRead: true }),
+    })
+  );
+  return result.Item ? unmarshall(result.Item) : null;
+}
 
 /**
  * Updates the processing_status field in the NOFO metadata table.

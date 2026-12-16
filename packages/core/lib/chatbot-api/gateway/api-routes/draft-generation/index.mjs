@@ -17,6 +17,7 @@ import {
   grantAccessDeniedBody,
   grantHeldFrom,
   isAdminScope,
+  NO_MATERIAL_MESSAGE,
   readGrantRow,
   resolveCallerScope,
 } from "grantwell-shared";
@@ -54,8 +55,6 @@ const MAX_INPUT_CHARS = 10000;
 
 /** Pinned by LOG_MARKERS.applicationCapReached. */
 const APPLICATION_CAP_MARKER = "Daily application limit reached";
-
-const NO_MATERIAL_MESSAGE = "Add your project basics or answer some questions first; GrantWell needs something to write from.";
 
 /**
  * Counts one generated application against the user's cap for the current UTC day. False once the

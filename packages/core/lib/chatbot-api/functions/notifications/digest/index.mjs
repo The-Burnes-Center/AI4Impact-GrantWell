@@ -53,8 +53,7 @@ const SUPPRESSION_TABLE = process.env.DIGEST_SUPPRESSION_TABLE_NAME || "";
 const SES_CONFIGURATION_SET = process.env.SES_CONFIGURATION_SET || "";
 const SEND_LOG_TTL_DAYS = 90;
 
-// Branding is pulled from the instance config at deploy (injected as env), so the email
-// matches the GrantWell UI. Not admin-editable — one source of truth is the instance config.
+// From the instance config at deploy, so the email matches the UI.
 const BRANDING = {
   appName: process.env.DIGEST_APP_NAME || "",
   brandColor: process.env.DIGEST_BRAND_COLOR || "",
@@ -73,8 +72,6 @@ async function getUnsubscribeSecret() {
     cachedUnsubscribeSecret = "";
     return cachedUnsubscribeSecret;
   }
-  // Fail closed: bulk mail with no one-click unsubscribe link violates CAN-SPAM and the
-  // Gmail/Yahoo bulk-sender rules, so abort rather than send non-compliant mail.
   const res = await secretsClient.send(
     new GetSecretValueCommand({ SecretId: UNSUBSCRIBE_SECRET_ARN })
   );
@@ -168,6 +165,8 @@ export const handler = async (event) => {
         continue;
       }
 
+      // Fail closed: bulk mail with no one-click unsubscribe link violates CAN-SPAM and the
+      // Gmail/Yahoo bulk-sender rules, so abort rather than send non-compliant mail.
       const unsubscribeUrl = unsubscribeUrlFor(prefs.user_id, unsubscribeSecret);
       if (!unsubscribeUrl) {
         throw new Error("Refusing to send: no one-click unsubscribe URL available");
@@ -186,6 +185,7 @@ export const handler = async (event) => {
       stats.sent++;
     } catch (error) {
       stats.errors++;
+      // Pinned by LOG_MARKERS.digestSendFailed.
       console.error(`Digest failed for user ${prefs.user_id}:`, error);
     }
   }
@@ -195,8 +195,7 @@ export const handler = async (event) => {
 };
 
 async function queryPrefs(frequency) {
-  // Query the FrequencyIndex GSI instead of scanning the whole prefs table and filtering — the run
-  // only cares about users on this cadence. `frequency` is a DynamoDB reserved word, hence the alias.
+  // `frequency` is a DynamoDB reserved word, hence the alias.
   const out = [];
   let lastKey;
   do {
@@ -273,7 +272,7 @@ function sendLogExpiry() {
   return Math.floor(Date.now() / 1000) + SEND_LOG_TTL_DAYS * 86400;
 }
 
-async function writeSendLog(userId, sentAt, frequency, matchCount, extra = {}) {
+async function writeSendLog(userId, runWindow, frequency, matchCount, extra = {}) {
   if (!SEND_LOG_TABLE) return;
   await dynamoClient.send(
     new PutItemCommand({
@@ -281,7 +280,7 @@ async function writeSendLog(userId, sentAt, frequency, matchCount, extra = {}) {
       Item: marshall(
         {
           user_id: userId,
-          sent_at: sentAt,
+          sent_at: runWindow,
           frequency,
           match_count: matchCount,
           expires_at: sendLogExpiry(),
@@ -306,7 +305,7 @@ function sendWindowKey(now, frequency) {
 }
 
 // Claims (user, window) so a retry or double-fire can't mail the user twice.
-async function claimSend(userId, sentAt, frequency, matchCount) {
+async function claimSend(userId, runWindow, frequency, matchCount) {
   if (!SEND_LOG_TABLE) return true;
   try {
     await dynamoClient.send(
@@ -314,7 +313,7 @@ async function claimSend(userId, sentAt, frequency, matchCount) {
         TableName: SEND_LOG_TABLE,
         Item: marshall({
           user_id: userId,
-          sent_at: sentAt,
+          sent_at: runWindow,
           frequency,
           match_count: matchCount,
           status: "sent",
@@ -326,14 +325,14 @@ async function claimSend(userId, sentAt, frequency, matchCount) {
     return true;
   } catch (error) {
     if (error?.name === "ConditionalCheckFailedException") {
-      console.log(`Digest already claimed for user ${userId} at ${sentAt}; skipping`);
+      console.log(`Digest already claimed for user ${userId} at ${runWindow}; skipping`);
       return false;
     }
     throw error;
   }
 }
 
-async function updateSendLog(userId, sentAt, { status, messageId, error }) {
+async function updateSendLog(userId, runWindow, { status, messageId, error }) {
   if (!SEND_LOG_TABLE) return;
   const names = { "#status": "status" };
   const values = { ":status": status };
@@ -352,7 +351,7 @@ async function updateSendLog(userId, sentAt, { status, messageId, error }) {
     await dynamoClient.send(
       new UpdateItemCommand({
         TableName: SEND_LOG_TABLE,
-        Key: marshall({ user_id: userId, sent_at: sentAt }),
+        Key: marshall({ user_id: userId, sent_at: runWindow }),
         UpdateExpression: `SET ${sets.join(", ")}`,
         ExpressionAttributeNames: names,
         ExpressionAttributeValues: marshall(values),
@@ -364,14 +363,15 @@ async function updateSendLog(userId, sentAt, { status, messageId, error }) {
 }
 
 // Drops the claim so the next run can retry, keeping the failure visible in CloudWatch instead.
-async function releaseClaim(userId, sentAt, error) {
-  console.error(`Digest send failed for ${userId} at ${sentAt}:`, error);
+async function releaseClaim(userId, runWindow, error) {
+  // Pinned by LOG_MARKERS.digestSendFailed.
+  console.error(`Digest send failed for ${userId} at ${runWindow}:`, error);
   if (!SEND_LOG_TABLE) return;
   try {
     await dynamoClient.send(
       new DeleteItemCommand({
         TableName: SEND_LOG_TABLE,
-        Key: marshall({ user_id: userId, sent_at: sentAt }),
+        Key: marshall({ user_id: userId, sent_at: runWindow }),
       })
     );
   } catch (logError) {
@@ -400,13 +400,11 @@ async function sendDigest(email, frequency, args = {}) {
   });
 
   // RFC 8058 one-click unsubscribe: the headers let Gmail/Yahoo show a native "Unsubscribe" control
-  // and are increasingly required for bulk-sender inbox placement. Only added when we have a URL.
-  const headers = args.unsubscribeUrl
-    ? [
-        { Name: "List-Unsubscribe", Value: `<${args.unsubscribeUrl}>` },
-        { Name: "List-Unsubscribe-Post", Value: "List-Unsubscribe=One-Click" },
-      ]
-    : undefined;
+  // and are increasingly required for bulk-sender inbox placement.
+  const headers = [
+    { Name: "List-Unsubscribe", Value: `<${args.unsubscribeUrl}>` },
+    { Name: "List-Unsubscribe-Post", Value: "List-Unsubscribe=One-Click" },
+  ];
 
   const res = await sesClient.send(
     new SendEmailCommand({
@@ -420,7 +418,7 @@ async function sendDigest(email, frequency, args = {}) {
             Text: { Data: text },
             Html: { Data: html },
           },
-          ...(headers ? { Headers: headers } : {}),
+          Headers: headers,
         },
       },
     })

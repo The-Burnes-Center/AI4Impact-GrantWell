@@ -1,4 +1,3 @@
-import { Readable } from "node:stream";
 import { mockClient } from "aws-sdk-client-mock";
 import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedrock-runtime";
 import { DeleteItemCommand, DynamoDBClient, GetItemCommand, PutItemCommand, QueryCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
@@ -7,6 +6,7 @@ import { DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { requirementKey } from "grantwell-shared";
+import { body, charCiteIn, missing, modelReply as reply, putsOf, serveArtifacts } from "./citation-fakes";
 
 // Publish uploads through lib-storage, which the Lambda runtime provides and this package doesn't install.
 vi.mock("@aws-sdk/lib-storage", () => ({
@@ -21,6 +21,7 @@ const lambda = mockClient(LambdaClient);
 const ddb = mockClient(DynamoDBClient);
 
 let verify: any;
+let citeShared: any;
 let verifySummary: (event: any) => Promise<any>;
 let validate: (event: any) => Promise<any>;
 let cite: { handler: (event: any, context?: any) => Promise<any> };
@@ -48,6 +49,7 @@ beforeAll(async () => {
   ({ handler: verifySummary } = await import(`${fns}/verify-summary/index.mjs`));
   ({ handler: validate } = await import(`${fns}/validate/index.mjs`));
   cite = await import(`${fns}/cite-requirements/index.mjs`);
+  citeShared = await import(`${fns}/shared/cite.mjs`);
   ({ handler: quarantine } = await import(`${fns}/quarantine/index.mjs`));
   ({ handler: admin } = await import(`${fns}/admin/index.mjs`));
   ({ handler: publish } = await import(`${fns}/publish/index.mjs`));
@@ -67,16 +69,10 @@ const SUMMARY = {
 };
 const QUESTIONS = { totalQuestions: 1, questions: [{ id: 1, question: "Describe the need." }] };
 
-const body = (text: string) => ({ Body: Readable.from([Buffer.from(text)]) }) as any;
-const missing = () => Object.assign(new Error("missing"), { name: "NoSuchKey", $metadata: { httpStatusCode: 404 } });
 let objects: Record<string, string> = {};
 function files(next: Record<string, string>) {
   objects = { ...next };
-  s3.on(GetObjectCommand).callsFake((input) => {
-    const text = objects[input.Key];
-    if (text === undefined || input.Bucket !== "grant-artifacts") throw missing();
-    return body(text);
-  });
+  serveArtifacts(s3, objects);
 }
 const grantFiles = (name: string, summary: object = SUMMARY, extra: Record<string, string> = {}) => ({
   [`${name}/summary.json`]: JSON.stringify(summary),
@@ -85,16 +81,7 @@ const grantFiles = (name: string, summary: object = SUMMARY, extra: Record<strin
   ...extra,
 });
 
-const reply = (content: object[], stop = "end_turn") => ({
-  body: new TextEncoder().encode(JSON.stringify({ stop_reason: stop, content })) as any,
-});
-const charCite = (text: string) => ({
-  type: "char_location",
-  cited_text: text,
-  document_index: 0,
-  start_char_index: RAW.indexOf(text),
-  end_char_index: RAW.indexOf(text) + text.length,
-});
+const charCite = charCiteIn(RAW);
 
 /**
  * A fake Bedrock. Citations come from `quotes` by item name (none for a name not listed), the
@@ -136,7 +123,7 @@ const ALL_CITED = {
   Cities: "Eligible applicants are cities and towns.",
   Deadline: "Applications are due March 1, 2027.",
 };
-const puts = () => s3.commandCalls(PutObjectCommand).map((c) => c.args[0].input);
+const puts = (): any[] => putsOf(s3);
 const putOf = (key: string) => {
   const found = puts().filter((p) => p.Key === key).at(-1);
   return found ? JSON.parse(found.Body as string) : undefined;
@@ -355,7 +342,7 @@ describe("ContentCheck with verification", () => {
     expect(out.adminGuidance.missingCategories).toEqual(["RequiredDocuments", "ProjectNarrativeSections"]);
   });
 
-  it("passes a grant with no failing items, as before", async () => {
+  it("passes a grant with no failing items", async () => {
     const out = await validate({ ...base, failingItems: [] });
     expect(out.validationResult).toEqual({ overallVerdict: "PASS" });
     expect(out.adminGuidance).toBeNull();
@@ -528,7 +515,7 @@ describe("checking live grants", () => {
   });
 
   it("does not flag a grant an admin approved with the same items", async () => {
-    const approval = { at: "2026-11-01T00:00:00Z", itemsHash: cite.itemsHash(cite.requirementItems(BAD)), applicationDeadline: "2027-03-01" };
+    const approval = { at: "2026-11-01T00:00:00Z", itemsHash: citeShared.itemsHash(citeShared.requirementItems(BAD)), applicationDeadline: "2027-03-01" };
     objects["Bad Grant/requirements-citations.json"] = JSON.stringify({ items: {}, approval });
     const out = await cite.handler({ verifyLive: true, apply: false }, ctx);
     expect(out).toMatchObject({ passed: 1, approved: 1 });
@@ -593,7 +580,7 @@ describe("restoring a held live grant's status", () => {
     expect(await approve({ previous_status: "archived" })).toMatchObject({ nofoName: "Old Grant", publishStatus: "archived" });
   });
 
-  it("approving any other held grant publishes it as active, as before", async () => {
+  it("approving any other held grant publishes it as active", async () => {
     expect(await approve({ previous_status: "active" })).not.toHaveProperty("publishStatus");
     lambda.resetHistory();
     expect(await approve({})).not.toHaveProperty("publishStatus");
@@ -622,6 +609,14 @@ describe("restoring a held live grant's status", () => {
     await publish({ nofoName: "Old Grant", s3Bucket: "nofo-bucket", mergedSummary: SUMMARY, questionsData: QUESTIONS });
     const update = ddb.commandCalls(UpdateItemCommand).map((c) => c.args[0].input).find((i) => String(i.UpdateExpression).includes("#status = "))!;
     expect(update.ConditionExpression).toBe("attribute_exists(#scope)");
+  });
+
+  it("publish leaves content_hash to the scraper, which compares it to the downloaded file", async () => {
+    ddb.on(GetItemCommand).resolves({ Item: marshall({ nofo_name: "Old Grant", status: "quarantined", scope: "federal", content_hash: "file-hash" }) });
+    await publish({ nofoName: "Old Grant", s3Bucket: "nofo-bucket", mergedSummary: SUMMARY, questionsData: QUESTIONS, contentHash: "text-hash" });
+    const update = ddb.commandCalls(UpdateItemCommand).map((c) => c.args[0].input).find((i) => String(i.UpdateExpression).includes("#status = "))!;
+    expect(update.UpdateExpression).not.toContain("content_hash");
+    expect(JSON.stringify(update.ExpressionAttributeValues)).not.toContain("text-hash");
   });
 });
 
@@ -667,7 +662,7 @@ describe("reprocessing a grant that is already live", () => {
     expect(reviewRow()).not.toHaveProperty("previous_status");
   });
 
-  it("holds a grant with no published summary as before, though its row says active", async () => {
+  it("holds a grant with no published summary, though its row says active", async () => {
     withRow({ status: "active" });
     s3.on(HeadObjectCommand).rejects(Object.assign(new Error("Not Found"), { name: "NotFound", $metadata: { httpStatusCode: 404 } }));
 

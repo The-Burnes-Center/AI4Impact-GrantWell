@@ -7,14 +7,13 @@
 
 import {
   fallbackPlan,
+  hasText,
   matchRequest,
   numberedQuestions,
   parseMatch,
   planSections,
   SUMMARY_TITLE,
 } from './material-match.mjs';
-
-const hasText = (value) => typeof value === 'string' && value.trim() !== '';
 
 /** deps: { askMatcher(request), loadDocuments(), readSavedSections(), saveJobPlan(plan) } */
 export async function planDraft(state, deps) {

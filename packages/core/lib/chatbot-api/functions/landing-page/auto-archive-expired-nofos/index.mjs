@@ -1,34 +1,10 @@
-/**
- * Auto-Archive Expired NOFOs Lambda Function
- * 
- * This function runs on a schedule (daily) to automatically archive NOFOs
- * whose application deadline has passed. It includes a grace period (default 1 day)
- * to account for timezone differences and processing delays.
- * 
- * Only archives NOFOs that:
- * - Have status = 'active'
- * - Have a valid expiration_date
- * - expiration_date + grace period < current date
- */
+/** Daily: archives active grants whose deadline passed more than GRACE_PERIOD_DAYS ago (timezones, late processing). */
 
-import { DynamoDBClient, QueryCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
+import { DynamoDBClient, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
 import { S3Client } from '@aws-sdk/client-s3';
-import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { getArtifact, putArtifact } from 'grantwell-shared';
+import { marshall } from '@aws-sdk/util-dynamodb';
+import { isRolling, putArtifact, queryByStatus, readArtifactText } from 'grantwell-shared';
 
-// Convert a ReadableStream to a string
-async function streamToString(stream) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    stream.on('data', (chunk) => chunks.push(chunk));
-    stream.on('error', reject);
-    stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
-  });
-}
-
-/**
- * Archive a NOFO in DynamoDB
- */
 async function archiveNofoInDynamoDB(dynamoClient, tableName, nofoName) {
   const now = new Date().toISOString();
   
@@ -52,22 +28,12 @@ async function archiveNofoInDynamoDB(dynamoClient, tableName, nofoName) {
   console.log(`Archived ${nofoName} in DynamoDB`);
 }
 
-/**
- * Archive a NOFO in S3 summary.json
- */
 async function archiveNofoInS3(s3Client, bucket, nofoName) {
   const summaryKey = `${nofoName}/summary.json`;
   
   try {
-    // Read existing summary.json
-    const result = await getArtifact(s3Client, summaryKey, bucket);
-    const fileContent = await streamToString(result.Body);
-    const summary = JSON.parse(fileContent);
-    
-    // Update status
+    const summary = JSON.parse(await readArtifactText(s3Client, summaryKey, bucket));
     summary.status = 'archived';
-    
-    // Write back to S3
     await putArtifact(s3Client, summaryKey, JSON.stringify(summary, null, 2), 'application/json');
     console.log(`Archived ${nofoName} in S3`);
   } catch (error) {
@@ -79,8 +45,8 @@ async function archiveNofoInS3(s3Client, bucket, nofoName) {
 export const handler = async (event) => {
   const tableName = process.env.NOFO_METADATA_TABLE_NAME;
   const s3Bucket = process.env.BUCKET;
-  const gracePeriodDays = parseInt(process.env.GRACE_PERIOD_DAYS || '1', 10); // Default 1 day
-  const dryRun = process.env.DRY_RUN === 'true'; // For testing
+  const gracePeriodDays = parseInt(process.env.GRACE_PERIOD_DAYS || '1', 10);
+  const dryRun = process.env.DRY_RUN === 'true';
   
   const dynamoClient = new DynamoDBClient();
   const s3Client = new S3Client();
@@ -89,6 +55,7 @@ export const handler = async (event) => {
     totalChecked: 0,
     archived: 0,
     skippedNoDate: 0,
+    skippedRolling: 0,
     skippedNotExpired: 0,
     errors: 0,
     errorList: [],
@@ -101,7 +68,6 @@ export const handler = async (event) => {
 
     console.log(`Starting auto-archive process (dryRun: ${dryRun}, gracePeriod: ${gracePeriodDays} days)...`);
 
-    // Calculate cutoff date (current date - grace period)
     const now = new Date();
     const cutoffDate = new Date(now);
     cutoffDate.setDate(cutoffDate.getDate() - gracePeriodDays);
@@ -109,56 +75,29 @@ export const handler = async (event) => {
 
     console.log(`Cutoff date: ${cutoffDateISO} (NOFOs with expiration_date before this will be archived)`);
 
-    // Query all active NOFOs using StatusIndex
-    let lastEvaluatedKey = null;
-    let allActiveNofos = [];
-
-    do {
-      const queryParams = {
-        TableName: tableName,
-        IndexName: 'StatusIndex',
-        KeyConditionExpression: '#status = :status',
-        ExpressionAttributeNames: {
-          '#status': 'status',
-        },
-        ExpressionAttributeValues: marshall({
-          ':status': 'active',
-        }),
-        ExclusiveStartKey: lastEvaluatedKey,
-      };
-
-      const queryCommand = new QueryCommand(queryParams);
-      const result = await dynamoClient.send(queryCommand);
-      
-      if (result.Items) {
-        allActiveNofos = [...allActiveNofos, ...result.Items.map(item => unmarshall(item))];
-      }
-      
-      lastEvaluatedKey = result.LastEvaluatedKey;
-    } while (lastEvaluatedKey);
+    const allActiveNofos = await queryByStatus(tableName, 'active');
 
     console.log(`Found ${allActiveNofos.length} active NOFOs to check`);
 
-    // Process each active NOFO
     for (const nofo of allActiveNofos) {
       stats.totalChecked++;
 
       try {
-        // Skip if no expiration_date
+        if (isRolling(nofo)) {
+          stats.skippedRolling++;
+          continue;
+        }
+
         if (!nofo.expiration_date) {
           stats.skippedNoDate++;
           console.log(`Skipping ${nofo.nofo_name}: No expiration_date`);
           continue;
         }
 
-        // Check if expired (with grace period)
-        // Support both YYYY-MM-DD format and ISO string format
         let expirationDate;
         if (/^\d{4}-\d{2}-\d{2}$/.test(nofo.expiration_date)) {
-          // YYYY-MM-DD format - parse as UTC date
           expirationDate = new Date(`${nofo.expiration_date}T23:59:59Z`);
         } else {
-          // ISO string format (old format)
           expirationDate = new Date(nofo.expiration_date);
         }
         
@@ -173,16 +112,11 @@ export const handler = async (event) => {
           continue;
         }
 
-        // Archive the NOFO
         console.log(`Archiving ${nofo.nofo_name} (expired: ${nofo.expiration_date})`);
         
         if (!dryRun) {
-          // Archive in DynamoDB
           await archiveNofoInDynamoDB(dynamoClient, tableName, nofo.nofo_name);
-          
-          // Archive in S3
           await archiveNofoInS3(s3Client, s3Bucket, nofo.nofo_name);
-          
           stats.archived++;
         } else {
           console.log(`[DRY RUN] Would archive ${nofo.nofo_name}`);
@@ -229,4 +163,3 @@ export const handler = async (event) => {
     };
   }
 };
-

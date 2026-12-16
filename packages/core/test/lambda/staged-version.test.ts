@@ -22,6 +22,7 @@ import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedroc
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { noSuchKey, notFound } from "./handler-harness";
 
 // The Lambda runtime provides lib-storage and this package doesn't install it; small uploads are one PUT.
 vi.mock("@aws-sdk/lib-storage", async () => {
@@ -87,8 +88,6 @@ const keysUnder = (bucket: string, prefix: string) =>
     .filter((k) => k.startsWith(`${bucket}/${prefix}`) && current(bucket, k.slice(bucket.length + 1)))
     .map((k) => k.slice(bucket.length + 1))
     .sort();
-const notFound = () => Object.assign(new Error("NotFound"), { name: "NotFound", $metadata: { httpStatusCode: 404 } });
-const noSuchKey = () => Object.assign(new Error("NoSuchKey"), { name: "NoSuchKey", $metadata: { httpStatusCode: 404 } });
 const asBuffer = (body: unknown) => (typeof body === "string" ? Buffer.from(body) : Buffer.from(body as Uint8Array));
 
 function serveS3() {

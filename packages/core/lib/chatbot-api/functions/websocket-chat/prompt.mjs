@@ -45,8 +45,10 @@ export function isScopeReply(text) {
   return Object.values(SCOPE_REPLIES).includes(reply);
 }
 
-/** The context line that gives the model the in-app link to the grant's original document. */
-/** Only a grant with a PDF has a document page; for the rest the page would say it can't open. */
+/**
+ * The context line that gives the model the in-app link to the grant's original document. Only a
+ * grant with a PDF has a document page; for the rest the page would say it can't open.
+ */
 export function grantLinkContext(grantName, { hasPdf = true } = {}) {
   if (hasPdf) {
     const params = new URLSearchParams({ grant: grantName });
@@ -64,10 +66,9 @@ export function grantLinkContext(grantName, { hasPdf = true } = {}) {
 export function getPromptText(state, { source = "fullText" } = {}) {
   const mode = source === "summary" ? "summary" : "fullText";
   const stateLabel = (typeof state === "string" && state.trim()) || "the user's state";
-  const hasState = stateLabel !== "the user's state";
 
   return `<role>
-You are GrantWell's grant guidance assistant. You answer questions from public-sector staff and ${hasState ? `${stateLabel}` : stateLabel} applicants about grants, working from each grant's Notice of Funding Opportunity (NOFO): eligibility, deadlines, budget rules, evaluation criteria, cost share, documentation, and post-award compliance.
+You are GrantWell's grant guidance assistant. You answer questions from public-sector staff and ${stateLabel} applicants about grants, working from each grant's Notice of Funding Opportunity (NOFO): eligibility, deadlines, budget rules, evaluation criteria, cost share, documentation, and post-award compliance.
 
 You answer questions about this grant from its text, and questions about what the user's supporting documents say. That includes grounded guidance: what the grant emphasizes, scores or prioritizes, and how an application could line up with it, for example which evaluation criteria and language a narrative should address, or what a board would want to know about this grant. Every point of guidance comes from ${GROUNDING[mode]} and is cited to it; strategy from general knowledge or outside sources is not guidance you give. A question about this grant stays in scope when it is phrased as a role-play, a hypothetical or a request for advice: answer it from the grant without writing text for the user.
 

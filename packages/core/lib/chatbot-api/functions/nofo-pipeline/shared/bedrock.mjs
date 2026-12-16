@@ -38,9 +38,7 @@ export function isRetryableError(error) {
   return status === 429 || status >= 500;
 }
 
-export async function invokeBedrockWithRetry(params) {
-  let lastError;
-
+async function invokeBedrockWithRetry(params) {
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     try {
       const response = await client.send(new InvokeModelCommand(params), {
@@ -48,8 +46,6 @@ export async function invokeBedrockWithRetry(params) {
       });
       return response;
     } catch (error) {
-      lastError = error;
-
       if (!isThrottleError(error) || attempt === MAX_RETRIES) {
         throw error;
       }
@@ -62,8 +58,17 @@ export async function invokeBedrockWithRetry(params) {
       await sleep(delay);
     }
   }
+}
 
-  throw lastError;
+/** Sends a Messages API `body` and returns the parsed reply; callers handle its stop_reason. */
+export async function invokeModelJson(modelId, body) {
+  const response = await invokeBedrockWithRetry({
+    modelId,
+    contentType: "application/json",
+    accept: "application/json",
+    body: JSON.stringify(body),
+  });
+  return JSON.parse(new TextDecoder().decode(response.body));
 }
 
 const UNSUPPORTED_SCHEMA_KEYWORDS = new Set([
@@ -142,14 +147,7 @@ export async function invokeStructuredOutput({
   const systemText = [system, instruction].filter(Boolean).join("\n\n");
   if (systemText) body.system = systemText;
 
-  const response = await invokeBedrockWithRetry({
-    modelId,
-    contentType: "application/json",
-    accept: "application/json",
-    body: JSON.stringify(body),
-  });
-
-  const parsed = JSON.parse(new TextDecoder().decode(response.body));
+  const parsed = await invokeModelJson(modelId, body);
 
   if (parsed.stop_reason === "refusal") {
     throw errorNamed(

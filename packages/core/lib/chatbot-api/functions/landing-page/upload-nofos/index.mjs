@@ -180,7 +180,7 @@ export const handler = async (event) => {
       const denied = await nofoEditDenial(
         event, scopeDeps, process.env.NOFO_METADATA_TABLE_NAME, documentIdentifier, { allowMissingRow: true }
       );
-      if (denied) return respond(denied.statusCode, JSON.parse(denied.body));
+      if (denied) return denied;
     }
 
     const metadataAttributes = {

@@ -32,6 +32,9 @@ const BOT_CHECK_OFF = process.env.TURNSTILE_DISABLED === "true";
 // A single-state deployment's code: every user belongs to it, whatever the client sends.
 const SINGLE_STATE = String(process.env.SINGLE_STATE || "").toUpperCase();
 
+/** Pinned by LOG_MARKERS.accountSetupFailed. */
+const ACCOUNT_SETUP_FAILED = "Failed to set custom:state at confirmation";
+
 function normalizeState(clientMetadata) {
   const raw = clientMetadata?.state;
   if (typeof raw !== "string") return "";
@@ -83,20 +86,14 @@ export const handler = async (event) => {
     const state = SINGLE_STATE || (STATE_SITES.has(requested) ? "" : requested);
     if (!state) {
       // Logged as a failure on purpose: it trips LOG_MARKERS.accountSetupFailed, so an account left without a state alarms.
-      console.error("Failed to set custom:state at confirmation", { username: event.userName, error: "no usable state was sent" });
+      console.error(ACCOUNT_SETUP_FAILED, { username: event.userName, error: "no usable state was sent" });
       return event;
     }
 
     try {
-      await cognitoClient.send(
-        new AdminUpdateUserAttributesCommand({
-          UserPoolId: event.userPoolId,
-          Username: event.userName,
-          UserAttributes: [{ Name: "custom:state", Value: state }],
-        })
-      );
+      await setAccountState(event, state);
     } catch (error) {
-      console.error("Failed to set custom:state at confirmation", {
+      console.error(ACCOUNT_SETUP_FAILED, {
         username: event.userName,
         state,
         error: error?.message,
@@ -133,17 +130,21 @@ async function fillInSingleState(event) {
   const current = String(event.request.userAttributes?.["custom:state"] || "").trim().toUpperCase();
   if (current === SINGLE_STATE) return;
   try {
-    await cognitoClient.send(
-      new AdminUpdateUserAttributesCommand({
-        UserPoolId: event.userPoolId,
-        Username: event.userName,
-        UserAttributes: [{ Name: "custom:state", Value: SINGLE_STATE }],
-      })
-    );
+    await setAccountState(event, SINGLE_STATE);
   } catch (error) {
     console.error("Could not fill in custom:state at sign-in", {
       username: event.userName,
       error: error?.message,
     });
   }
+}
+
+function setAccountState(event, state) {
+  return cognitoClient.send(
+    new AdminUpdateUserAttributesCommand({
+      UserPoolId: event.userPoolId,
+      Username: event.userName,
+      UserAttributes: [{ Name: "custom:state", Value: state }],
+    })
+  );
 }

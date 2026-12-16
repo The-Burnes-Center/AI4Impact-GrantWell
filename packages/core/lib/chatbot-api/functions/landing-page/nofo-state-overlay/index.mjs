@@ -96,7 +96,7 @@ export const handler = async (event) => {
         await clearNote(nofoName, targetState);
         return jsonResponse(200, await getOverlay(nofoName, targetState));
       }
-      await putNote(nofoName, targetState, note, callerScope);
+      await updateOverlayField(nofoName, targetState, "note", note, callerScope);
       return jsonResponse(200, await getOverlay(nofoName, targetState));
     }
     if (method === "DELETE") {
@@ -122,7 +122,7 @@ async function handleCustomQuestionsPut(nofoName, scope, nofoState, callerScope,
   if (customQuestions.length > MAX_CUSTOM_QUESTIONS) {
     return jsonResponse(400, { message: `At most ${MAX_CUSTOM_QUESTIONS} custom questions are allowed.` });
   }
-  await putCustomQuestions(nofoName, nofoState, customQuestions, callerScope);
+  await updateOverlayField(nofoName, nofoState, "customQuestions", customQuestions, callerScope);
   return jsonResponse(200, await getOverlay(nofoName, nofoState));
 }
 
@@ -181,14 +181,6 @@ async function getOverlay(nofoName, state) {
 
 // note and customQuestions are written independently (SET only the one field this request owns) so
 // the guidance-note editor and the custom-questions editor never clobber each other's data.
-async function putNote(nofoName, state, note, callerScope) {
-  await updateOverlayField(nofoName, state, "note", note, callerScope);
-}
-
-async function putCustomQuestions(nofoName, state, customQuestions, callerScope) {
-  await updateOverlayField(nofoName, state, "customQuestions", customQuestions, callerScope);
-}
-
 async function updateOverlayField(nofoName, state, field, value, callerScope) {
   await dynamoClient.send(
     new UpdateItemCommand({

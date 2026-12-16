@@ -184,11 +184,6 @@ function getUserContext(event) {
   };
 }
 
-function hasAllRoles(roles, requiredRoles) {
-  const roleSet = new Set(roles);
-  return requiredRoles.every((role) => roleSet.has(role));
-}
-
 function hasRole(roles, requiredRole) {
   return new Set(roles).has(requiredRole);
 }
@@ -389,13 +384,7 @@ function mapCognitoUser(user) {
 
 function normalizeRoleFilter(value) {
   const normalized = String(value || "").trim().toLowerCase();
-  if (["admin", "developer"].includes(normalized)) {
-    return normalized;
-  }
-  if (normalized === "user") {
-    return "user";
-  }
-  return null;
+  return ["admin", "developer", "user"].includes(normalized) ? normalized : null;
 }
 
 function matchesRoleFilter(roles, roleFilter) {

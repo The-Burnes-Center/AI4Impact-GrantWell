@@ -13,20 +13,18 @@
  */
 
 import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
-import { DynamoDBClient, GetItemCommand, PutItemCommand, QueryCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
-import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { DynamoDBClient, GetItemCommand, QueryCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { canSeeEveryState, resolveCallerScope, effectiveStateCode } from 'grantwell-shared';
-import { extractUserId } from '../shared/auth.mjs';
+import { canSeeEveryState, isAdminScope, resolveCallerScope, effectiveStateCode } from 'grantwell-shared';
+import { documentOwnerId } from '../shared/auth.mjs';
+import { putDocumentType } from '../shared/document-types.mjs';
 import { isOwnKey } from '../shared/keys.mjs';
-import { badRequest, forbidden, serverError, success, unauthorized } from '../shared/response.mjs';
-import { getBucketName, getS3Client } from '../shared/s3.mjs';
+import { badRequest, conflict, forbidden, notFound, serverError, success, unauthorized } from '../shared/response.mjs';
+import { getS3Client, headObject, signedDownloadUrl, userDocumentsBucket } from '../shared/s3.mjs';
 import { grantFolderName, listLibrary, normalizeEtag } from './supporting-documents.mjs';
 import {
   MAX_REVIEW_NOTE_CHARS,
   cleanDocumentType,
-  docSortKey,
   documentStatuses,
   documentTypeLabel,
   readRecords,
@@ -39,19 +37,10 @@ const ddb = new DynamoDBClient({ region });
 let bedrock;
 
 const MAX_KEYS = 50;
-const URL_EXPIRATION_SECONDS = 300;
 const REVIEW_INDEX = 'ReviewIndex';
 const DECIDED_LIMIT = 50;
 
 const table = () => process.env.USER_DOCUMENT_TABLE_NAME;
-
-function conflict(message) {
-  return { statusCode: 409, headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify({ message }) };
-}
-
-function notFound(message) {
-  return { statusCode: 404, headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify({ message }) };
-}
 
 function parseBody(event) {
   try {
@@ -74,7 +63,7 @@ function deps() {
     s3: getS3Client(),
     bedrock,
     table: table(),
-    bucket: getBucketName(),
+    bucket: userDocumentsBucket(),
     artifactBuckets: [process.env.ARTIFACTS_BUCKET, process.env.BUCKET],
     modelId: process.env.DOC_CHECK_MODEL_ID,
     source: 'api',
@@ -82,13 +71,8 @@ function deps() {
 }
 
 async function currentEtag(key) {
-  try {
-    const head = await getS3Client().send(new HeadObjectCommand({ Bucket: getBucketName(), Key: key }));
-    return normalizeEtag(head.ETag);
-  } catch (error) {
-    if (error?.name === 'NotFound' || error?.$metadata?.httpStatusCode === 404) return null;
-    throw error;
-  }
+  const head = await headObject(userDocumentsBucket(), key);
+  return head ? normalizeEtag(head.ETag) : null;
 }
 
 async function setType(userId, body) {
@@ -97,33 +81,18 @@ async function setType(userId, body) {
   const cleaned = cleanDocumentType(body.type, body.description);
   if (cleaned.error) return badRequest(cleaned.error);
   if (!(await currentEtag(key))) return notFound('That document is no longer in My documents');
-  await ddb.send(
-    new PutItemCommand({
-      TableName: table(),
-      Item: marshall(
-        {
-          user_id: userId,
-          sk: docSortKey(key),
-          document_key: key,
-          doc_type: cleaned.type,
-          description: cleaned.description,
-          updated_at: new Date().toISOString(),
-        },
-        { removeUndefinedValues: true }
-      ),
-    })
-  );
+  await putDocumentType(ddb, table(), userId, key, cleaned);
   return success({ key, type: cleaned.type, description: cleaned.description ?? undefined, typeLabel: documentTypeLabel(cleaned.type, cleaned.description) });
 }
 
-async function relevance(userId, body) {
+async function checkRelevance(userId, body) {
   const grant = grantFolderName(body.documentIdentifier);
   if (!grant) return badRequest('documentIdentifier is required');
   if (!Array.isArray(body.documentKeys)) return badRequest('documentKeys must be a list');
   const keys = [...new Set(body.documentKeys.filter((k) => isOwnKey(k, userId)))].slice(0, MAX_KEYS);
   if (!keys.length) return success({ grant, documents: [] });
   const wanted = new Set(keys);
-  const objects = (await listLibrary(getS3Client(), getBucketName(), userId)).filter((o) => wanted.has(o.key));
+  const objects = (await listLibrary(getS3Client(), userDocumentsBucket(), userId)).filter((o) => wanted.has(o.key));
   const statuses = await documentStatuses(deps(), { userId, grant, objects, check: body.check !== false });
   return success({ grant, documents: objects.map((o) => ({ key: o.key, ...statuses.get(o.key) })) });
 }
@@ -174,8 +143,7 @@ async function requestReview(userId, claims, body) {
 
 function adminScope(event) {
   const scope = resolveCallerScope(event);
-  if (canSeeEveryState(scope)) return scope;
-  return scope.role === 'stateAdmin' && scope.state ? scope : null;
+  return isAdminScope(scope) ? scope : null;
 }
 
 const inScope = (scope, row) => canSeeEveryState(scope) || (row.user_state && row.user_state === scope.state);
@@ -248,17 +216,7 @@ async function decideReview(event, claims, body) {
   const admin = String(claims.email || claims['cognito:username'] || '');
 
   if (action === 'open') {
-    const name = key.split('/').pop();
-    const asciiName = name.replace(/[^\x20-\x7e]|["\\]/g, '_');
-    const url = await getSignedUrl(
-      getS3Client(),
-      new GetObjectCommand({
-        Bucket: getBucketName(),
-        Key: key,
-        ResponseContentDisposition: `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(name)}`,
-      }),
-      { expiresIn: URL_EXPIRATION_SECONDS }
-    );
+    const url = await signedDownloadUrl({ bucket: userDocumentsBucket(), key, fileName: key.split('/').pop() });
     console.log('Admin opened a document under review', { admin, grant });
     return success({ url });
   }
@@ -293,7 +251,7 @@ async function decideReview(event, claims, body) {
 
 export const handler = async (event) => {
   try {
-    const userId = extractUserId(event);
+    const userId = documentOwnerId(event);
     if (!userId) return unauthorized();
     if (!table()) return serverError('Document checks are not configured');
     const claims = event.requestContext?.authorizer?.jwt?.claims ?? {};
@@ -306,7 +264,7 @@ export const handler = async (event) => {
       case 'POST /user-documents/type':
         return await setType(userId, body);
       case 'POST /user-documents/relevance':
-        return await relevance(userId, body);
+        return await checkRelevance(userId, body);
       case 'POST /user-documents/relevance/review':
         return await requestReview(userId, claims, body);
       case 'POST /admin/document-reviews':

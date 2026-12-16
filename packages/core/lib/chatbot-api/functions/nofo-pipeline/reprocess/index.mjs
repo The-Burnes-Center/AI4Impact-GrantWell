@@ -1,20 +1,14 @@
-import { S3Client, ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import { DynamoDBClient, UpdateItemCommand, QueryCommand, GetItemCommand } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
-import { httpResponse } from "../shared/json.mjs";
-import { requireAdmin, nofoEditDenial, artifactsBucket, pendingDir } from "grantwell-shared";
+import { OPEN_REVIEW_STATUSES, jsonResponse, requireAdmin, nofoEditDenial, artifactsBucket, pendingDir } from "grantwell-shared";
+import { findDocumentKey } from "../shared/s3.mjs";
+import { updateProcessingStatus } from "../shared/status.mjs";
 
-const s3Client = new S3Client();
 const sqsClient = new SQSClient();
 const dynamoClient = new DynamoDBClient();
 
 const scopeDeps = { client: dynamoClient, GetItemCommand, marshall, unmarshall };
-
-async function findDocument(bucket, folder) {
-  const listed = await s3Client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: `${folder}NOFO-File-`, MaxKeys: 5 }));
-  return listed.Contents?.find((obj) => obj.Key.endsWith("NOFO-File-PDF") || obj.Key.endsWith("NOFO-File-TXT"))?.Key ?? null;
-}
 
 export const handler = async (event) => {
   const forbidden = requireAdmin(event);
@@ -24,7 +18,7 @@ export const handler = async (event) => {
   const { nofoName } = body;
 
   if (!nofoName) {
-    return httpResponse(400, { error: "nofoName is required" });
+    return jsonResponse(400, { error: "nofoName is required" });
   }
 
   const metadataTable = process.env.NOFO_METADATA_TABLE_NAME;
@@ -37,11 +31,11 @@ export const handler = async (event) => {
   const queueUrl = process.env.QUEUE_URL;
 
   // A live grant's new version waiting for review is the one to reprocess, not the published one.
-  const staged = await findDocument(artifactsBucket(), pendingDir(nofoName));
-  const found = staged ? { bucket: artifactsBucket(), key: staged } : { bucket, key: await findDocument(bucket, `${nofoName}/`) };
+  const staged = await findDocumentKey(artifactsBucket(), pendingDir(nofoName));
+  const found = staged ? { bucket: artifactsBucket(), key: staged } : { bucket, key: await findDocumentKey(bucket, `${nofoName}/`) };
 
   if (!found.key) {
-    return httpResponse(404, { error: `No grant document found for "${nofoName}"` });
+    return jsonResponse(404, { error: `No grant document found for "${nofoName}"` });
   }
 
   // Send message to the processing queue (mimics S3 event format)
@@ -56,7 +50,6 @@ export const handler = async (event) => {
     ],
   };
 
-  // Mark any existing pending reviews as superseded before reprocessing
   const reviewTable = process.env.REVIEW_TABLE_NAME;
   if (reviewTable) {
     try {
@@ -74,8 +67,7 @@ export const handler = async (event) => {
         existing.push(...(page.Items || []).map((i) => unmarshall(i)));
         lastKey = page.LastEvaluatedKey;
       } while (lastKey);
-      const pendingReviews = existing
-        .filter((r) => r.status === "pending_review" || r.status === "failed" || r.status === "needs_reupload");
+      const pendingReviews = existing.filter((r) => OPEN_REVIEW_STATUSES.includes(r.status));
 
       for (const review of pendingReviews) {
         await dynamoClient.send(
@@ -103,28 +95,11 @@ export const handler = async (event) => {
     })
   );
 
-  // Update metadata table to show reprocessing status
-  if (metadataTable) {
-    try {
-      await dynamoClient.send(
-        new UpdateItemCommand({
-          TableName: metadataTable,
-          Key: marshall({ nofo_name: nofoName }),
-          UpdateExpression: "SET processing_status = :ps, updated_at = :now",
-          ExpressionAttributeValues: marshall({
-            ":ps": "reprocessing",
-            ":now": new Date().toISOString(),
-          }),
-        })
-      );
-    } catch (error) {
-      console.warn("Could not update metadata:", error.message);
-    }
-  }
+  await updateProcessingStatus(nofoName, "reprocessing");
 
   console.log(`Reprocessing triggered for ${nofoName}`);
 
-  return httpResponse(200, {
+  return jsonResponse(200, {
     message: `Reprocessing triggered for "${nofoName}"`,
     documentKey: found.key,
   });

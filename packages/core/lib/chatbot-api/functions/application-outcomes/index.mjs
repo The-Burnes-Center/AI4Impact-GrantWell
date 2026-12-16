@@ -18,8 +18,12 @@ import {
 import { CognitoIdentityProviderClient, ListUsersCommand } from "@aws-sdk/client-cognito-identity-provider";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import {
+  DEIDENTIFIED_USER_PREFIX,
   getAuthenticatedUserId,
+  httpError,
   jsonResponse,
+  parseJsonBody,
+  profileKey,
   requireAdmin,
   resolveCallerScope,
   effectiveStateCode,
@@ -71,12 +75,12 @@ export const handler = async (event) => {
       return jsonResponse(200, { due: await dueApplications(userId, Date.now()) });
     }
     if (route === "POST /application-outcomes/snooze") {
-      return await snooze(userId, parseBody(event.body));
+      return await snooze(userId, parseJsonBody(event.body, { strict: true }));
     }
     if (route === "PUT /application-outcomes/{sessionId}") {
       const sessionId = decodeURIComponent(event.pathParameters?.sessionId || "");
       const state = effectiveStateCode(event.requestContext?.authorizer?.jwt?.claims?.["custom:state"]);
-      return await recordOutcome(userId, state, sessionId, parseBody(event.body));
+      return await recordOutcome(userId, state, sessionId, parseJsonBody(event.body, { strict: true }));
     }
     return jsonResponse(404, { message: "Not found" });
   } catch (error) {
@@ -87,21 +91,6 @@ export const handler = async (event) => {
 
 /** Grant folder names end in "/", and application titles made from them inherit it. */
 const displayName = (text) => String(text || "").replace(/\/+$/, "");
-
-function badRequest(message) {
-  const error = new Error(message);
-  error.statusCode = 400;
-  return error;
-}
-
-function parseBody(body) {
-  if (!body) return {};
-  try {
-    return JSON.parse(body);
-  } catch {
-    throw badRequest("Body is not JSON");
-  }
-}
 
 async function queryAll(input) {
   const items = [];
@@ -133,8 +122,6 @@ function toClient(row) {
   };
 }
 
-// --- Recording an outcome -------------------------------------------------------------------
-
 function isPastOrToday(isoDate, now) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return false;
   const t = Date.parse(`${isoDate}T00:00:00Z`);
@@ -145,18 +132,18 @@ function isPastOrToday(isoDate, now) {
 export function validateOutcome(body, now = Date.now()) {
   const status = String(body.status || "");
   const needed = STATUS_FIELDS[status];
-  if (!needed) throw badRequest(`status must be one of ${Object.keys(STATUS_FIELDS).join(", ")}`);
+  if (!needed) throw httpError(400, `status must be one of ${Object.keys(STATUS_FIELDS).join(", ")}`);
   const outcome = { status };
   for (const [field, label] of [["submittedDate", "Date submitted"], ["decisionDate", "Decision date"]]) {
     if (!needed.includes(field)) continue;
     const value = String(body[field] || "");
-    if (!isPastOrToday(value, now)) throw badRequest(`${label} must be a date (YYYY-MM-DD) no later than today`);
+    if (!isPastOrToday(value, now)) throw httpError(400, `${label} must be a date (YYYY-MM-DD) no later than today`);
     outcome[field] = value;
   }
   if (needed.includes("amountAwarded")) {
     const amount = body.amountAwarded;
     if (!Number.isInteger(amount) || amount < 0 || amount > MAX_AMOUNT) {
-      throw badRequest("Amount awarded must be a whole number of dollars");
+      throw httpError(400, "Amount awarded must be a whole number of dollars");
     }
     outcome.amountAwarded = amount;
   }
@@ -171,7 +158,7 @@ async function getItem(TableName, key, ProjectionExpression, ExpressionAttribute
 }
 
 async function recordOutcome(userId, state, sessionId, body) {
-  if (!sessionId) throw badRequest("sessionId is required");
+  if (!sessionId) throw httpError(400, "sessionId is required");
   const outcome = validateOutcome(body);
   const draft = await getItem(
     DRAFT_TABLE,
@@ -181,7 +168,7 @@ async function recordOutcome(userId, state, sessionId, body) {
   if (!draft) return jsonResponse(404, { message: "Application not found" });
   const [existing, profile] = await Promise.all([
     getItem(OUTCOME_TABLE, { user_id: userId, session_id: sessionId }, "created_at"),
-    getItem(ANALYTICS_TABLE, { pk: `USER#${userId}`, sk: "PROFILE" }, "organization, #rg", { "#rg": "region" }),
+    getItem(ANALYTICS_TABLE, profileKey(userId), "organization, #rg", { "#rg": "region" }),
   ]);
   const now = new Date();
   const row = {
@@ -208,7 +195,7 @@ async function recordOutcome(userId, state, sessionId, body) {
 
 async function snooze(userId, body) {
   const ids = Array.isArray(body.sessionIds) ? [...new Set(body.sessionIds.map(String).filter(Boolean))] : [];
-  if (ids.length === 0 || ids.length > MAX_SNOOZE_IDS) throw badRequest(`sessionIds must list 1 to ${MAX_SNOOZE_IDS} applications`);
+  if (ids.length === 0 || ids.length > MAX_SNOOZE_IDS) throw httpError(400, `sessionIds must list 1 to ${MAX_SNOOZE_IDS} applications`);
   const until = new Date(Date.now() + REMIND_EVERY_MS).toISOString();
   for (const sessionId of ids) {
     await dynamo.send(
@@ -222,8 +209,6 @@ async function snooze(userId, body) {
   }
   return jsonResponse(200, { snoozedUntil: until });
 }
-
-// --- Reminders ------------------------------------------------------------------------------
 
 let remindersFrom;
 
@@ -328,8 +313,6 @@ async function dueApplications(userId, now) {
     }));
 }
 
-// --- Admin ----------------------------------------------------------------------------------
-
 async function scanOutcomes() {
   const rows = [];
   let ExclusiveStartKey;
@@ -369,8 +352,8 @@ async function adminList(event) {
   const outcomes = rows
     .filter((r) => !stateFilter || r.state === stateFilter)
     .map((r) => ({
-      email: r.user_id.startsWith("deleted#") ? "" : emails.get(r.user_id) || "",
-      deleted: r.user_id.startsWith("deleted#"),
+      email: r.user_id.startsWith(DEIDENTIFIED_USER_PREFIX) ? "" : emails.get(r.user_id) || "",
+      deleted: r.user_id.startsWith(DEIDENTIFIED_USER_PREFIX),
       organization: r.organization || "",
       region: r.region || "",
       state: r.state || "",

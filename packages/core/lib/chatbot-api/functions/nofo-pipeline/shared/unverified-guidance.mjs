@@ -1,6 +1,6 @@
 /** Admin guidance for a grant whose Requirements page items could not be matched to the grant. */
 
-export const CATEGORY_LABELS = {
+const CATEGORY_LABELS = {
   EligibilityCriteria: "Eligibility criteria",
   RequiredDocuments: "Required documents",
   ProjectNarrativeSections: "Project narrative sections",

@@ -15,6 +15,7 @@ import {
   stateNameFromCode,
   effectiveStateCode,
   supportedStateCode,
+  PROFILE_SK,
 } from "grantwell-shared";
 
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || "us-east-1" });
@@ -66,7 +67,7 @@ export const handler = async (event) => {
       scope.role === "stateAdmin" ? scope.state : supportedStateCode(event.queryStringParameters?.state) || null;
 
     // Each slice is independently guarded so one failing read degrades to empty rather than 500ing
-    // the whole tab (matches nofo-pipeline/admin getMetrics resilience).
+    // the whole tab.
     const [profiles, events, registered, drafts] = await Promise.all([
       safe(() => scanProfiles(), []),
       safe(() => queryEventsWithin(windowDays), []),
@@ -74,14 +75,13 @@ export const handler = async (event) => {
       safe(() => scanDraftStatuses(), []),
     ]);
 
+    const profileByUser = new Map(profiles.map((p) => [p.user_id, p]));
     const scopedProfiles = stateFilter
       ? profiles.filter((p) => p.state === stateFilter)
       : profiles;
     const scopedEvents = stateFilter
-      ? events.filter((e) => (e.state || profileStateOf(profiles, e.user_id)) === stateFilter)
+      ? events.filter((e) => (e.state || profileByUser.get(e.user_id)?.state) === stateFilter)
       : events;
-
-    const profileByUser = new Map(profiles.map((p) => [p.user_id, p]));
 
     // Draft funnel is point-in-time (current status per draft). Scope by the draft owner's state.
     const scopedDrafts = stateFilter
@@ -100,8 +100,8 @@ export const handler = async (event) => {
       draftsCreated: countType(scopedEvents, "draft_created"),
       draftsDownloaded: countType(scopedEvents, "draft_downloaded"),
       draftsCompleted: countType(scopedEvents, "draft_completed"),
-      usageByAgency: buildUsageByAgency(scopedEvents, profileByUser),
-      usageByApplicantType: buildUsageByApplicantType(scopedEvents, profileByUser),
+      usageByAgency: usageBy(scopedEvents, profileByUser, "agency", "agency"),
+      usageByApplicantType: usageBy(scopedEvents, profileByUser, "applicant_type", "applicantType"),
       draftFunnel: buildDraftFunnel(scopedDrafts),
     });
   } catch (error) {
@@ -124,10 +124,8 @@ function normalizeWindow(value) {
   return ALLOWED_WINDOWS.has(parsed) ? parsed : 30;
 }
 
-// --- DynamoDB reads ---
-
 // Profile rows: pk=USER#<id>, sk=PROFILE. Scanned once (there is one per user); the FilterExpression
-// keeps event rows out. This mirrors the getMetrics scan approach and is fine at admin-console scale.
+// keeps event rows out. Fine at admin-console scale.
 async function scanProfiles() {
   const profiles = [];
   let lastKey;
@@ -136,7 +134,7 @@ async function scanProfiles() {
       new ScanCommand({
         TableName: TABLE_NAME,
         FilterExpression: "sk = :p",
-        ExpressionAttributeValues: marshall({ ":p": "PROFILE" }),
+        ExpressionAttributeValues: marshall({ ":p": PROFILE_SK }),
         ExclusiveStartKey: lastKey,
       })
     );
@@ -251,13 +249,6 @@ async function countRegisteredByState() {
   return counts;
 }
 
-// --- Aggregations ---
-
-function profileStateOf(profiles, userId) {
-  const p = profiles.find((x) => x.user_id === userId);
-  return p ? p.state : "";
-}
-
 function isActiveWithin(lastActiveAt, windowDays) {
   if (!lastActiveAt) return false;
   const t = new Date(lastActiveAt).getTime();
@@ -317,37 +308,20 @@ function topBy(events, type, keyOf) {
     .slice(0, TOP_N);
 }
 
-// Usage (event volume) grouped by the acting user's agency, joined from their profile row.
-function buildUsageByAgency(events, profileByUser) {
-  const byAgency = new Map();
+// Usage (event volume) grouped by a field of the acting user's profile row (agency, applicant type).
+function usageBy(events, profileByUser, profileField, outKey) {
+  const groups = new Map();
   for (const e of events) {
     const profile = profileByUser.get(e.user_id);
-    const agency = (profile?.agency || "").trim() || "Unknown";
+    const value = (profile?.[profileField] || "").trim() || "Unknown";
     const state = profile?.state || e.state || "";
-    const key = `${state}::${agency}`;
-    const entry = byAgency.get(key) || { agency, state, events: 0 };
+    const key = `${state}::${value}`;
+    const entry = groups.get(key) || { [outKey]: value, state, events: 0 };
     entry.events += 1;
-    byAgency.set(key, entry);
+    groups.set(key, entry);
   }
-  return [...byAgency.values()]
-    .sort((a, b) => b.events - a.events || a.agency.localeCompare(b.agency))
-    .slice(0, TOP_N);
-}
-
-// The same, grouped by applicant type, for deployments with the structured profile step.
-function buildUsageByApplicantType(events, profileByUser) {
-  const byType = new Map();
-  for (const e of events) {
-    const profile = profileByUser.get(e.user_id);
-    const applicantType = (profile?.applicant_type || "").trim() || "Unknown";
-    const state = profile?.state || e.state || "";
-    const key = `${state}::${applicantType}`;
-    const entry = byType.get(key) || { applicantType, state, events: 0 };
-    entry.events += 1;
-    byType.set(key, entry);
-  }
-  return [...byType.values()]
-    .sort((a, b) => b.events - a.events || a.applicantType.localeCompare(b.applicantType))
+  return [...groups.values()]
+    .sort((a, b) => b.events - a.events || a[outKey].localeCompare(b[outKey]))
     .slice(0, TOP_N);
 }
 
