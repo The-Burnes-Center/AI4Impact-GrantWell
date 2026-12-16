@@ -26,6 +26,7 @@ export class Authorization extends Construct {
     super(scope, id);
 
     const { config } = props;
+    const { appName } = config.branding;
     const sesConfig = sesEmail(config);
 
     // Suppression stays off: one bounce would suppress the address and lock the user out of password reset.
@@ -80,31 +81,31 @@ export class Authorization extends Construct {
         'state': new cognito.StringAttribute({ minLen: 0, maxLen: 50, mutable: true })
       },
       userInvitation: {
-        emailSubject: 'Your GrantWell account is ready',
+        emailSubject: `Your ${appName} account is ready`,
         emailBody:
           'Hello,<br><br>' +
-          'An account has been created for you on GrantWell.<br><br>' +
+          `An account has been created for you on ${appName}.<br><br>` +
           '<strong>Sign in:</strong> <a href="' + config.siteUrl + '/">' + config.siteUrl + '</a><br>' +
           '<strong>Email address:</strong> {username}<br>' +
           '<strong>Temporary password:</strong> {####}<br><br>' +
           'You will be asked to choose your own password the first time you sign in. The temporary password above can only be used once.<br><br>' +
           'If you were not expecting this invitation, you can ignore this email.<br><br>' +
-          'The GrantWell Team'
+          `The ${appName} Team`
       },
       // Cognito uses this one template for both signup verification and password reset.
       userVerification: {
-        emailSubject: 'Your GrantWell verification code',
+        emailSubject: `Your ${appName} verification code`,
         emailBody:
           'Hello,<br><br>' +
-          'Your GrantWell verification code is <strong>{####}</strong><br><br>' +
-          'Enter this code in GrantWell to confirm it was you. The code is single-use and expires shortly.<br><br>' +
+          `Your ${appName} verification code is <strong>{####}</strong><br><br>` +
+          `Enter this code in ${appName} to confirm it was you. The code is single-use and expires shortly.<br><br>` +
           'If you did not ask for this code, you can ignore this email. Nothing changes on your account unless the code is entered.<br><br>' +
-          'The GrantWell Team'
+          `The ${appName} Team`
       },
       email: sesConfig && authEmailConfigurationSet
         ? cognito.UserPoolEmail.withSES({
             fromEmail: sesConfig.sender,
-            fromName: 'GrantWell',
+            fromName: appName,
             replyTo: config.branding.supportEmail,
             sesRegion,
             sesVerifiedDomain: sesConfig.identity === 'address' ? undefined : sesConfig.sender.split('@')[1],

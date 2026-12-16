@@ -453,12 +453,12 @@ export const E2E_TEST_EMAIL_DOMAIN = "@grantwell.invalid";
 
 /** SecureString created out of band; only deployments with `e2e` can read it. */
 export function e2eBypassParameter(config: InstanceConfig): string {
-  return `/${monitoringPrefix(config)}/e2e/turnstile-bypass`;
+  return `/${resourcePrefix(config)}/e2e/turnstile-bypass`;
 }
 
 /** String parameter created out of band so the addresses stay out of the repo. */
 export function queueEmailRecipientsParameter(config: InstanceConfig): string {
-  return `/${monitoringPrefix(config)}/queue-email/recipients`;
+  return `/${resourcePrefix(config)}/queue-email/recipients`;
 }
 
 /** SES configuration sets are account+region scoped, so each deployment names its own. */
@@ -475,8 +475,8 @@ export function coreTags(config: InstanceConfig): Record<string, string> {
   return { Project: "GrantWell", Instance: config.instance, Stage: config.stage };
 }
 
-/** Prefix for monitoring names. The AWS account may be shared, so every one starts with "grantwell-". */
-export function monitoringPrefix(config: InstanceConfig): string {
+/** Prefix for named resources (alarms, SSM parameters, the SPA routing function). The AWS account may be shared, so every one starts with "grantwell-". */
+export function resourcePrefix(config: InstanceConfig): string {
   return `grantwell-${config.id}`;
 }
 

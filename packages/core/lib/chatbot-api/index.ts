@@ -3,10 +3,10 @@ import * as cdk from "aws-cdk-lib";
 import { Authorization } from "../authorization";
 import { WebsocketBackendAPI } from "./gateway/websocket-api";
 import { HttpBackendApi } from "./gateway/rest-api";
-import { LambdaFunctionStack } from "./functions/functions";
+import { LambdaFunctions } from "./functions/functions";
 import { nodeFunction } from "./functions/node-function";
 import { TableStack } from "./tables/tables";
-import { S3BucketStack } from "./buckets/buckets";
+import { Buckets } from "./buckets/buckets";
 import {
   WebSocketLambdaIntegration,
   HttpLambdaIntegration,
@@ -34,7 +34,7 @@ export interface ChatbotAPIProps {
 export class ChatBotApi extends Construct {
   public readonly httpAPI: HttpBackendApi;
   public readonly wsAPI: WebsocketBackendAPI;
-  public readonly lambdaFunctions: LambdaFunctionStack;
+  public readonly lambdaFunctions: LambdaFunctions;
   public readonly draftGeneratorAPILogGroup: logs.LogGroup;
 
   constructor(scope: Construct, id: string, props: ChatbotAPIProps) {
@@ -43,7 +43,7 @@ export class ChatBotApi extends Construct {
     const STATE_ENV = stateEnv(props.config);
     const tables = new TableStack(this, "TableStack");
     const origins = allowedOrigins(props.config);
-    const buckets = new S3BucketStack(this, "BucketStack", { allowedOrigins: origins });
+    const buckets = new Buckets(this, { allowedOrigins: origins });
 
     const instanceLimits = limits(props.config);
     const restBackend = new HttpBackendApi(this, "RestBackend", { throttle: instanceLimits.httpApiThrottle, allowedOrigins: origins });
@@ -56,7 +56,7 @@ export class ChatBotApi extends Construct {
     );
     this.wsAPI = websocketBackend;
 
-    const lambdaFunctions = new LambdaFunctionStack(this, "LambdaFunctions", {
+    const lambdaFunctions = new LambdaFunctions(this, {
       config: props.config,
       wsApiEndpoint: websocketBackend.wsAPIStage.url,
       tables,
@@ -145,7 +145,11 @@ export class ChatBotApi extends Construct {
       ["/user-documents/relevance/review", [POST]],
       ["/admin/document-reviews", [GET, POST]],
     ]);
-    routes("nofoUploadS3APIHandlerFunction", lambdaFunctions.nofoUploadUrlFunction, [["/test-url", [POST]]]);
+    // /test-url is the old path, kept for one release so a page loaded before the deploy still uploads.
+    routes("nofoUploadS3APIHandlerFunction", lambdaFunctions.nofoUploadUrlFunction, [
+      ["/test-url", [POST]],
+      ["/admin/grant-upload-url", [POST]],
+    ]);
     routes("AIGrantSearchAPIIntegration", lambdaFunctions.aiGrantSearchFunction, [["/ai-grant-search", [POST]]]);
     routes("NofoStatusAPIIntegration", lambdaFunctions.nofoStatusFunction, [["/s3-nofo-status", [POST]]]);
     routes("NofoQuestionsAPIIntegration", lambdaFunctions.nofoQuestionsFunction, [["/s3-nofo-questions", [GET]]]);
@@ -157,7 +161,7 @@ export class ChatBotApi extends Construct {
     });
     this.draftGeneratorAPILogGroup = draftGeneratorAPILogGroup;
     const draftGeneratorAPIFunction = nodeFunction(this, "DraftGeneratorAPIFunction", {
-      dir: "../gateway/api-routes/draft-generation",
+      dir: "draft-generation-api",
       sharedLayer: lambdaFunctions.jsSharedLayer,
       environment: {
         DRAFT_GENERATION_STATE_MACHINE_ARN: lambdaFunctions.draftGenerationStateMachine.stateMachineArn,
@@ -180,7 +184,7 @@ export class ChatBotApi extends Construct {
     routes("DraftGeneratorAPIIntegration", draftGeneratorAPIFunction, [["/draft-generation", [POST]]]);
 
     const draftJobStatusFunction = nodeFunction(this, "DraftJobStatusFunction", {
-      dir: "../gateway/api-routes/draft-job-status",
+      dir: "draft-job-status",
       environment: {
         DRAFT_GENERATION_JOBS_TABLE_NAME: tables.draftGenerationJobsTable.tableName,
         EXPORTS_BUCKET: lambdaFunctions.applicationExportsBucket.bucketName,
@@ -279,6 +283,7 @@ export class ChatBotApi extends Construct {
 
     const featureRolloutFunction = nodeFunction(this, "FeatureRolloutFunction", {
       dir: "user-management/feature-rollouts",
+      sharedLayer: lambdaFunctions.jsSharedLayer,
       environment: {
         FEATURE_ROLLOUT_TABLE_NAME: tables.featureRolloutTable.tableName,
         USER_POOL_ID: props.authentication.userPool.userPoolId,

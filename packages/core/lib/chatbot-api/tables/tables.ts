@@ -188,7 +188,7 @@ export class TableStack extends Stack {
 
     // State-specific overlays on federal NOFOs. One row per (nofo, state): a state admin
     // attaches guidance shown only to their state's users, without mutating the shared
-    // federal record. See nofo-state-overlay Lambda and the merge in retrieveNOFOSummary.
+    // federal record. See nofo-state-overlay Lambda and the merge in retrieve-nofo-summary.
     const nofoStateOverlayTable = new Table(this, 'NOFOStateOverlayTable', {
       ...BACKED_UP,
       partitionKey: { name: 'nofo_name', type: AttributeType.STRING },

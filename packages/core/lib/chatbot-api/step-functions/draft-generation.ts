@@ -58,7 +58,7 @@ export class DraftGenerationStateMachine extends Construct {
       const sectionErrorFallback = new sfn.Pass(this, `SectionErrorFallback${suffix}`, {
         parameters: {
           "sectionId.$": "$.sectionItem.id",
-          "sectionName.$": "$.sectionItem.item",
+          "sectionName.$": "$.sectionItem.name",
           "status": "error",
         },
       });
@@ -116,7 +116,6 @@ export class DraftGenerationStateMachine extends Construct {
       "documentKeys.$": "$.documentKeys",
       "userState.$": "$.userState",
       "totalSections.$": "$.totalSections",
-      "sectionNames.$": "$.sectionNames",
       "outline.$": "$.outline",
     };
 

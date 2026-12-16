@@ -31,9 +31,10 @@ import * as apigwv2 from "aws-cdk-lib/aws-apigatewayv2";
 import * as cf from "aws-cdk-lib/aws-cloudfront";
 import * as cr from "aws-cdk-lib/custom-resources";
 import * as cognito from "aws-cdk-lib/aws-cognito";
-import { InstanceConfig, monitoringPrefix, sesConfigurationSetName, sesEmail, stateEnv, turnstileEnabled } from "../config/instance-config";
+import { InstanceConfig, resourcePrefix, sesConfigurationSetName, sesEmail, stateEnv, turnstileEnabled } from "../config/instance-config";
 import { usStatesEnv } from "../config/us-states";
 import type { BedrockModelUse } from "../chatbot-api/functions/functions";
+import { SCHEDULES, timeLabel } from "../chatbot-api/functions/schedules";
 
 /**
  * - `critical`: users can't use GrantWell right now. Red (prod only).
@@ -134,7 +135,7 @@ export class MonitoringStack extends cdk.NestedStack {
   constructor(scope: Construct, id: string, props: MonitoringStackProps) {
     super(scope, id, props);
     const { config } = props;
-    this.prefix = monitoringPrefix(config);
+    this.prefix = resourcePrefix(config);
     this.stage = config.stage;
     this.logGroupPolicy = cr.AwsCustomResourcePolicy.fromSdkCalls({
       resources: [
@@ -195,7 +196,7 @@ export class MonitoringStack extends cdk.NestedStack {
         { label: "sign-up / sign-in trigger", fn: props.signupTriggerFunction, purpose: "runs on every sign-up and sign-in; errors include bot rejections" },
         { label: "draft history", fn: props.draftVersionWriterFunction, purpose: "saves a version each time a draft changes" },
         { label: "AI grant search", fn: props.aiGrantSearchFunction, purpose: "runs on every grant search" },
-        { label: "AI search index", fn: props.searchIndexBuilderFunction, purpose: "rebuilds the search index after grant changes, and nightly at 06:30 UTC" },
+        { label: "AI search index", fn: props.searchIndexBuilderFunction, purpose: `rebuilds the search index after grant changes, and nightly at ${timeLabel(SCHEDULES.searchIndexRebuild)}` },
         { label: "PDF export", fn: props.applicationPdfGeneratorFunction, purpose: "runs when a user exports a PDF" },
         { label: "NOFO upload dispatch", fn: props.nofoPipeline.dispatcher, purpose: "starts processing for each uploaded NOFO" },
         { label: "NOFO text extraction", fn: props.nofoPipeline.extractText, purpose: "first step of NOFO processing" },
@@ -204,11 +205,11 @@ export class MonitoringStack extends cdk.NestedStack {
         { label: "NOFO content check", fn: props.nofoPipeline.contentCheck, purpose: "decides publish or admin review" },
         { label: "failed-NOFO sweep", fn: props.nofoPipeline.dlqProcessor, purpose: "every 15 min, moves failed NOFOs into admin review" },
         { label: "draft section writer", fn: props.draftGeneration.generateSection, purpose: "writes each section of a generated draft" },
-        { label: "grants.gov scrape", fn: props.scraperCoordinatorFunction, purpose: config.scraper.dailySchedule ? "runs daily at 09:00 UTC" : "runs only when started by hand" },
+        { label: "grants.gov scrape", fn: props.scraperCoordinatorFunction, purpose: config.scraper.dailySchedule ? `runs daily at ${timeLabel(SCHEDULES.grantsGovScrape)}` : "runs only when started by hand" },
         ...(sesEmail(config)
-          ? [{ label: "notification digest", fn: props.notificationDigestFunction, purpose: "daily and weekly NOFO emails at 14:00 Eastern" }]
+          ? [{ label: "notification digest", fn: props.notificationDigestFunction, purpose: `daily and weekly NOFO emails at ${timeLabel(SCHEDULES.notificationDigest)}` }]
           : []),
-        { label: "expired-NOFO archiving", fn: props.autoArchiveFunction, purpose: "runs daily at 02:00 UTC" },
+        { label: "expired-NOFO archiving", fn: props.autoArchiveFunction, purpose: `runs daily at ${timeLabel(SCHEDULES.expiredGrantArchive)}` },
       ]);
     }
 
@@ -638,7 +639,7 @@ export class MonitoringStack extends cdk.NestedStack {
     });
 
     if (sesEmail(config)) {
-      // Scheduled at 14:00 America/New_York, so the November clock change leaves one 25-hour gap.
+      // Scheduled in Eastern time (SCHEDULES.notificationDigest), so the November clock change leaves one 25-hour gap.
       this.alarm("DigestStoppedAlarm", {
         severity: "medium",
         name: "notification digest has stopped",

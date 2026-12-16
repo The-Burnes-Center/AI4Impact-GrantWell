@@ -13,7 +13,7 @@ import { ChatBotApi } from "../chatbot-api";
 import { Website } from "./website";
 import { NagSuppressions } from "cdk-nag";
 import { US_STATES } from "../config/us-states";
-import { InstanceConfig, monitoringPrefix, profileForm, regions, sesEmail, singleState, stateSites, turnstileEnabled } from "../config/instance-config";
+import { InstanceConfig, resourcePrefix, profileForm, regions, sesEmail, singleState, stateSites, turnstileEnabled } from "../config/instance-config";
 import { applyChromeOverlay, applyPublicOverlay, checkBrandingImages } from "./public-overlay";
 import { resolveSeo, writeSeoFiles } from "./seo-files";
 
@@ -75,7 +75,7 @@ export class UserInterface extends Construct {
 
     const publicWebsite = new Website(this, "Website", {
       websiteBucket: websiteBucket,
-      spaRoutingFunctionName: `${monitoringPrefix(props.config)}-spa-routing`,
+      spaRoutingFunctionName: `${resourcePrefix(props.config)}-spa-routing`,
       customDomain: props.config.customDomain?.domainName,
       certificateArn: props.config.customDomain?.certificateArn,
       redirectDomains: props.config.customDomain?.redirectDomains,
@@ -89,7 +89,7 @@ export class UserInterface extends Construct {
         userPoolId: props.userPoolId,
         userPoolWebClientId: props.userPoolClientId,
         oauth: {
-          domain: props.config.aws.cognitoDomainPrefix.concat(".auth.us-east-1.amazoncognito.com"),
+          domain: `${props.config.aws.cognitoDomainPrefix}.auth.${cdk.Aws.REGION}.amazoncognito.com`,
           scope: ["aws.cognito.signin.user.admin","email", "openid", "profile"],
           redirectSignIn: "https://" + frontendDomain,
           redirectSignOut: "https://" + frontendDomain,

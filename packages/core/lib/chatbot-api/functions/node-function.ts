@@ -22,3 +22,12 @@ export function nodeFunction(
     ...(sharedLayer && { layers: [sharedLayer] }),
   });
 }
+
+/**
+ * An env var under its new name and the name it replaced. CloudFormation updates a function's
+ * configuration before its code, so until the update ends the old code reads the old name.
+ * Drop the old name one release after the rename.
+ */
+export function renamedEnv(name: string, oldName: string, value: string): Record<string, string> {
+  return { [name]: value, [oldName]: value };
+}

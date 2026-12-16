@@ -32,7 +32,7 @@ import {
 } from "./shared-policies";
 
 export interface DraftGenerationStackProps extends cdk.NestedStackProps {
-  readonly ffioNofosBucket: s3.Bucket;
+  readonly grantBucket: s3.Bucket;
   readonly grantArtifactsBucket: s3.Bucket;
   /** Each section step reads the requesting user's supporting documents from it. */
   readonly userDocumentsBucket: s3.Bucket;
@@ -61,7 +61,7 @@ export class DraftGenerationStack extends cdk.NestedStack {
       dir: "draft-pipeline/prepare",
       sharedLayer: props.jsSharedLayer,
       environment: {
-        BUCKET: props.ffioNofosBucket.bucketName,
+        BUCKET: props.grantBucket.bucketName,
         ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
         DRAFT_GENERATION_JOBS_TABLE_NAME: props.draftGenerationJobsTable.tableName,
       },
@@ -73,7 +73,7 @@ export class DraftGenerationStack extends cdk.NestedStack {
     });
 
     draftPrepareFunction.addToRolePolicy(
-      s3ReadOnlyPolicy(props.ffioNofosBucket.bucketArn)
+      s3ReadOnlyPolicy(props.grantBucket.bucketArn)
     );
     draftPrepareFunction.addToRolePolicy(
       s3ReadOnlyPolicy(props.grantArtifactsBucket.bucketArn)
@@ -88,7 +88,7 @@ export class DraftGenerationStack extends cdk.NestedStack {
       environment: {
         SONNET_MODEL_ID: props.sonnetDraftProfileArn,
         ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-        BUCKET: props.ffioNofosBucket.bucketName,
+        BUCKET: props.grantBucket.bucketName,
         USER_DOCUMENTS_BUCKET: props.userDocumentsBucket.bucketName,
         DRAFT_GENERATION_JOBS_TABLE_NAME: props.draftGenerationJobsTable.tableName,
         USER_DOCUMENT_TABLE_NAME: props.userDocumentTable.tableName,
@@ -124,7 +124,7 @@ export class DraftGenerationStack extends cdk.NestedStack {
         resources: [props.draftGenerationJobsTable.tableArn, props.draftTable.tableArn],
       })
     );
-    for (const bucket of [props.userDocumentsBucket, props.grantArtifactsBucket, props.ffioNofosBucket]) {
+    for (const bucket of [props.userDocumentsBucket, props.grantArtifactsBucket, props.grantBucket]) {
       draftGenerateSectionFunction.addToRolePolicy(s3ReadOnlyPolicy(bucket.bucketArn));
     }
 

@@ -49,27 +49,6 @@ export class Website extends Construct {
       { originAccessIdentity }
     );
 
-    const chatbotFilesCachePolicy = new cf.CachePolicy(
-      this,
-      "ChatbotFilesCachePolicy",
-      {
-        minTtl: cdk.Duration.seconds(0),
-        defaultTtl: cdk.Duration.seconds(0),
-        maxTtl: cdk.Duration.days(365),
-        queryStringBehavior: cf.CacheQueryStringBehavior.all(),
-        cookieBehavior: cf.CacheCookieBehavior.none(),
-        headerBehavior: cf.CacheHeaderBehavior.allowList(
-          "Referer",
-          "Origin",
-          "Authorization",
-          "Content-Type",
-          "x-forwarded-user",
-          "Access-Control-Request-Headers",
-          "Access-Control-Request-Method"
-        ),
-      }
-    );
-
     const spaRouting = new cf.Function(this, "SpaRoutingFunction", {
       functionName: props.spaRoutingFunctionName,
       comment: "App routes to /index.html; missing files stay 404",
@@ -98,15 +77,6 @@ export class Website extends Construct {
         functionAssociations: [
           { function: spaRouting, eventType: cf.FunctionEventType.VIEWER_REQUEST },
         ],
-      },
-      additionalBehaviors: {
-        "/chatbot/files/*": {
-          origin: s3Origin,
-          viewerProtocolPolicy: cf.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
-          allowedMethods: cf.AllowedMethods.ALLOW_ALL,
-          cachePolicy: chatbotFilesCachePolicy,
-          responseHeadersPolicy: cf.ResponseHeadersPolicy.SECURITY_HEADERS,
-        },
       },
       errorResponses: [
         {

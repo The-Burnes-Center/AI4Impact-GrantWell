@@ -2,12 +2,9 @@ import * as cdk from 'aws-cdk-lib';
 import { IConstruct } from 'constructs';
 import { InstanceConfig } from './config/instance-config';
 
-// Keyed by construct ID. The two "empty" stacks are construct scopes whose resources deploy in
-// the root stack; CDK never deploys them.
+// Keyed by construct ID.
 const PURPOSE: Record<string, string> = {
   TableStack: 'DynamoDB tables',
-  BucketStack: 'empty, its S3 buckets deploy in the root stack',
-  LambdaFunctions: 'empty, its Lambda functions deploy in the root stack and nested stacks',
   NofoPipelineStack: 'NOFO processing pipeline (Step Functions, queue dispatcher, admin review)',
   DraftGenerationStack: 'draft generation pipeline (Step Functions)',
   ScraperStack: 'Grants.gov scraper and NOFO lifecycle jobs',

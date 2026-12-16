@@ -11,6 +11,7 @@
 import * as cdk from "aws-cdk-lib";
 import { Construct } from "constructs";
 import { nodeFunction } from "./node-function";
+import { SCHEDULES, timeLabel, utcCron } from "./schedules";
 
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as iam from "aws-cdk-lib/aws-iam";
@@ -28,13 +29,13 @@ import {
 } from "./shared-policies";
 
 export interface ScraperStackProps extends cdk.NestedStackProps {
-  readonly ffioNofosBucket: s3.Bucket;
+  readonly grantBucket: s3.Bucket;
   readonly grantArtifactsBucket: s3.Bucket;
   readonly nofoMetadataTable: Table;
   /** Shared with functions outside this stack, so it stays in the parent. */
   readonly jsSharedLayer: lambda.ILayerVersion;
   readonly grantsGovApiKey: string;
-  /** Runs the coordinator daily at 9 AM UTC. */
+  /** Runs the coordinator daily at SCHEDULES.grantsGovScrape. */
   readonly dailySchedule: boolean;
   /** Bedrock application inference profile owned by the parent. */
   readonly haikuScraperProfileArn: string;
@@ -84,8 +85,9 @@ export class ScraperStack extends cdk.NestedStack {
     const opportunityProcessorFunction = nodeFunction(this, "OpportunityProcessorFunction", {
       dir: "nofo-scraper",
       handler: "opportunity-processor/index.handler",
+      sharedLayer: props.jsSharedLayer,
       environment: {
-        BUCKET: props.ffioNofosBucket.bucketName,
+        BUCKET: props.grantBucket.bucketName,
         ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
         GRANTS_GOV_API_KEY: props.grantsGovApiKey,
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
@@ -95,7 +97,7 @@ export class ScraperStack extends cdk.NestedStack {
       memorySize: 256,
     });
 
-    opportunityProcessorFunction.addToRolePolicy(s3ReadWritePolicy(props.ffioNofosBucket.bucketArn));
+    opportunityProcessorFunction.addToRolePolicy(s3ReadWritePolicy(props.grantBucket.bucketArn));
     // An update of a live grant waits in _pending/ until its new version publishes.
     opportunityProcessorFunction.addToRolePolicy(
       new iam.PolicyStatement({
@@ -126,14 +128,8 @@ export class ScraperStack extends cdk.NestedStack {
 
     if (props.dailySchedule) {
       const scraperRule = new events.Rule(this, 'AutomatedNofoScraperRule', {
-        schedule: events.Schedule.cron({
-          minute: '0',
-          hour: '9',
-          day: '*',
-          month: '*',
-          year: '*',
-        }),
-        description: 'Trigger scraper coordinator daily at 9 AM UTC',
+        schedule: utcCron(SCHEDULES.grantsGovScrape),
+        description: `Trigger scraper coordinator daily at ${timeLabel(SCHEDULES.grantsGovScrape)}`,
       });
 
       scraperRule.addTarget(new targets.LambdaFunction(scraperCoordinatorFunction));
@@ -144,10 +140,8 @@ export class ScraperStack extends cdk.NestedStack {
       sharedLayer: props.jsSharedLayer,
       environment: {
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-        BUCKET: props.ffioNofosBucket.bucketName,
+        BUCKET: props.grantBucket.bucketName,
         ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-        GRACE_PERIOD_DAYS: '1',
-        DRY_RUN: 'false',
       },
       timeout: cdk.Duration.minutes(15),
     });
@@ -174,7 +168,7 @@ export class ScraperStack extends cdk.NestedStack {
           's3:PutObject',
         ],
         resources: [
-          `${props.ffioNofosBucket.bucketArn}/*`,
+          `${props.grantBucket.bucketArn}/*`,
         ],
       })
     );
@@ -186,13 +180,7 @@ export class ScraperStack extends cdk.NestedStack {
     this.autoArchiveExpiredNofosFunction = autoArchiveExpiredNofosFunction;
 
     const autoArchiveRule = new events.Rule(this, 'AutoArchiveExpiredNofosRule', {
-      schedule: events.Schedule.cron({
-        minute: '0',
-        hour: '2',
-        day: '*',
-        month: '*',
-        year: '*',
-      }),
+      schedule: utcCron(SCHEDULES.expiredGrantArchive),
       description: 'Automatically archive expired NOFOs daily',
     });
 

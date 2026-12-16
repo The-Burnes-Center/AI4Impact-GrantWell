@@ -1,17 +1,14 @@
 import { NagSuppressions } from 'cdk-nag';
 import * as cdk from 'aws-cdk-lib';
 import * as s3 from 'aws-cdk-lib/aws-s3';
-import * as iam from 'aws-cdk-lib/aws-iam';
 import { Construct } from "constructs";
 
-export class S3BucketStack extends cdk.Stack {
-  public readonly ffioNofosBucket: s3.Bucket;
+export class Buckets {
+  public readonly grantBucket: s3.Bucket;
   public readonly userDocumentsBucket: s3.Bucket;
   public readonly grantArtifactsBucket: s3.Bucket;
 
-  constructor(scope: Construct, id: string, props: cdk.StackProps & { allowedOrigins: string[] }) {
-    super(scope, id, props);
-
+  constructor(scope: Construct, props: { allowedOrigins: string[] }) {
     const accessLogsBucket = new s3.Bucket(scope, 'S3AccessLogsBucket', {
       enforceSSL: true,
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
@@ -23,7 +20,7 @@ export class S3BucketStack extends cdk.Stack {
       { id: 'AwsSolutions-S1', reason: 'This is the access-logs bucket for the other buckets; logging it to itself would loop.' },
     ]);
 
-    this.ffioNofosBucket = new s3.Bucket(scope, 'ffioNofosDownloadBucket', {
+    this.grantBucket = new s3.Bucket(scope, 'ffioNofosDownloadBucket', {
       enforceSSL: true,
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
       serverAccessLogsBucket: accessLogsBucket,
@@ -79,28 +76,5 @@ export class S3BucketStack extends cdk.Stack {
         expiredObjectDeleteMarker: true,
       }],
     });
-
-    // Lets same-account Lambdas (CDK's notifications handler) configure bucket notifications.
-    const createNotificationPolicy = (bucketArn: string) => {
-      return new iam.PolicyStatement({
-        effect: iam.Effect.ALLOW,
-        principals: [new iam.ServicePrincipal('lambda.amazonaws.com')],
-        actions: ['s3:PutBucketNotification', 's3:GetBucketNotification'],
-        resources: [bucketArn],
-        conditions: {
-          StringEquals: {
-            'aws:SourceAccount': cdk.Stack.of(this).account,
-          },
-        },
-      });
-    };
-
-    this.userDocumentsBucket.addToResourcePolicy(
-      createNotificationPolicy(this.userDocumentsBucket.bucketArn)
-    );
-
-    this.ffioNofosBucket.addToResourcePolicy(
-      createNotificationPolicy(this.ffioNofosBucket.bucketArn)
-    );
   }
 }
