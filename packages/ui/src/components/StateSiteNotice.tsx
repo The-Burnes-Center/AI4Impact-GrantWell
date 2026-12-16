@@ -3,9 +3,10 @@ import { LuX } from "react-icons/lu";
 import "../styles/state-site-notice.css";
 import { stateNameFromCode } from "../common/states";
 import { stateSiteFor } from "../common/state-sites";
-import { useAdminCheck } from "../hooks/use-admin-check";
+import { useIdentity } from "../hooks/use-identity";
+import { STORAGE_KEYS } from "../common/storage-keys";
 
-const DISMISSED_KEY = "gw-state-site-notice-dismissed";
+const DISMISSED_KEY = STORAGE_KEYS.stateSiteNoticeDismissed;
 
 const wasDismissed = () => {
   try {
@@ -17,7 +18,7 @@ const wasDismissed = () => {
 
 /** For a signed-in user whose state now has its own GrantWell site; closing it lasts for the browser session. */
 export default function StateSiteNotice() {
-  const { userState, loading } = useAdminCheck();
+  const { userState, loading } = useIdentity();
   const [dismissed, setDismissed] = useState(wasDismissed);
   const site = stateSiteFor(userState);
   if (loading || !site || dismissed) return null;

@@ -1,4 +1,4 @@
-/** Journey 3: ask the assistant about the run's NOFO. The answer is checked by structure only. */
+/** Journey 3: ask the assistant about the run's grant. The answer is checked by structure only. */
 import { expect, test } from "../helpers/fixtures";
 import { clearRecentlyViewed, deleteSession } from "../helpers/api";
 import { answers, ask, grantPanel, openChat, panelTab, sourceCards, waitForReplySaved } from "../helpers/chat";
@@ -14,17 +14,17 @@ test.afterEach(async ({ page }) => {
   await clearRecentlyViewed();
 });
 
-test("answers a question about the NOFO, with sources, and keeps it after a reload", async ({ page }) => {
+test("answers a question about the grant, with sources, and keeps it after a reload", async ({ page }) => {
   test.setTimeout(6 * 60_000);
-  const { nofoName } = runInfo();
+  const { grantName } = runInfo();
 
-  sessionId = await openChat(page, nofoName);
+  sessionId = await openChat(page, grantName);
 
   await ask(page, QUESTION);
   await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: /^Assistant replied$/ })).toHaveCount(1);
   await expect(page.getByText("<!ERROR!>")).toHaveCount(0);
-  await expect(page.getByText(/Response timed out/)).toHaveCount(0);
+  await expect(page.getByText(/The assistant took too long to answer/)).toHaveCount(0);
 
   const answer = page.getByRole("article", { name: "Answer 2" });
   expect((await answer.innerText()).trim().length, "answer length").toBeGreaterThanOrEqual(40);

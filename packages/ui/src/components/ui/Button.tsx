@@ -1,10 +1,10 @@
 import React, { ButtonHTMLAttributes, forwardRef } from "react";
 
-export type ButtonVariant = "primary" | "secondary" | "danger" | "ghost";
+export type ButtonVariant = "primary" | "secondary" | "danger";
 export type ButtonSize = "sm" | "md";
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-  /** Visual style variant. "ghost" is the lower-emphasis choice beside a primary and renders as secondary. */
+  /** Visual style variant; secondary is the lower-emphasis choice beside a primary. */
   variant?: ButtonVariant;
   /** Size of the button; "sm" is the slim button for tight spaces. */
   size?: ButtonSize;
@@ -20,7 +20,6 @@ const VARIANT_CLASS: Record<ButtonVariant, string> = {
   primary: "gw-btn--primary",
   secondary: "gw-btn--secondary",
   danger: "gw-btn--danger",
-  ghost: "gw-btn--secondary",
 };
 
 const Button = forwardRef<HTMLButtonElement, ButtonProps>(

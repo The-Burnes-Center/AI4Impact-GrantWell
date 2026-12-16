@@ -2,7 +2,7 @@ import { screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderApp } from "../../test/render";
 import { NavigationProvider } from "./NavigationProvider";
-import { AppSidebar } from "./UnifiedNavigation";
+import { AppSidebar } from "./AppSidebar";
 
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });

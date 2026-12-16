@@ -4,12 +4,12 @@ import { LuMenu, LuX } from "react-icons/lu";
 import { signOutAndLeave } from "../../common/sign-out";
 import { isPlainLeftClick } from "../../common/link-click";
 import { useBranding } from "../../common/branding";
-import { useAdminCheck } from "../../hooks/use-admin-check";
+import { useIdentity } from "../../hooks/use-identity";
 import FeedbackModal from "../common/FeedbackModal";
 import { BrandLogo } from "../common/BrandLogo";
 import { GovSeal } from "../common/GovIdentity";
 import { useNavigationChrome, useNavigationMenuButton } from "./navigation-context";
-import { SIDEBAR_ID } from "./UnifiedNavigation";
+import { SIDEBAR_ID } from "./AppSidebar";
 
 interface Tab {
   label: string;
@@ -31,7 +31,7 @@ export function AppTabsHeader() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const branding = useBranding();
-  const { isAdmin } = useAdminCheck();
+  const { isAdmin } = useIdentity();
   const chrome = useNavigationChrome();
   const { showMenuButton, isDrawerOpen, toggleDrawer } = useNavigationMenuButton();
   const [showFeedback, setShowFeedback] = useState(false);

@@ -2,9 +2,9 @@ import React, { useState, useEffect, useCallback, useLayoutEffect, useMemo, useR
 import { SINGLE_STATE } from "../../common/states";
 import { useNavigate, useLocation, Navigate } from "react-router";
 import { useApiClient } from "../../hooks/use-api-client";
-import { useAdminCheck } from "../../hooks/use-admin-check";
+import { useIdentity } from "../../hooks/use-identity";
 import { useNotifications } from "../../components/notifications/NotificationManager";
-import UnifiedNavigation from "../../components/navigation/UnifiedNavigation";
+import { useRegisterNavigation } from "../../components/navigation/navigation-context";
 import NOFOsTab from "./components/NOFOsTab";
 import PaginationControls from "../../components/common/PaginationControls";
 import FeatureRolloutsTab from "./components/FeatureRolloutsTab";
@@ -19,8 +19,7 @@ import {
 } from "react-icons/lu";
 import { Modal } from "../../components/common/Modal";
 import PageHeader from "../../components/common/PageHeader";
-import { GRANT_TYPES, toNofo, type NOFO, type GrantTypeId } from "../../common/types/nofo";
-import type { RawNOFOData } from "../../common/types/document";
+import { GRANT_TYPES, type NOFO, type GrantTypeId } from "../../common/types/nofo";
 import { nextTabKey } from "../../common/tab-keys";
 import { LiveStatus } from "../../components/common/LiveStatus";
 import "../../styles/dashboard.css";
@@ -80,8 +79,9 @@ const DashboardPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const apiClient = useApiClient();
-  const { isAdmin, isDeveloper, isStateAdmin, userState, username, loading: roleLoading } = useAdminCheck();
-  // Same rule as the server's canEditAnyNofo: a state admin may scrape only on their single-state site.
+  const { isAdmin, isDeveloper, isStateAdmin, userState, username, loading: roleLoading } = useIdentity();
+  useRegisterNavigation();
+  // Same rule as the server's canEditAnyGrant: a state admin may scrape only on their single-state site.
   const canScrape = !isStateAdmin || Boolean(SINGLE_STATE && userState === SINGLE_STATE.code);
   const canManageUsers = isAdmin;
   const { addNotification } = useNotifications();
@@ -96,23 +96,14 @@ const DashboardPage: React.FC = () => {
   const fetchNofos = useCallback(async (showRefreshNotification = false, background = false) => {
     try {
       if (!background) setIsRefreshing(true);
-      const nofoResult = await apiClient.landingPage.getNOFOs();
-
-      if (nofoResult.nofoData) {
-        setNofos(nofoResult.nofoData.map((nofo: RawNOFOData, index: number) => toNofo(nofo, index)));
-      } else {
-        setNofos((nofoResult.folders || []).map((nofo: string, index: number): NOFO => ({
-          id: index, name: nofo, status: "active", isPinned: false, isRolling: false,
-          expirationDate: null, grantType: null, agency: null, category: null,
-        })));
-      }
+      setNofos(await apiClient.grants.getGrants());
 
       if (showRefreshNotification) {
-        addNotification("success", "Admin dashboard refreshed successfully");
+        addNotification("success", "Admin dashboard refreshed");
       }
     } catch {
       if (showRefreshNotification) {
-        addNotification("error", "Failed to refresh Admin dashboard data");
+        addNotification("error", "Couldn't refresh the admin dashboard. Try again.");
       }
     } finally {
       if (!background) setIsRefreshing(false);
@@ -121,7 +112,7 @@ const DashboardPage: React.FC = () => {
 
   const fetchPendingReviewCount = useCallback(async () => {
     try {
-      const m = await apiClient.landingPage.getProcessingMetrics();
+      const m = await apiClient.processingReviews.getProcessingMetrics();
       setPendingReviewCount(m.pendingCount + m.failedCount);
     } catch {
       // Non-critical
@@ -195,7 +186,7 @@ const DashboardPage: React.FC = () => {
     try {
       setIsScraping(true);
       addNotification("info", "Starting automated grant scraping...");
-      const response = await apiClient.landingPage.triggerAutomatedScraper();
+      const response = await apiClient.grants.triggerAutomatedScraper();
       const result = response.result ?? response;
       const newCount = result.newQueued ?? result.processed ?? 0;
       const updatedCount = result.updatedQueued ?? 0;
@@ -348,13 +339,12 @@ const DashboardPage: React.FC = () => {
   }, [currentPage, paginatedData.totalPages]);
 
 
-  if (loading || roleLoading) return <LoadingSpinner message="Loading Admin dashboard…" showMessage />;
+  if (loading || roleLoading) return <LoadingSpinner message="Loading admin dashboard…" showMessage />;
   if (!isAdmin) return <Navigate to="/home" replace />;
 
 
   return (
     <div style={{ display: "flex", minHeight: "100vh", width: "100%" }}>
-      <UnifiedNavigation />
       <div className="dashboard-container" style={{ flex: 1, display: "flex", flexDirection: "column" }}>
         <div className="dashboard-main-content">
           <PageHeader
@@ -389,7 +379,7 @@ const DashboardPage: React.FC = () => {
             }
           />
 
-          <LiveStatus className="visually-hidden">{manualRefresh ? "Refreshing Admin dashboard" : null}</LiveStatus>
+          <LiveStatus className="visually-hidden">{manualRefresh ? "Refreshing admin dashboard" : null}</LiveStatus>
           <div role="status" aria-live="polite" className="visually-hidden">
             {showGrantBanner ? `Success! Grant "${addedGrantName}" has been added` : ""}
           </div>

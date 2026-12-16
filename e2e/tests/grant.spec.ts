@@ -1,7 +1,7 @@
-/** Journey 2: find the run's NOFO and read its key requirements (stored pipeline output). */
+/** Journey 2: find the run's grant and read its key requirements (stored pipeline output). */
 import { expect, test } from "../helpers/fixtures";
 import { clearRecentlyViewed, nofoSummary, type NofoSummary } from "../helpers/api";
-import { selectNofo } from "../helpers/app";
+import { selectGrant } from "../helpers/app";
 import { runInfo } from "../helpers/config";
 
 const TABS: [string, keyof NofoSummary][] = [
@@ -15,11 +15,11 @@ test.afterEach(async () => {
   await clearRecentlyViewed();
 });
 
-test("shows the NOFO's requirements in four tabs, one entry per summary item", async ({ page }) => {
-  const { nofoName } = runInfo();
-  const summary = await nofoSummary(nofoName);
+test("shows the grant's requirements in four tabs, one entry per summary item", async ({ page }) => {
+  const { grantName } = runInfo();
+  const summary = await nofoSummary(grantName);
 
-  const actions = await selectNofo(page, nofoName);
+  const actions = await selectGrant(page, grantName);
   await actions.getByRole("button", { name: "Requirements", exact: true }).click();
   await expect(page).toHaveURL(/\/requirements\//);
 

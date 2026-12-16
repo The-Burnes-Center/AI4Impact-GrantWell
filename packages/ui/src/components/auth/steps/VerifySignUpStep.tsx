@@ -1,6 +1,7 @@
 import type { FormEvent, ReactNode } from "react";
-import { Button, Form, Spinner } from "react-bootstrap";
+import { Button, Form } from "react-bootstrap";
 import StateField from "./StateField";
+import AuthSubmitButton from "./AuthSubmitButton";
 
 interface VerifySignUpStepProps {
   email: string;
@@ -73,21 +74,7 @@ export default function VerifySignUpStep({
         )}
         {turnstile}
         <div className="login-form-actions">
-          <Button
-            variant="primary"
-            type="submit"
-            aria-disabled={loading || undefined}
-            className="gw-btn gw-btn--primary login-submit-button"
-          >
-            {loading ? (
-              <>
-                <Spinner animation="border" size="sm" aria-hidden="true" className="me-2" />
-                Verifying...
-              </>
-            ) : (
-              "Verify email"
-            )}
-          </Button>
+          <AuthSubmitButton loading={loading} label="Verify email" busyLabel="Verifying..." />
         </div>
       </Form>
       <div className="login-form-footer login-form-footer--split">
@@ -96,7 +83,7 @@ export default function VerifySignUpStep({
           type="button"
           onClick={onResendCode}
           aria-disabled={loading || undefined}
-          className="create-account-link"
+          className="create-account-link auth-link"
         >
           Resend code
         </Button>
@@ -105,7 +92,7 @@ export default function VerifySignUpStep({
           type="button"
           onClick={onBackToSignUp}
           disabled={loading}
-          className="create-account-link"
+          className="create-account-link auth-link"
         >
           Back
         </Button>

@@ -48,6 +48,7 @@ import { BrandLogo } from "../common/BrandLogo";
 import { TURNSTILE_SITE_KEY } from "./turnstile-config";
 import { SINGLE_STATE } from "../../common/instance";
 import { readSignUpHandoff } from "../../common/state-sites";
+import { STORAGE_KEYS } from "../../common/storage-keys";
 
 interface AuthPanelProps {
   onAuthenticated: () => void;
@@ -133,7 +134,7 @@ async function signInFresh(
   }
 }
 
-const PENDING_STATE_KEY = "grantwell.pendingSignupState";
+const PENDING_STATE_KEY = STORAGE_KEYS.pendingSignupState;
 
 /** Cognito ends a sign-in left at a challenge step after the app client's authSessionValidity (core: 15 minutes). */
 const CODE_STEP_LIMIT_MS = 15 * 60_000;

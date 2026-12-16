@@ -5,7 +5,7 @@ import { instance } from "../../test/instance";
 import { renderApp } from "../../test/render";
 import { AppTabsHeader } from "./AppTabsHeader";
 import { NavigationProvider } from "./NavigationProvider";
-import { AppSidebar } from "./UnifiedNavigation";
+import { AppSidebar } from "./AppSidebar";
 
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });

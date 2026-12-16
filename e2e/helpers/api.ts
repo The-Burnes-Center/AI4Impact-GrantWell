@@ -10,7 +10,7 @@ import { tokens } from "./session";
 export const isApiCall = (r: Response, method: string, path: string) =>
   r.request().method() === method && new URL(r.url()).pathname.endsWith(path);
 
-export interface Nofo {
+export interface Grant {
   name: string;
   status: string;
   processing_status: string | null;
@@ -68,15 +68,15 @@ async function call<T>(method: string, path: string, body?: object): Promise<T> 
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
-export async function listNofos(): Promise<Nofo[]> {
-  return (await call<{ nofoData: Nofo[] }>("GET", "/s3-nofo-bucket-data")).nofoData;
+export async function listGrants(): Promise<Grant[]> {
+  return (await call<{ nofoData: Grant[] }>("GET", "/s3-nofo-bucket-data")).nofoData;
 }
 
 /** The grant's S3 folder key, URL-encoded for a query string. */
-export const grantKey = (nofoName: string) => encodeURIComponent(`${nofoName}/`);
+export const grantKey = (grantName: string) => encodeURIComponent(`${grantName}/`);
 
-export async function nofoSummary(nofoName: string): Promise<NofoSummary> {
-  return (await call<{ data: NofoSummary }>("GET", `/s3-nofo-summary?documentKey=${grantKey(nofoName)}`)).data;
+export async function nofoSummary(grantName: string): Promise<NofoSummary> {
+  return (await call<{ data: NofoSummary }>("GET", `/s3-nofo-summary?documentKey=${grantKey(grantName)}`)).data;
 }
 
 export async function draftJob(jobId: string): Promise<DraftJob> {

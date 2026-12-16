@@ -12,14 +12,13 @@ import { PROCESSING_LABELS } from "./processing-stages";
 import TableScrollRegion from "../../../components/ui/TableScrollRegion";
 import { CardListItem } from "../../../components/ui/CardList";
 import { CARD_LIST_QUERY, useMediaQuery } from "../../../hooks/use-media-query";
-import { Utils } from "../../../common/utils";
 import { errorMessage } from "../../../common/error-message";
 import type { NOFO, GrantTypeId, CustomQuestion, ReviewFlag } from "../../../common/types/nofo";
-import { GRANT_TYPES, grantTypeTint, GRANT_CATEGORIES, toNofo } from "../../../common/types/nofo";
-import type { RawNOFOData } from "../../../common/types/document";
-import type { GrantChanges } from "../../../common/api-client/landing-page-clients";
+import { GRANT_TYPES, grantTypeTint, GRANT_CATEGORIES } from "../../../common/types/nofo";
+import type { GrantChanges } from "../../../common/api-client/grants-client";
 import { SINGLE_STATE, SUPPORTED_STATES } from "../../../common/states";
 import { sectionLabel } from "./section-labels";
+import { formatDate } from "../../../common/format-date";
 
 // A single-state deployment's state grants always belong to its state.
 const DEFAULT_UPLOAD_STATE = SINGLE_STATE?.code ?? "";
@@ -124,7 +123,7 @@ const NOFOsTab = React.memo(function NOFOsTab({
     setSummaryModalOpen(true);
     setSummaryLoading(true);
     try {
-      const result = await apiClient.landingPage.getNOFOSummary(nofo.name);
+      const result = await apiClient.grants.getNOFOSummary(nofo.name);
       const data = result.data || {};
       setOriginalSummary(JSON.parse(JSON.stringify(data)));
       setEditedSummary(data);
@@ -149,7 +148,7 @@ const NOFOsTab = React.memo(function NOFOsTab({
     if (!selectedNofo || !isSummaryChanged()) return;
     setSummarySaving(true);
     try {
-      await apiClient.landingPage.updateNOFOSummary(selectedNofo.name, editedSummary);
+      await apiClient.grants.updateNOFOSummary(selectedNofo.name, editedSummary);
       addNotification("success", `Requirements for "${selectedNofo.name}" updated successfully`);
       setSummaryModalOpen(false);
       setSelectedNofo(null);
@@ -175,7 +174,7 @@ const NOFOsTab = React.memo(function NOFOsTab({
     setOverlayModalOpen(true);
     setOverlayLoading(true);
     try {
-      const result = await apiClient.landingPage.getStateOverlay(nofo.name);
+      const result = await apiClient.grants.getStateOverlay(nofo.name);
       setOverlayNote(result.note || "");
     } catch {
       addNotification("error", "Failed to load state guidance. Please try again.");
@@ -189,7 +188,7 @@ const NOFOsTab = React.memo(function NOFOsTab({
     if (!selectedNofo) return;
     setOverlaySaving(true);
     try {
-      await apiClient.landingPage.putStateOverlay(selectedNofo.name, overlayNote);
+      await apiClient.grants.putStateOverlay(selectedNofo.name, overlayNote);
       addNotification("success", `State guidance for "${selectedNofo.name}" saved`);
       setOverlayModalOpen(false);
       setSelectedNofo(null);
@@ -208,7 +207,7 @@ const NOFOsTab = React.memo(function NOFOsTab({
     setCustomQuestionsModalOpen(true);
     setCustomQuestionsLoading(true);
     try {
-      const result = await apiClient.landingPage.getStateOverlay(nofo.name);
+      const result = await apiClient.grants.getStateOverlay(nofo.name);
       setCustomQuestions(result.customQuestions || []);
     } catch {
       addNotification("error", "Failed to load custom questions. Please try again.");
@@ -226,7 +225,7 @@ const NOFOsTab = React.memo(function NOFOsTab({
       .filter((q) => q.question.length > 0);
     setCustomQuestionsSaving(true);
     try {
-      await apiClient.landingPage.putCustomQuestions(selectedNofo.name, cleaned);
+      await apiClient.grants.putCustomQuestions(selectedNofo.name, cleaned);
       addNotification("success", `Custom questions for "${selectedNofo.name}" saved`);
       setCustomQuestionsModalOpen(false);
       setSelectedNofo(null);
@@ -248,7 +247,7 @@ const NOFOsTab = React.memo(function NOFOsTab({
     if (!selectedNofo) return;
     setPromoting(true);
     try {
-      const result = await apiClient.landingPage.promoteToCopy(selectedNofo.name);
+      const result = await apiClient.grants.promoteToCopy(selectedNofo.name);
       setPromoteModalOpen(false);
       setSelectedNofo(null);
       if (showGrantSuccessBanner) {
@@ -266,7 +265,7 @@ const NOFOsTab = React.memo(function NOFOsTab({
   const handlePinGrant = async (nofo: NOFO, event?: React.MouseEvent) => {
     event?.stopPropagation();
     try {
-      await apiClient.landingPage.updateNOFOStatus(nofo.name, { isPinned: true });
+      await apiClient.grants.updateNOFOStatus(nofo.name, { isPinned: true });
       updateNofosKeepingFocus((allNofos) =>
         allNofos.map((item) => item.id === nofo.id ? { ...item, isPinned: true } : item)
       );
@@ -279,7 +278,7 @@ const NOFOsTab = React.memo(function NOFOsTab({
   const handleUnpinGrant = async (nofo: NOFO, event?: React.MouseEvent) => {
     event?.stopPropagation();
     try {
-      await apiClient.landingPage.updateNOFOStatus(nofo.name, { isPinned: false });
+      await apiClient.grants.updateNOFOStatus(nofo.name, { isPinned: false });
       updateNofosKeepingFocus((allNofos) =>
         allNofos.map((item) => item.id === nofo.id ? { ...item, isPinned: false } : item)
       );
@@ -307,10 +306,9 @@ const NOFOsTab = React.memo(function NOFOsTab({
   /** The row as the server has it now, so a failed save leaves nothing on screen the server lacks. */
   const reloadGrantRow = async (row: NOFO, name: string) => {
     try {
-      const result = await apiClient.landingPage.getNOFOs();
-      const raw = (result?.nofoData as RawNOFOData[] | undefined)?.find((nofo) => nofo.name === name);
-      if (!raw) return;
-      const fresh = toNofo(raw, row.id);
+      const listed = (await apiClient.grants.getGrants()).find((nofo) => nofo.name === name);
+      if (!listed) return;
+      const fresh = { ...listed, id: row.id };
       updateNofos((allNofos) => allNofos.map((nofo) => (nofo.id === row.id ? fresh : nofo)));
       setSelectedNofo(fresh);
     } catch (error) {
@@ -334,11 +332,11 @@ const NOFOsTab = React.memo(function NOFOsTab({
     let renamed = false;
     try {
       if (selectedNofo.name !== name) {
-        await apiClient.landingPage.renameNOFO(selectedNofo.name, name);
+        await apiClient.grants.renameNOFO(selectedNofo.name, name);
         renamed = true;
       }
       if (Object.keys(changes).length > 0) {
-        await apiClient.landingPage.updateNOFOStatus(name, changes);
+        await apiClient.grants.updateNOFOStatus(name, changes);
       }
       updateNofos((allNofos) =>
         allNofos.map((nofo) =>
@@ -363,7 +361,7 @@ const NOFOsTab = React.memo(function NOFOsTab({
   const toggleNofoStatus = async (nofo: NOFO) => {
     const newStatus = nofo.status === "active" ? "archived" : "active";
     try {
-      await apiClient.landingPage.updateNOFOStatus(nofo.name, { status: newStatus });
+      await apiClient.grants.updateNOFOStatus(nofo.name, { status: newStatus });
       updateNofosKeepingFocus((allNofos) =>
         allNofos.map((item) => item.id === nofo.id ? { ...item, status: newStatus } : item)
       );
@@ -376,7 +374,7 @@ const NOFOsTab = React.memo(function NOFOsTab({
   const confirmDeleteNofo = async () => {
     if (!selectedNofo) return;
     try {
-      await apiClient.landingPage.deleteNOFO(selectedNofo.name);
+      await apiClient.grants.deleteNOFO(selectedNofo.name);
       updateNofosKeepingFocus((allNofos) => allNofos.filter((nofo) => nofo.id !== selectedNofo.id));
       addNotification("success", `Grant "${selectedNofo.name}" deleted successfully`);
       setDeleteModalOpen(false);
@@ -413,14 +411,14 @@ const NOFOsTab = React.memo(function NOFOsTab({
       else newFilePath = `${folderName}/NOFO-File`;
 
       const scope: "federal" | "state" = uploadGrantType === "state" ? "state" : "federal";
-      const signedUrl = await apiClient.landingPage.getUploadURL(
+      const signedUrl = await apiClient.grants.getUploadURL(
         newFilePath,
         selectedFile.type,
         scope,
         scope === "state" ? uploadState : undefined
       );
-      await apiClient.landingPage.uploadFileToS3(signedUrl, selectedFile);
-      await apiClient.landingPage.updateNOFOStatus(folderName, {
+      await apiClient.grants.uploadFileToS3(signedUrl, selectedFile);
+      await apiClient.grants.updateNOFOStatus(folderName, {
         status: "active",
         grantType: uploadGrantType as GrantTypeId,
         category: uploadCategory,
@@ -522,7 +520,7 @@ const NOFOsTab = React.memo(function NOFOsTab({
     nofo.isRolling ? (
       <span className="expiry-date rolling">Rolling</span>
     ) : nofo.expirationDate ? (
-      <span className="expiry-date">{Utils.formatExpirationDate(nofo.expirationDate!)}</span>
+      <span className="expiry-date">{formatDate(nofo.expirationDate)}</span>
     ) : (
       <span className="expiry-date no-date">N/A</span>
     );
@@ -531,7 +529,7 @@ const NOFOsTab = React.memo(function NOFOsTab({
     // Mirror the backend scope check: a state admin may only modify
     // NOFOs owned by their own state. Unknown scope fails closed, so
     // every mutating action (pin/delete/archive/edit) is gated together.
-    // A single-state deployment's admins may edit every grant (canEditAnyNofo).
+    // A single-state deployment's admins may edit every grant (canEditAnyGrant).
     const editDisabled = Boolean(
       isStateAdmin &&
         !(SINGLE_STATE && userState === SINGLE_STATE.code) &&

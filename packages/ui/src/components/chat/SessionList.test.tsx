@@ -57,7 +57,7 @@ describe("SessionList", () => {
   });
 
   it("offers New chat in the empty list, as in the page header", async () => {
-    stubFetch({ "POST /user-session": json([]), "GET /s3-nofo-bucket-data": json({ nofoData: [] }) });
+    stubFetch({ "POST /user-session": json([]), "GET /s3-nofo-bucket-data": json({ nofoData: [] }), "GET /user-profile/recently-viewed": json({ items: [] }) });
     const { user } = renderApp(
       <NotificationProvider>
         <SessionList documentIdentifier={null} />

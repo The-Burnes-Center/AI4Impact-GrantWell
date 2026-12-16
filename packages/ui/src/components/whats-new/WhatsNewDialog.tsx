@@ -6,8 +6,9 @@ import { LATEST_RELEASE } from "../../common/release-notes";
 import { currentSignIn } from "../../common/sign-in-dialog";
 import { notesMarkdown } from "./notes-markdown";
 import "./whats-new.css";
+import { STORAGE_PREFIXES } from "../../common/storage-keys";
 
-const SEEN_PREFIX = "gw.whatsNewSeen.";
+const SEEN_PREFIX = STORAGE_PREFIXES.whatsNewSeen;
 
 function seenVersion(userId: string): string | null {
   try {
@@ -74,7 +75,7 @@ export default function WhatsNewDialog({ onDone }: { onDone?: () => void }) {
         </Button>
         <Button
           type="button"
-          variant="ghost"
+          variant="secondary"
           onClick={() => {
             close();
             navigate("/whats-new");

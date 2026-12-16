@@ -9,8 +9,9 @@ import { Link, useNavigate } from "react-router";
 import { Utils } from "../../common/utils";
 import { DraftStatus } from "../../common/api-client/drafts-client";
 import { DeleteConfirmationModal } from "../common/DeleteConfirmationModal";
-import GrantPickerModal, { type PickedGrant } from "../common/GrantPickerModal";
+import GrantPickerModal from "../common/GrantPickerModal";
 import { addToRecentlyViewed } from "../../common/helpers/recently-viewed-nofos";
+import type { GrantOption } from "../../common/types/nofo";
 import { applicationPath as openPath, useFindApplications, useStartDraft, type ExistingApplication } from "../../hooks/use-start-draft";
 import ExistingApplicationDialog from "./ExistingApplicationDialog";
 import { useNotifications } from "../notifications/NotificationManager";
@@ -23,6 +24,7 @@ import "../../styles/dashboard.css";
 import SkeletonRows from "../ui/SkeletonRows";
 import { CardListItem, CardListToolbar } from "../ui/CardList";
 import { CARD_LIST_QUERY, useMediaQuery } from "../../hooks/use-media-query";
+import { useSelectableSortedPage } from "../../hooks/use-selectable-sorted-page";
 import { statusToStep } from "../../common/helpers/document-editor-utils";
 import { DRAFT_STATUS_LABELS } from "../../common/draft-status";
 
@@ -51,6 +53,13 @@ const APPLICATION_SORTS = [
   { value: "title:desc", label: "Title, Z to A" },
 ];
 
+const sessionKey = (session: Session) => session.draft_id;
+
+const COMPARE = {
+  title: (a: Session, b: Session) => a.title.localeCompare(b.title),
+  last_modified: (a: Session, b: Session) => new Date(a.last_modified).getTime() - new Date(b.last_modified).getTime(),
+};
+
 // Grant folder names end in "/", and titles made from them inherit it.
 const withoutTrailingSlash = (text: string) => text.replace(/\/+$/, "");
 
@@ -58,9 +67,6 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
   const appContext = useContext(AppContext);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [selectedItems, setSelectedItems] = useState<Session[]>([]);
-  const [pageSize, setPageSize] = useState(20);
-  const [currentPage, setCurrentPage] = useState(1);
   const [showModalDelete, setShowModalDelete] = useState(false);
   const [listNotice, setListNotice] = useState("");
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -68,10 +74,13 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
   const [startingDraft, setStartingDraft] = useState(false);
   const startDraft = useStartDraft();
   const findApplications = useFindApplications();
-  const [existing, setExisting] = useState<{ grant: PickedGrant; applications: ExistingApplication[] } | null>(null);
+  const [existing, setExisting] = useState<{ grant: GrantOption; applications: ExistingApplication[] } | null>(null);
   const { addNotification } = useNotifications();
-  const [sortField, setSortField] = useState<"title" | "last_modified">("last_modified");
-  const [sortDirection, setSortDirection] = useState<"asc" | "desc">("desc");
+  const list = useSelectableSortedPage(sessions, sessionKey, {
+    initialSort: { field: "last_modified", direction: "desc" },
+    compare: COMPARE,
+  });
+  const { selected: selectedItems, pageItems: paginatedItems, sorted: sortedSessions } = list;
   const [outcomes, setOutcomes] = useState<Record<string, ApplicationOutcome>>({});
   const [outcomeTarget, setOutcomeTarget] = useState<{ sessionId: string; title: string } | null>(null);
   const pageSizeSelectId = useId();
@@ -88,7 +97,7 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
 
       if (username) {
         const [result, recorded] = await Promise.all([
-          apiClient.drafts.getDrafts(username, documentIdentifier),
+          apiClient.drafts.getDrafts(documentIdentifier),
           apiClient.outcomes.list().catch((e): ApplicationOutcome[] => {
             console.error("Error fetching application outcomes:", e);
             return [];
@@ -122,22 +131,6 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
     loadSessions();
   }, [appContext, documentIdentifier]);
 
-  const handleSelectItem = (item: Session, event: React.ChangeEvent<HTMLInputElement>) => {
-    if (event.target.checked) {
-      setSelectedItems([...selectedItems, item]);
-    } else {
-      setSelectedItems(selectedItems.filter((i) => i.draft_id !== item.draft_id));
-    }
-  };
-
-  const handleSelectAll = (event: React.ChangeEvent<HTMLInputElement>) => {
-    if (event.target.checked) {
-      setSelectedItems(sessions);
-    } else {
-      setSelectedItems([]);
-    }
-  };
-
   const deleteSelectedSessions = async () => {
     if (!appContext) return;
 
@@ -153,11 +146,11 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
 
       await Promise.all(
         selectedItems.map(session =>
-          apiClient.drafts.deleteDraft(session.draft_id, username)
+          apiClient.drafts.deleteDraft(session.draft_id)
         )
       );
 
-      setSelectedItems([]);
+      list.clearSelection();
       setShowModalDelete(false);
       // The dialog would hand focus back to Delete, which is now disabled.
       headingRef.current?.focus();
@@ -175,37 +168,6 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
       setIsLoading(false);
     }
   };
-
-  const handleSort = (field: "title" | "last_modified") => {
-    if (sortField === field) {
-      setSortDirection(sortDirection === "asc" ? "desc" : "asc");
-    } else {
-      setSortField(field);
-      setSortDirection("asc");
-    }
-  };
-
-  const sortedSessions = [...sessions].sort((a, b) => {
-    const aValue = a[sortField];
-    const bValue = b[sortField];
-    const direction = sortDirection === "asc" ? 1 : -1;
-
-    if (sortField === "last_modified") {
-      return (
-        (new Date(aValue).getTime() - new Date(bValue).getTime()) * direction
-      );
-    }
-
-    return aValue.localeCompare(bValue) * direction;
-  });
-
-  const paginatedItems = sortedSessions.slice(
-    (currentPage - 1) * pageSize,
-    currentPage * pageSize
-  );
-
-  const sortDirectionFor = (field: "title" | "last_modified") =>
-    sortField !== field ? null : sortDirection === "asc" ? "ascending" : "descending";
 
   const newApplication = () => {
     if (props.documentIdentifier) {
@@ -287,11 +249,11 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
     </div>
   );
 
-  const createApplication = async (grant: PickedGrant) => {
+  const createApplication = async (grant: GrantOption) => {
     setStartingDraft(true);
     try {
       const url = await startDraft(grant.value);
-      addToRecentlyViewed(grant);
+      addToRecentlyViewed(new ApiClient(appContext).userProfile, grant);
       setShowGrantPicker(false);
       setExisting(null);
       navigate(url);
@@ -303,7 +265,7 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
     }
   };
 
-  const handleGrantPicked = async (grant: PickedGrant) => {
+  const handleGrantPicked = async (grant: GrantOption) => {
     setStartingDraft(true);
     const applications = await findApplications(grant.value);
     if (applications.length === 0) return createApplication(grant);
@@ -326,7 +288,7 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
         applications={existing?.applications ?? null}
         busy={startingDraft}
         onOpen={(app) => {
-          if (existing) addToRecentlyViewed(existing.grant);
+          if (existing) addToRecentlyViewed(new ApiClient(appContext).userProfile, existing.grant);
           setExisting(null);
           navigate(openPath(app));
         }}
@@ -415,19 +377,15 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
         <>
           <CardListToolbar
             selectAll={{
-              checked: selectedItems.length === sessions.length && sessions.length > 0,
-              onChange: (checked) => setSelectedItems(checked ? sessions : []),
+              checked: list.pageAllSelected,
+              onChange: list.selectPage,
               label: "Select all applications",
               disabled: isLoading || sessions.length === 0,
             }}
             sort={{
-              value: `${sortField}:${sortDirection}`,
+              value: list.sortValue,
               options: APPLICATION_SORTS,
-              onChange: (value) => {
-                const [field, direction] = value.split(":") as ["title" | "last_modified", "asc" | "desc"];
-                setSortField(field);
-                setSortDirection(direction);
-              },
+              onChange: list.setSortValue,
               disabled: isLoading,
             }}
           />
@@ -438,14 +396,13 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
           ) : (
             <ul className="gw-card-list" aria-label="Applications">
               {paginatedItems.map((item) => {
-                const checked = selectedItems.some((i) => i.draft_id === item.draft_id);
+                const checked = list.isSelected(item);
                 return (
                   <CardListItem
                     key={item.draft_id}
                     select={{
                       checked,
-                      onChange: () =>
-                        setSelectedItems(checked ? selectedItems.filter((i) => i.draft_id !== item.draft_id) : [...selectedItems, item]),
+                      onChange: () => list.setItemSelected(item, !checked),
                       label: `Select application: ${rowName(item)}`,
                     }}
                     title={
@@ -499,8 +456,8 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
                 <label className="gw-select-all">
                   <input
                     type="checkbox"
-                    checked={selectedItems.length === sessions.length && sessions.length > 0}
-                    onChange={handleSelectAll}
+                    checked={list.pageAllSelected}
+                    onChange={(e) => list.selectPage(e.target.checked)}
                     aria-label="Select all applications"
                     style={{ cursor: "pointer" }}
                     disabled={isLoading || sessions.length === 0}
@@ -510,14 +467,14 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
               </td>
               <SortableHeader
                 label="Title"
-                direction={sortDirectionFor("title")}
-                onSort={() => !isLoading && handleSort("title")}
+                direction={list.sortDirectionFor("title")}
+                onSort={() => !isLoading && list.toggleSort("title")}
                 disabled={isLoading}
               />
               <SortableHeader
                 label="Last modified"
-                direction={sortDirectionFor("last_modified")}
-                onSort={() => !isLoading && handleSort("last_modified")}
+                direction={list.sortDirectionFor("last_modified")}
+                onSort={() => !isLoading && list.toggleSort("last_modified")}
                 disabled={isLoading}
               />
               <th scope="col" className="header-cell">Grant</th>
@@ -539,10 +496,8 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
                     <td className="row-cell">
                       <input
                         type="checkbox"
-                        checked={selectedItems.some(
-                          (i) => i.draft_id === item.draft_id
-                        )}
-                        onChange={(e) => handleSelectItem(item, e)}
+                        checked={list.isSelected(item)}
+                        onChange={(e) => list.setItemSelected(item, e.target.checked)}
                         aria-label={`Select application: ${rowName(item)}`}
                         style={{ cursor: "pointer" }}
                       />
@@ -628,22 +583,18 @@ export default function DocEditorSessions(props: DocEditorSessionsProps) {
         {isLoading ? "Loading applications" : listNotice}
       </div>
 
-      {/* Pagination */}
       {!isLoading && sortedSessions.length > 0 && (
         <PaginationControls
-          currentPage={currentPage}
-          totalPages={Math.ceil(sortedSessions.length / pageSize)}
+          currentPage={list.page}
+          totalPages={list.totalPages}
           totalItems={sortedSessions.length}
-          itemsPerPage={pageSize}
+          itemsPerPage={list.pageSize}
           itemsPerPageOptions={[10, 20, 50]}
           itemLabel="applications"
           selectId={pageSizeSelectId}
           live
-          onPageChange={setCurrentPage}
-          onItemsPerPageChange={(e) => {
-            setPageSize(Number(e.target.value));
-            setCurrentPage(1);
-          }}
+          onPageChange={list.setPage}
+          onItemsPerPageChange={(e) => list.setPageSize(Number(e.target.value))}
         />
       )}
     </div>

@@ -1,10 +1,10 @@
 /**
  * Journey 6: every read-only API route answers with its exact status, as the test account (the
- * Admin of MA) and without a token. API only. The NOFO summary read logs a view event and the profile read stamps
+ * Admin of MA) and without a token. API only. The grant summary read logs a view event and the profile read stamps
  * last-active, as every page load does; nothing else is written.
  *
  * Never call from here (they write, send mail, or start work): user create, delete, roles and
- * mfa-reset; /test-url; NOFO rename, delete, status, summary-update, overlay PUT/DELETE and
+ * mfa-reset; /admin/grant-upload-url; NOFO rename, delete, status, summary-update, overlay PUT/DELETE and
  * promote-copy; review approve, reject, needs-reupload and close-expired; reupload-nofo and
  * reprocess-nofo; /automated-nofo-scraper; digest broadcast and POST preview; /submit-feedback;
  * /draft-generation; /ai-grant-search; PUT /notification-prefs; feature-rollout PATCH/PUT/DELETE;
@@ -28,7 +28,7 @@ interface Probe {
   check?: (body: any) => Promise<void>;
 }
 
-const documentKey = () => grantKey(runInfo().nofoName);
+const documentKey = () => grantKey(runInfo().grantName);
 const operation = (route: "/user-session" | "/user-draft", op: string, extra: object = {}): Probe => ({
   name: `POST ${route} ${op}`,
   method: "POST",
@@ -43,8 +43,8 @@ const get = (path: string | (() => string), status: number, name?: string): Prob
 
 const READS: Probe[] = [
   get("/s3-nofo-bucket-data", 200),
-  get(() => `/s3-nofo-summary?documentKey=${documentKey()}`, 200, "/s3-nofo-summary (run's NOFO)"),
-  get(() => `/s3-nofo-questions?documentKey=${documentKey()}`, 200, "/s3-nofo-questions (run's NOFO)"),
+  get(() => `/s3-nofo-summary?documentKey=${documentKey()}`, 200, "/s3-nofo-summary (run's grant)"),
+  get(() => `/s3-nofo-questions?documentKey=${documentKey()}`, 200, "/s3-nofo-questions (run's grant)"),
   get("/user-profile", 200),
   get("/user-profile/recently-viewed", 200),
   get("/feature-rollouts/me", 200),
@@ -89,7 +89,7 @@ const NOT_FOUND: Probe[] = [
 // A state admin may see neither site-wide counts nor a review whose grant isn't recorded as theirs.
 const NOT_IN_STATE: Probe[] = [
   get("/admin/processing-metrics", 403),
-  get(`/admin/processing-reviews/e2e-smoke-${randomUUID()}`, 403, "/admin/processing-reviews/<no such NOFO>"),
+  get(`/admin/processing-reviews/e2e-smoke-${randomUUID()}`, 403, "/admin/processing-reviews/<no such grant>"),
 ];
 
 // Each handler checks for the Developer role before it reads or writes anything.

@@ -4,9 +4,9 @@ Playwright drives the deployed dev site (`grantwell-burnes-staging`) as one dedi
 
 | Spec | Journey |
 |---|---|
-| `tests/auth.setup.ts` | Sign in with email, password and TOTP; clear the account's leftovers; pick the run's NOFO |
-| `tests/nofo.spec.ts` | Search the NOFO, select it, read its four requirement tabs |
-| `tests/chat.spec.ts` | Ask the assistant about the NOFO, check the answer and the Grant panel's Sources tab, reload |
+| `tests/auth.setup.ts` | Sign in with email, password and TOTP; clear the account's leftovers; pick the run's grant |
+| `tests/grant.spec.ts` | Search the grant, select it, read its four requirement tabs |
+| `tests/chat.spec.ts` | Ask the assistant about the grant, check the answer and the Grant panel's Sources tab, reload |
 | `tests/documents.spec.ts` | Upload a text file in My documents as a Budget, tick it in a new chat's Grant panel, wait for the check that it relates to the grant, ask about it, check its sources, untick it, see it unticked in a new application, delete it |
 | `tests/draft.spec.ts` | Project basics, questionnaire answers and additional context → nothing ticked under supporting documents → generate → every section drafted or skipped with a note → review → export Word and PDF |
 | `tests/search.spec.ts` | Plain-language AI search on the home page with Enter: results arrive, the Status filter stays as set |
@@ -26,10 +26,10 @@ Every spec imports `test` from `helpers/fixtures.ts`, which adds an automatic gu
 
 4xx responses are allowed, and other origins (Cognito, Cloudflare, analytics) are ignored. Calls the suite makes from Node (cleanup, the smoke spec) aren't watched; the smoke spec checks their statuses itself.
 
-The smoke spec never calls a route that writes, sends mail or starts work; the list is at the top of the file. Its only side effects are the ones every page load has: the NOFO summary read logs a view event, and the profile read stamps last-active.
+The smoke spec never calls a route that writes, sends mail or starts work; the list is at the top of the file. Its only side effects are the ones every page load has: the grant summary read logs a view event, and the profile read stamps last-active.
 
-## The NOFO
-Each run picks a random NOFO that is active, federal, open for at least 7 more days, and has narrative sections. The login journey logs the pick. To re-run with the same NOFO, set `E2E_NOFO_NAME`.
+## The grant
+Each run picks a random grant that is active, federal, open for at least 7 more days, and has narrative sections. The login journey logs the pick. To re-run with the same grant, set `E2E_GRANT_NAME` (`E2E_NOFO_NAME`, the old name, still works).
 
 ## The test account
 `e2e-dev@grantwell.invalid` is the Admin of Massachusetts (`custom:role` `["Admin"]`, `custom:state` `MA`), so the admin journey can open User Management with one state's reach. It is not a Developer or Moderator (the smoke spec expects 403 on Developer-only routes and on the site-wide processing metrics), and it has no digest subscription. `.invalid` is reserved (RFC 2606), so no email can reach anyone. The account has a completed profile and TOTP enrolled, and it persists across runs.

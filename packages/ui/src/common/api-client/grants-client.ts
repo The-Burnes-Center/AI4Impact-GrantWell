@@ -1,13 +1,9 @@
-import type { ProcessingReviewList, ReviewDetail, ProcessingMetrics } from "../types/processing-review";
 import { AppConfig } from "../types/app";
-import type { CustomQuestion, GrantTypeId } from "../types/nofo";
+import type { RawNOFOData } from "../types/document";
+import { toNofo, type CustomQuestion, type GrantTypeId, type NOFO } from "../types/nofo";
 import { apiFetch } from "../session-ended";
-import { ACCESS_DENIED_EVENT } from "../access-denied";
 import { grantInReviewError } from "./grant-in-review";
 import { ApiError, requestJson, type JsonRequest } from "./request";
-
-/** Admin calls answer a refusal with `{ message }` or `{ error }`. */
-const ADMIN_MESSAGE = ["message", "error"] as const;
 
 export interface GrantChanges {
   status?: "active" | "archived";
@@ -27,16 +23,51 @@ export interface StateOverlay {
   updatedAt: string | null;
 }
 
-/** An ACCESS_DENIED_STATE refusal raises the access-denied dialog; the error keeps the body. */
-function accessDeniedSummaryError(status: number, body: unknown): Error | null {
-  if (status === 403 && (body as { error?: unknown } | null)?.error === "ACCESS_DENIED_STATE") {
-    window.dispatchEvent(new CustomEvent(ACCESS_DENIED_EVENT, { detail: body }));
-    return Object.assign(new Error("ACCESS_DENIED_STATE"), { status: 403, body });
-  }
-  return grantInReviewError(status, body);
+export interface GrantList {
+  nofoData: RawNOFOData[];
 }
 
-export class LandingPageClient {
+/** A grant's type, deadline and rolling flag, as the grant pages show them. */
+export interface GrantFacts {
+  grantType?: string | null;
+  expirationDate?: string | null;
+  isRolling?: boolean;
+}
+
+/**
+ * The facts a summary response carries beside `data`; null from an API that does not send them
+ * yet, so the caller falls back to the grant list.
+ */
+export function summaryGrantFacts(response: unknown): GrantFacts | null {
+  if (typeof response !== "object" || response === null || !("grant_type" in response)) return null;
+  const source = response as Record<string, unknown>;
+  return {
+    grantType: (source.grant_type as string | null | undefined) ?? null,
+    expirationDate: (source.expiration_date as string | null | undefined) ?? null,
+    isRolling: source.is_rolling === true,
+  };
+}
+
+/** The facts of `name` in a grant list; null when it is not listed. */
+export function listedGrantFacts(grants: readonly NOFO[], name: string): GrantFacts | null {
+  const grant = grants.find((g) => g.name === name);
+  return grant ? { grantType: grant.grantType, expirationDate: grant.expirationDate, isRolling: grant.isRolling } : null;
+}
+
+export interface GrantSearchResult {
+  name: string;
+  score: number;
+  source: "hybrid" | "category" | "agency";
+  reason: string;
+}
+
+export interface GrantSearchResponse {
+  results: GrantSearchResult[];
+  query: string;
+  searchTimeMs: number;
+}
+
+export class GrantsClient {
   private readonly API: string;
 
   constructor(appConfig: AppConfig) {
@@ -49,8 +80,25 @@ export class LandingPageClient {
     return requestJson<T>(typeof path === "string" ? `${this.API}${path}` : path, request);
   }
 
-  async getNOFOs() {
-    return this.request("/s3-nofo-bucket-data");
+  async getNOFOs(): Promise<GrantList> {
+    const data = await this.request<Partial<GrantList>>("/s3-nofo-bucket-data");
+    return { nofoData: Array.isArray(data?.nofoData) ? data.nofoData : [] };
+  }
+
+  /** Every grant the caller can see, including those still being processed. */
+  async getGrants(): Promise<NOFO[]> {
+    return (await this.getNOFOs()).nofoData.map(toNofo);
+  }
+
+  /** `committed` marks a deliberate search (Enter or a picked result); only those are logged. */
+  async searchGrants(query: string, committed: boolean, signal?: AbortSignal): Promise<GrantSearchResponse> {
+    return this.request("/ai-grant-search", {
+      method: "POST",
+      bearer: true,
+      body: { query, committed },
+      signal,
+      fallback: (status) => `Search failed (${status})`,
+    });
   }
 
   /**
@@ -66,7 +114,7 @@ export class LandingPageClient {
     url.searchParams.append("documentKey", documentKey);
     if (citations) url.searchParams.append("citations", "1");
     if (forApplication) url.searchParams.append("for", "application");
-    return this.request(url, { refusal: accessDeniedSummaryError });
+    return this.request(url, { refusal: grantInReviewError });
   }
 
   /** A short-lived link to the grant's PDF; `available: false` when its source is text, null when there is none to open. */
@@ -98,7 +146,7 @@ export class LandingPageClient {
     if (!fileType) {
       throw new Error("Must have a valid file type (PDF, TXT, or DOCX).");
     }
-    const data = await this.request<{ signedUrl: string }>("/test-url", {
+    const data = await this.request<{ signedUrl: string }>("/admin/grant-upload-url", {
       method: "POST",
       body: { fileName, fileType, scope, ...(scope === "state" && state ? { state } : {}) },
       messageFrom: ["message"],
@@ -149,83 +197,6 @@ export class LandingPageClient {
       body: { found_what_looking_for: foundWhatLookingFor, feedback_text: feedbackText },
       messageFrom: ["message"],
     });
-  }
-
-  async getProcessingReviews(status?: string): Promise<ProcessingReviewList> {
-    const url = new URL(`${this.API}/admin/processing-reviews`);
-    if (status) url.searchParams.append("status", status);
-    const data = await this.request<{ reviews?: ProcessingReviewList["reviews"]; expiredOpenCount?: number }>(url, {
-      messageFrom: ADMIN_MESSAGE,
-    });
-    return { reviews: data.reviews || [], expiredOpenCount: data.expiredOpenCount ?? 0 };
-  }
-
-  async closeExpiredReviews(): Promise<{ closed: number }> {
-    return this.request("/admin/processing-reviews/close-expired", { method: "POST", messageFrom: ADMIN_MESSAGE });
-  }
-
-  async getReviewDetail(nofoName: string): Promise<ReviewDetail> {
-    const data = await this.request<{ review: ReviewDetail }>(
-      `/admin/processing-reviews/${encodeURIComponent(nofoName)}`,
-      { messageFrom: ADMIN_MESSAGE }
-    );
-    return data.review;
-  }
-
-  async approveReview(
-    nofoName: string,
-    corrections?: Record<string, unknown>,
-    notes?: string,
-    reviewId?: string
-  ): Promise<void> {
-    await this.request(`/admin/processing-reviews/${encodeURIComponent(nofoName)}/approve`, {
-      method: "POST",
-      body: { corrections, notes, reviewId },
-      messageFrom: ["error", "message"],
-      discardBody: true,
-    });
-  }
-
-  async rejectReview(nofoName: string, reason: string, reviewId?: string): Promise<void> {
-    await this.request(`/admin/processing-reviews/${encodeURIComponent(nofoName)}/reject`, {
-      method: "POST",
-      body: { reason, reviewId },
-      messageFrom: ADMIN_MESSAGE,
-      discardBody: true,
-    });
-  }
-
-  async markNeedsReupload(nofoName: string, notes: string, reviewId?: string): Promise<void> {
-    await this.request(`/admin/processing-reviews/${encodeURIComponent(nofoName)}/needs-reupload`, {
-      method: "POST",
-      body: { notes, reviewId },
-      messageFrom: ADMIN_MESSAGE,
-      discardBody: true,
-    });
-  }
-
-  async getReuploadUrl(nofoName: string, fileType: string): Promise<{ signedUrl: string; objectKey: string }> {
-    return this.request("/admin/reupload-nofo", {
-      method: "POST",
-      body: { nofoName, fileType },
-      messageFrom: ADMIN_MESSAGE,
-    });
-  }
-
-  async reprocessNofo(nofoName: string): Promise<void> {
-    await this.request("/admin/reprocess-nofo", {
-      method: "POST",
-      body: { nofoName },
-      messageFrom: ADMIN_MESSAGE,
-      discardBody: true,
-    });
-  }
-
-  async getProcessingMetrics(): Promise<ProcessingMetrics> {
-    const data = await this.request<{ metrics: ProcessingMetrics }>("/admin/processing-metrics", {
-      messageFrom: ADMIN_MESSAGE,
-    });
-    return data.metrics;
   }
 
   async triggerAutomatedScraper() {

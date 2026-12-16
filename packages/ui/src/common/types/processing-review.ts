@@ -4,7 +4,7 @@ export interface ReviewItem {
   status: "pending_review" | "approved" | "rejected" | "failed" | "reprocessing" | "needs_reupload" | "superseded";
   created_at: string;
   retryCount: number;
-  source: "pipeline" | "dlq" | "duplicate" | "quality" | "verification";
+  source: "pipeline" | "dlq" | "scraper-dlq" | "html-conversion" | "duplicate" | "quality" | "verification";
   errorMessage: string | null;
   /** DLQ failures fold repeats into one row; absent on rows from before that. */
   failure_count?: number;

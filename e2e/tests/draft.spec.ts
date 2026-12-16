@@ -1,5 +1,5 @@
 /**
- * Journey 4: write a project narrative for the run's NOFO from project basics, questionnaire
+ * Journey 4: write a project narrative for the run's grant from project basics, questionnaire
  * answers and additional context, then export it as Word and PDF. The writer skips sections it has
  * no material for, so a skipped section must say what to add, and must stay out of the export.
  * Sections and exports are checked by structure only.
@@ -55,9 +55,9 @@ async function docxParagraphs(file: string): Promise<string[]> {
 
 test("drafts the sections it has material for and exports the application as Word and PDF", async ({ page }, testInfo) => {
   test.setTimeout(30 * 60_000);
-  const { nofoName, narrativeSections } = runInfo();
+  const { grantName, narrativeSections } = runInfo();
 
-  draftId = await startApplication(page, nofoName);
+  draftId = await startApplication(page, grantName);
   await fillToAdditionalInformation(page, { material: true });
 
   const picker = await applicationPicker(page);

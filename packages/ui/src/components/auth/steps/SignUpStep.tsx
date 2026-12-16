@@ -1,10 +1,11 @@
 import type { FormEvent, ReactNode } from "react";
-import { Button, Form, Spinner } from "react-bootstrap";
+import { Button, Form } from "react-bootstrap";
 import PasswordRequirementsList from "../PasswordRequirementsList";
 import { PasswordRequirements } from "../auth-types";
 import { SINGLE_STATE, stateNameFromCode } from "../../../common/states";
 import StateField from "./StateField";
 import { signUpHandoffUrl, stateSiteFor } from "../../../common/state-sites";
+import AuthSubmitButton from "./AuthSubmitButton";
 
 interface SignUpStepProps {
   email: string;
@@ -152,21 +153,7 @@ export default function SignUpStep({
               Go to GrantWell {stateNameFromCode(stateSite.state)}
             </a>
           ) : (
-          <Button
-            variant="primary"
-            type="submit"
-            aria-disabled={loading || undefined}
-            className="gw-btn gw-btn--primary login-submit-button"
-          >
-            {loading ? (
-              <>
-                <Spinner animation="border" size="sm" aria-hidden="true" className="me-2" />
-                Creating account...
-              </>
-            ) : (
-              "Create account"
-            )}
-          </Button>
+          <AuthSubmitButton loading={loading} label="Create account" busyLabel="Creating account..." />
           )}
         </div>
       </Form>
@@ -177,7 +164,7 @@ export default function SignUpStep({
           type="button"
           onClick={onSwitchToSignIn}
           disabled={loading}
-          className="create-account-link create-account-link--inline"
+          className="create-account-link create-account-link--inline auth-link"
         >
           Sign in
         </Button>

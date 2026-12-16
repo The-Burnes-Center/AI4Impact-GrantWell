@@ -21,7 +21,7 @@ const user = (n: number): ManagedUser => ({
 const member = (n: number): ManagedUser => ({ ...user(n), email: `p${String(n).padStart(3, "0")}@example.org` });
 const members = (count: number) => Array.from({ length: count }, (_, i) => member(i + 1));
 const listed = (users: ManagedUser[], extra: Record<string, unknown> = {}) =>
-  json({ users, nextPaginationToken: null, pageSize: users.length, ...extra });
+  json({ users, ...extra });
 
 function renderTab({ canAssignDeveloper = false, stateAdmin = "" } = {}) {
   const addNotification = vi.fn();
@@ -442,7 +442,7 @@ describe("UserManagementTab", () => {
   });
 
   it("shows Save only on a row you've changed, and no menu on your own row", async () => {
-    stubFetch({ [USERS]: json({ users: [user(0), user(1)], nextPaginationToken: null, pageSize: 25 }) });
+    stubFetch({ [USERS]: json({ users: [user(0), user(1)] }) });
     const { user: ui } = renderTab();
     await screen.findByText("person1@example.org");
 
@@ -457,7 +457,7 @@ describe("UserManagementTab", () => {
 
   it("moves focus to the role select once a save removes the Save button", async () => {
     stubFetch({
-      [USERS]: json({ users: [user(0), user(1)], nextPaginationToken: null, pageSize: 25 }),
+      [USERS]: json({ users: [user(0), user(1)] }),
       "PATCH /user-management/users/u1/roles": json({ username: "u1", roles: ["Admin"] }),
     });
     const { user: ui } = renderTab();
@@ -470,7 +470,7 @@ describe("UserManagementTab", () => {
   });
 
   it("closes a row menu on Tab and returns focus to its button", async () => {
-    stubFetch({ [USERS]: json({ users: [user(0), user(1)], nextPaginationToken: null, pageSize: 25 }) });
+    stubFetch({ [USERS]: json({ users: [user(0), user(1)] }) });
     const { user: ui } = renderTab();
     await screen.findByText("person1@example.org");
     const trigger = screen.getByRole("button", { name: "More actions for person1@example.org" });
@@ -486,7 +486,7 @@ describe("UserManagementTab", () => {
   });
 
   it("keeps Reset two-step verification and Delete in the row's menu, each behind its confirmation", async () => {
-    stubFetch({ [USERS]: json({ users: [user(0), user(1)], nextPaginationToken: null, pageSize: 25 }) });
+    stubFetch({ [USERS]: json({ users: [user(0), user(1)] }) });
     const { user: ui } = renderTab();
     await screen.findByText("person1@example.org");
 
@@ -504,7 +504,7 @@ describe("UserManagementTab", () => {
   });
 
   it("names a bad email in text tied to the field, and says so when Add user is pressed empty", async () => {
-    const net = stubFetch({ [USERS]: json({ users: [user(1)], nextPaginationToken: null, pageSize: 25 }) });
+    const net = stubFetch({ [USERS]: json({ users: [user(1)] }) });
     const { user: ui } = renderTab();
     await screen.findByText("person1@example.org");
     const dialog = await openInvite(ui);
@@ -531,7 +531,7 @@ describe("UserManagementTab", () => {
     let release!: () => void;
     stubFetch({
       [USERS]: () => new Promise<Response>((resolve) => {
-        release = () => resolve(json({ users: [user(1)], nextPaginationToken: null, pageSize: 25 }));
+        release = () => resolve(json({ users: [user(1)] }));
       }),
     });
     renderTab();
@@ -548,7 +548,7 @@ describe("UserManagementTab", () => {
     const later = (body: unknown) => () =>
       new Promise<Response>((resolve) => replies.push(() => resolve(json(body))));
     stubFetch({
-      [USERS]: json({ users: [user(0), user(1)], nextPaginationToken: null, pageSize: 25 }),
+      [USERS]: json({ users: [user(0), user(1)] }),
       "PATCH /user-management/users/u1/roles": later({ username: "u1", roles: ["Admin"] }),
       "POST /user-management/users": later({}),
     });
@@ -575,7 +575,7 @@ describe("UserManagementTab", () => {
   });
 
   it("puts the users table in a named scroll region the keyboard can reach", async () => {
-    stubFetch({ [USERS]: json({ users: [user(1)], nextPaginationToken: null, pageSize: 25 }) });
+    stubFetch({ [USERS]: json({ users: [user(1)] }) });
     renderTab();
     await screen.findByText("person1@example.org");
     const region = screen.getByRole("region", { name: /^Users table/ });

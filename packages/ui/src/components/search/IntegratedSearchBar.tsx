@@ -18,13 +18,12 @@ const SEARCH_TIPS = [
 ];
 
 const IntegratedSearchBar: React.FC<IntegratedSearchBarProps> = ({
-  onSelectDocument,
+  onClear,
   isLoading,
   searchTerm: externalSearchTerm,
   onSearchTermChange,
   onSearch,
   isSearching = false,
-  onClearSearch,
   onSearchPendingChange,
   searchPlaceholder,
 }) => {
@@ -97,10 +96,9 @@ const IntegratedSearchBar: React.FC<IntegratedSearchBarProps> = ({
     setSearchTerm("");
     lastSubmittedQuery.current = "";
     onSearchPendingChange?.(false);
-    onSelectDocument(null);
-    onClearSearch?.();
+    onClear();
     inputRef.current?.focus();
-  }, [onSelectDocument, setSearchTerm, onClearSearch, onSearchPendingChange]);
+  }, [onClear, setSearchTerm, onSearchPendingChange]);
 
   const handleInputChange = useCallback(
     (value: string) => {

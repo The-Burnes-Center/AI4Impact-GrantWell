@@ -7,9 +7,10 @@ export interface RowAction {
   icon: React.ReactNode;
   onSelect: () => void;
   danger?: boolean;
+  title?: string;
 }
 
-// Portalled to document.body like GrantActionsDropdown: the table's scroll container would clip it.
+// Portalled to document.body: the table's scroll container would clip an absolutely positioned menu.
 type MenuPosition = { right: number; top?: number; bottom?: number };
 
 const MENU_GAP = 4;
@@ -26,11 +27,13 @@ function menuPositionFor(trigger: HTMLElement): MenuPosition {
 
 export default function RowActionsMenu({
   label,
+  menuLabel = label,
   actions,
   disabled = false,
 }: {
   /** Names the row, e.g. "More actions for a@example.org". */
   label: string;
+  menuLabel?: string;
   actions: RowAction[];
   disabled?: boolean;
 }) {
@@ -137,7 +140,7 @@ export default function RowActionsMenu({
             style={{ right: position.right, top: position.top, bottom: position.bottom }}
             role="menu"
             tabIndex={-1}
-            aria-label={label}
+            aria-label={menuLabel}
             onKeyDown={handleMenuKeyDown}
             onBlur={handleMenuBlur}
           >
@@ -152,6 +155,7 @@ export default function RowActionsMenu({
                 className={`dropdown-menu-item${action.danger ? " delete-item" : ""}`}
                 role="menuitem"
                 tabIndex={-1}
+                title={action.title}
               >
                 <span className="menu-icon" aria-hidden="true">{action.icon}</span>
                 <span>{action.label}</span>

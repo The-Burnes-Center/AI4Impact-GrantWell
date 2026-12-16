@@ -1,5 +1,6 @@
 import type { FormEvent, ReactNode } from "react";
-import { Button, Form, Spinner } from "react-bootstrap";
+import { Button, Form } from "react-bootstrap";
+import AuthSubmitButton from "./AuthSubmitButton";
 
 interface SignInStepProps {
   email: string;
@@ -94,22 +95,7 @@ export default function SignInStep({
         </div>
         {turnstile}
         <div className="login-form-actions">
-          <Button
-            variant="primary"
-            type="submit"
-            aria-disabled={loading || undefined}
-            className="gw-btn gw-btn--primary login-submit-button"
-            aria-busy={loading}
-          >
-            {loading ? (
-              <>
-                <Spinner animation="border" size="sm" aria-hidden="true" className="me-2" />
-                Signing in...
-              </>
-            ) : (
-              "Sign in"
-            )}
-          </Button>
+          <AuthSubmitButton loading={loading} label="Sign in" busyLabel="Signing in..." />
         </div>
       </Form>
       <div className="login-form-footer login-form-footer--center">
@@ -118,7 +104,7 @@ export default function SignInStep({
           type="button"
           onClick={onSwitchToSignUp}
           disabled={loading}
-          className="create-account-link"
+          className="create-account-link auth-link"
         >
           New user? Create an account
         </Button>

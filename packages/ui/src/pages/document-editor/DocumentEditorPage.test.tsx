@@ -6,7 +6,6 @@ import { renderApp } from "../../test/render";
 import App from "../../App";
 import DocumentEditor from "./DocumentEditorPage";
 
-vi.mock("../../components/navigation/UnifiedNavigation", () => ({ default: (): null => null }));
 vi.mock("../../common/helpers/recently-viewed-nofos", () => ({
   addToRecentlyViewed: vi.fn(),
   fetchRecentlyViewed: async (): Promise<never[]> => [],

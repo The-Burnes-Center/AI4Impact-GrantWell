@@ -102,7 +102,7 @@ describe("DocEditorSessions table semantics", () => {
   });
 
   it("offers New application in the empty list, as in the page header", async () => {
-    stubFetch({ "POST /user-draft": json([]), "GET /application-outcomes": json({ outcomes: [] }), "GET /s3-nofo-bucket-data": json({ nofoData: [] }) });
+    stubFetch({ "POST /user-draft": json([]), "GET /application-outcomes": json({ outcomes: [] }), "GET /s3-nofo-bucket-data": json({ nofoData: [] }), "GET /user-profile/recently-viewed": json({ items: [] }) });
     const { user } = renderApp(
       <NotificationProvider>
         <DocEditorSessions documentIdentifier={null} />
@@ -111,6 +111,21 @@ describe("DocEditorSessions table semantics", () => {
     const empty = (await screen.findByText("No applications", { selector: "p" })).closest("td")!;
     await user.click(within(empty).getByRole("button", { name: "Create new application" }));
     expect(await screen.findByRole("dialog", { name: "Start a new application" })).toBeInTheDocument();
+  });
+
+  it("selects all applications on the current page only", async () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({ ...drafts[0], sessionId: `d${i}`, title: `Plan ${i + 1}`, lastModified: new Date(Date.UTC(2026, 9, 25 - i)).toISOString() }));
+    stubFetch({ "POST /user-draft": json(many), "GET /application-outcomes": json({ outcomes: [] }) });
+    const { user } = renderApp(
+      <NotificationProvider>
+        <DocEditorSessions documentIdentifier={null} />
+      </NotificationProvider>
+    );
+    await rowFor("Plan 1");
+    await user.click(screen.getByRole("checkbox", { name: "Select all applications" }));
+    expect(screen.getByRole("button", { name: "Delete 20 selected applications" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Next page" }));
+    expect(screen.getByRole("checkbox", { name: "Select all applications" })).not.toBeChecked();
   });
 
   it("puts the shown range in a status region so a page change is announced", async () => {

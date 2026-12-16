@@ -2,10 +2,16 @@ import { Utils } from "../utils";
 import { AppConfig } from "../types/app";
 import type { NumberedQuestion, ProjectBasicsData, QuestionnaireAnswer, RawDraftRecord } from "../types/document";
 import { apiFetch } from "../session-ended";
-import { ACCESS_DENIED_EVENT } from "../access-denied";
 import { DailyLimitError, dailyLimitError } from "./daily-limit";
 import { GrantInReviewError, grantInReviewError } from "./grant-in-review";
-import { refusalMessage, requestJson } from "./request";
+import { bodyMessage, readBody, refusalMessage, requestJson } from "./request";
+
+/** The draft handler answers a failure with `{ error }`; older ones sent `{ message }`. */
+const SERVER_MESSAGE = ['error', 'message'] as const;
+
+async function failureText(response: Response): Promise<string> {
+  return bodyMessage(await readBody(response), SERVER_MESSAGE) ?? `HTTP ${response.status}`;
+}
 import type { SectionRef } from "../helpers/application-sections";
 
 /** A draft start refused because additional information or an answer is too long; the message says which. */
@@ -65,6 +71,8 @@ function draftStartRefusal(status: number, body: unknown): Error | null {
 }
 
 export interface DraftExport {
+  /** The grant the application is for; the server records the download against it. */
+  documentIdentifier?: string;
   title?: string;
   grantName?: string;
   projectBasics?: ProjectBasicsData;
@@ -78,6 +86,7 @@ function exportBody(draftData: DraftExport) {
     draftData: {
       title: draftData.title || 'Grant application',
       grantName: draftData.grantName,
+      documentIdentifier: draftData.documentIdentifier,
       projectBasics: draftData.projectBasics || {},
       sections: draftData.sections || {},
       sectionOrder: draftData.sectionOrder,
@@ -102,9 +111,8 @@ async function exportFile(response: Response, what: string): Promise<Blob> {
   return response.blob();
 }
 
-const toListItem = (draft: RawDraftRecord, userId: string): DocumentDraft => ({
+const toListItem = (draft: RawDraftRecord): DocumentDraft => ({
   sessionId: draft.sessionId,
-  userId,
   title: draft.title || '',
   documentIdentifier: draft.documentIdentifier || '',
   status: (draft.status || 'project_basics') as DraftStatus,
@@ -160,7 +168,6 @@ export interface UploadedFileMeta {
 
 export interface DocumentDraft {
   sessionId: string;
-  userId: string;
   title: string;
   documentIdentifier: string;
   status?: DraftStatus;
@@ -282,7 +289,6 @@ export class DraftsClient {
       body: {
         operation: 'add_draft',
         session_id: draft.sessionId,
-        user_id: draft.userId,
         title: draft.title,
         document_identifier: draft.documentIdentifier,
         sections: draft.sections || {},
@@ -297,10 +303,9 @@ export class DraftsClient {
     });
   }
 
-  private mapDraft(sessionId: string, userId: string, row: Record<string, unknown>): DocumentDraft {
+  private mapDraft(sessionId: string, row: Record<string, unknown>): DocumentDraft {
     return {
       sessionId,
-      userId,
       title: (row.title as string) || '',
       documentIdentifier: (row.document_identifier as string) || '',
       status: ((row.status as DraftStatus) || 'project_basics'),
@@ -322,7 +327,7 @@ export class DraftsClient {
   }
 
   /** Single-shot read; null when there is no such row. See waitForDraft. */
-  async getDraft(params: { sessionId: string; userId: string }): Promise<DocumentDraft | null> {
+  async getDraft(params: { sessionId: string }): Promise<DocumentDraft | null> {
     const auth = await Utils.authenticate();
     const response = await apiFetch(this.API + '/user-draft', {
       method: 'POST',
@@ -333,38 +338,28 @@ export class DraftsClient {
       body: JSON.stringify({
         operation: 'get_draft',
         session_id: params.sessionId,
-        user_id: params.userId,
       }),
     });
 
     if (response.status === 404) return null;
 
     if (response.status !== 200) {
-      let detail = `HTTP ${response.status}`;
-      try {
-        detail = JSON.stringify(await response.json());
-      } catch {
-        /* non-JSON error body */
-      }
-      throw new Error(`Failed to fetch draft: ${detail}`);
+      throw new Error(`Failed to fetch draft: ${await failureText(response)}`);
     }
 
     const output = await response.json();
 
-    // A missing row comes back as 200 with an empty object, or as a
-    // "No record found" string from the older handler.
-    if (!output || typeof output === 'string' || Object.keys(output).length === 0) {
+    if (!output || Object.keys(output).length === 0) {
       return null;
     }
 
-    return this.mapDraft(params.sessionId, params.userId, output);
+    return this.mapDraft(params.sessionId, output);
   }
 
   /** Polls until the row exists, for the window where the generation fan-out
    *  has not written it yet. */
   async waitForDraft(params: {
     sessionId: string;
-    userId: string;
     onProgress?: (message: string, attempt: number, maxAttempts: number) => void;
     maxAttempts?: number;
     intervalMs?: number;
@@ -410,7 +405,6 @@ export class DraftsClient {
     return {
       operation: 'update_draft',
       session_id: draft.sessionId,
-      user_id: draft.userId,
       title: draft.title,
       document_identifier: draft.documentIdentifier,
       sections: draft.sections || {},
@@ -447,7 +441,7 @@ export class DraftsClient {
       try {
         const conflict = await response.json();
         if (conflict?.current) {
-          remote = this.mapDraft(draft.sessionId, draft.userId, conflict.current);
+          remote = this.mapDraft(draft.sessionId, conflict.current);
         }
       } catch {
         /* fall through with remote=null; caller will re-read */
@@ -456,18 +450,12 @@ export class DraftsClient {
     }
 
     if (response.status === 413) {
-      const body = await response.json().catch((): null => null);
-      throw new Error(body?.message || 'This application is too large to save. Shorten a long section and try again.');
+      const body = await readBody(response);
+      throw new Error(bodyMessage(body, ['message', 'error']) || 'This application is too large to save. Shorten a long section and try again.');
     }
 
     if (response.status !== 200) {
-      let detail = `HTTP ${response.status}`;
-      try {
-        detail = JSON.stringify(await response.json());
-      } catch {
-        /* non-JSON error body */
-      }
-      throw new Error(`Failed to save draft: ${detail}`);
+      throw new Error(`Failed to save draft: ${await failureText(response)}`);
     }
 
     const data = await response.json();
@@ -534,7 +522,7 @@ export class DraftsClient {
         if (status === 409 && error === 'ai_text_changed') return new AiTextChangedError();
         if (status === 409 && error === 'conflict') {
           const current = (data as { current?: Record<string, unknown> }).current;
-          return new DraftConflictError(current ? this.mapDraft(String(body.session_id ?? ''), '', current) : null);
+          return new DraftConflictError(current ? this.mapDraft(String(body.session_id ?? ''), current) : null);
         }
         return null;
       },
@@ -593,7 +581,7 @@ export class DraftsClient {
       'switch the text'
     );
     const aiSwap = asAiSwap(data?.aiSwap) ?? asAiSwap(data?.draft?.aiSwap ?? data?.draft?.ai_swap) ?? {};
-    const draft = this.mapDraft(params.sessionId, '', data?.draft ?? {});
+    const draft = this.mapDraft(params.sessionId, data?.draft ?? {});
     const rev = typeof data?.rev === 'number' ? data.rev : draft.rev;
     return { draft: { ...draft, rev, aiSwap }, rev, aiSwap };
   }
@@ -624,7 +612,7 @@ export class DraftsClient {
     );
   }
 
-  async deleteDraft(sessionId: string, userId: string) {
+  async deleteDraft(sessionId: string) {
     try {
       const auth = await Utils.authenticate();
       const response = await apiFetch(this.API + '/user-draft', {
@@ -636,12 +624,11 @@ export class DraftsClient {
         body: JSON.stringify({
           operation: 'delete_draft',
           session_id: sessionId,
-          user_id: userId
         })
       });
 
       if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
+        throw new Error(await failureText(response));
       }
 
       const contentType = response.headers.get("content-type");
@@ -662,7 +649,7 @@ export class DraftsClient {
     }
   }
 
-  async getDrafts(userId: string, documentIdentifier?: string | null, all: boolean = false): Promise<DocumentDraft[]> {
+  async getDrafts(documentIdentifier?: string | null, all: boolean = false): Promise<DocumentDraft[]> {
     try {
       const auth = await Utils.authenticate();
       const response = await apiFetch(this.API + '/user-draft', {
@@ -673,46 +660,27 @@ export class DraftsClient {
         },
         body: JSON.stringify({
           operation: all ? 'list_all_drafts_by_user_id' : 'list_drafts_by_user_id',
-          user_id: userId,
           document_identifier: documentIdentifier || undefined
         })
       });
 
+      if (response.status !== 200) {
+        throw new Error(`Failed to fetch drafts: ${await failureText(response)}`);
+      }
+
       const data = await response.json();
 
-      if (response.status !== 200) {
-        const errorMessage = data.error || data.body || 'Unknown error';
-        console.error('Draft API Error:', {
-          status: response.status,
-          data: data
-        });
-        throw new Error(`Failed to fetch drafts: ${errorMessage}`);
+      if (!Array.isArray(data)) {
+        throw new Error('Invalid response format: expected a list of drafts');
       }
-
-      if (Array.isArray(data)) {
-        return data.map((draft: RawDraftRecord) => toListItem(draft, userId));
-      }
-
-      if (data.body) {
-        const drafts = typeof data.body === 'string' ? JSON.parse(data.body) : data.body;
-        if (!Array.isArray(drafts)) {
-          console.error('Invalid drafts format');
-          throw new Error('Invalid response format: body is not an array');
-        }
-        return drafts.map((draft: RawDraftRecord) => toListItem(draft, userId));
-      }
-
-      throw new Error('Invalid response format: missing body');
+      return data.map(toListItem);
     } catch (error) {
       console.error('Error in getDrafts:', error);
       throw error;
     }
   }
 
-  private postDraftGeneration(
-    params: DraftGenerationRequest & { sectionIds?: string[] },
-    announceAccessDenied: boolean
-  ): Promise<{ jobId: string }> {
+  private postDraftGeneration(params: DraftGenerationRequest & { sectionIds?: string[] }): Promise<{ jobId: string }> {
     return requestJson(this.API + '/draft-generation', {
       method: 'POST',
       bearer: true,
@@ -729,12 +697,7 @@ export class DraftsClient {
         sectionIds: params.sectionIds,
         documentKeys: params.documentKeys ?? null,
       },
-      refusal: (status, body) => {
-        if (announceAccessDenied && status === 403 && (body as { error?: unknown } | null)?.error === 'ACCESS_DENIED_STATE') {
-          window.dispatchEvent(new CustomEvent(ACCESS_DENIED_EVENT, { detail: body }));
-        }
-        return draftStartRefusal(status, body);
-      },
+      refusal: draftStartRefusal,
       messageFrom: ['error'],
       fallback: 'Failed to start draft generation',
     });
@@ -742,7 +705,7 @@ export class DraftsClient {
 
   /** Starts a draft generation job and returns its jobId without waiting for it. */
   async startDraftGeneration(params: DraftGenerationRequest): Promise<string> {
-    return (await this.postDraftGeneration(params, false)).jobId;
+    return (await this.postDraftGeneration(params)).jobId;
   }
 
   /** Writes the application's sections, or only `sectionIds`, and polls the job until it finishes. */
@@ -753,7 +716,7 @@ export class DraftsClient {
     onJobUpdate?: (jobStatus: DraftJobStatus) => void;
   }): Promise<{ jobId: string; sections: Record<string, string> }> {
     const { onProgress, onJobUpdate, ...request } = params;
-    const { jobId } = await this.postDraftGeneration(request, true);
+    const { jobId } = await this.postDraftGeneration(request);
     const auth = await Utils.authenticate();
 
     let pollCount = 0;
@@ -850,19 +813,5 @@ export class DraftsClient {
       );
     }
     return data.jobId as string;
-  }
-
-  /** A tagged PDF in one request; API Gateway decodes the base64 body. */
-  async generatePDF(draftData: DraftExport): Promise<Blob> {
-    const auth = await Utils.authenticate();
-    const response = await apiFetch(this.API + '/generate-pdf', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + auth,
-      },
-      body: JSON.stringify(exportBody(draftData)),
-    });
-    return exportFile(response, 'PDF');
   }
 }

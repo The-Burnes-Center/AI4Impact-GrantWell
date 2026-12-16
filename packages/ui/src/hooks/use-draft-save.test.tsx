@@ -52,6 +52,7 @@ describe("useDraftSave exit save", () => {
 
     expect(net.to("POST /user-draft")).toHaveLength(1);
     expect(net.last("POST /user-draft").headers.get("Authorization")).toBe(`Bearer ${token}`);
+    expect(net.last("POST /user-draft").body).not.toHaveProperty("user_id");
   });
 
   it("makes the exit save conditional on the last known revision", async () => {
@@ -60,7 +61,7 @@ describe("useDraftSave exit save", () => {
     render();
     await waitFor(() => expect(auth.fetchAuthSession).toHaveBeenCalled());
 
-    act(() => hook!.setBaseline({ sessionId: "s1", userId: "u", title: "T", documentIdentifier: "Grant A/", sections: { a: "kept" }, rev: 7 }));
+    act(() => hook!.setBaseline({ sessionId: "s1", title: "T", documentIdentifier: "Grant A/", sections: { a: "kept" }, rev: 7 }));
     act(() => {
       void hook!.saveFields({ sections: { a: "kept", b: "typed" } }, { changedSections: ["b"] });
     });
@@ -76,7 +77,7 @@ describe("useDraftSave exit save", () => {
     await waitFor(() => expect(auth.fetchAuthSession).toHaveBeenCalled());
 
     act(() =>
-      hook!.setBaseline({ sessionId: "s1", userId: "u", title: "T", documentIdentifier: "Grant A/", sections: { a: "server a", b: "server b" }, rev: 7 })
+      hook!.setBaseline({ sessionId: "s1", title: "T", documentIdentifier: "Grant A/", sections: { a: "server a", b: "server b" }, rev: 7 })
     );
     await act(() => hook!.saveFields({ sections: { a: "stale a", b: "mine" } }, { changedSections: ["b"], immediate: true }));
 
@@ -101,7 +102,7 @@ describe("useDraftSave exit save", () => {
     const { unmount } = render();
     await waitFor(() => expect(auth.fetchAuthSession).toHaveBeenCalled());
 
-    act(() => hook!.setBaseline({ sessionId: "s1", userId: "u", title: "T", documentIdentifier: "Grant A/", sections: { a: "kept" }, rev: 7 }));
+    act(() => hook!.setBaseline({ sessionId: "s1", title: "T", documentIdentifier: "Grant A/", sections: { a: "kept" }, rev: 7 }));
     act(() => {
       void hook!.saveFields({ sections: { a: "first" } }, { changedSections: ["a"], immediate: true });
     });
@@ -133,7 +134,7 @@ describe("useDraftSave exit save", () => {
     const { unmount } = render();
     await waitFor(() => expect(auth.fetchAuthSession).toHaveBeenCalled());
 
-    act(() => hook!.setBaseline({ sessionId: "s1", userId: "u", title: "T", documentIdentifier: "Grant A/", sections: { a: "kept", b: "server b" }, rev: 7 }));
+    act(() => hook!.setBaseline({ sessionId: "s1", title: "T", documentIdentifier: "Grant A/", sections: { a: "kept", b: "server b" }, rev: 7 }));
     act(() => {
       void hook!.saveFields({ sections: { a: "kept", b: "mine" } }, { changedSections: ["b"] });
     });

@@ -34,9 +34,9 @@ Import each from its file; there is no barrel file.
 
 ### Button
 
-A thin wrapper over `gw-btn`. `variant`: `primary` (default), `secondary`, `danger`, `ghost` (renders
-as secondary); `size="sm"` adds `gw-btn--slim`; `fullWidth`; `loading` shows dots and ignores clicks
-but stays focusable (`aria-disabled`).
+A thin wrapper over `gw-btn`. `variant`: `primary` (default), `secondary`, `danger`; `size="sm"` adds
+`gw-btn--slim`; `fullWidth`; `loading` shows dots and ignores clicks but stays focusable
+(`aria-disabled`).
 
 ```tsx
 <Button onClick={save}>Save</Button>

@@ -86,13 +86,13 @@ export async function signIn(page: Page, isRetry: boolean): Promise<void> {
   await expect(page).toHaveURL(/\/home/);
 }
 
-/** From /home: finds the NOFO in the grants table, selects it and returns its action bar. */
-export async function selectNofo(page: Page, nofoName: string) {
+/** From /home: finds the grant in the grants table, selects it and returns its action bar. */
+export async function selectGrant(page: Page, grantName: string) {
   await page.goto("/home");
-  await page.locator("#grant-search-input").fill(nofoName);
+  await page.locator("#grant-search-input").fill(grantName);
   const table = page.getByRole("table", { name: "Grants" });
-  await table.getByRole("button", { name: `Select ${nofoName}`, exact: true }).click();
-  const actions = page.getByRole("group", { name: `Actions for ${nofoName}` });
+  await table.getByRole("button", { name: `Select ${grantName}`, exact: true }).click();
+  const actions = page.getByRole("group", { name: `Actions for ${grantName}` });
   await expect(actions).toBeVisible();
   return actions;
 }
@@ -109,9 +109,9 @@ const PROJECT_BASICS: Record<string, string> = {
   contactEmail: USER_EMAIL,
 };
 
-/** From /home: starts a new application for the NOFO and returns its session id, on Project basics. */
-export async function startApplication(page: Page, nofoName: string): Promise<string> {
-  const actions = await selectNofo(page, nofoName);
+/** From /home: starts a new application for the grant and returns its session id, on Project basics. */
+export async function startApplication(page: Page, grantName: string): Promise<string> {
+  const actions = await selectGrant(page, grantName);
   await actions.getByRole("button", { name: "Write application", exact: true }).click();
   await page.getByRole("button", { name: "Get started" }).click();
   await expect(page).toHaveURL(/\/document-editor\/[0-9a-f-]{36}\?.*step=projectBasics/);

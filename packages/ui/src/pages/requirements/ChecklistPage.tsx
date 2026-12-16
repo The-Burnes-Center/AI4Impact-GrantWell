@@ -7,15 +7,17 @@ import { EMPTY_TAB, requirementsMarkdown, type TabText } from "./requirements-ma
 import { LuUser, LuFileText, LuList, LuClock, LuInfo } from "react-icons/lu";
 import { useApiClient } from "../../hooks/use-api-client";
 import { useInert } from "../../hooks/use-inert";
-import UnifiedNavigation from "../../components/navigation/UnifiedNavigation";
+import { useRegisterNavigation } from "../../components/navigation/navigation-context";
 import HelpModal from "./components/HelpModal";
 import PageMessage from "../../components/common/PageMessage";
 import GrantHeader, { type GrantFacts } from "../../components/common/GrantHeader";
-import type { RawNOFOData } from "../../common/types/document";
 import { GrantInReviewError } from "../../common/api-client/grant-in-review";
+import { AccessDeniedError } from "../../common/api-client/request";
+import { listedGrantFacts, summaryGrantFacts } from "../../common/api-client/grants-client";
 import { grantParam } from "../../common/grant-pdf";
 import { nextTabKey } from "../../common/tab-keys";
 import "../../styles/checklists.css";
+import { STORAGE_KEYS } from "../../common/storage-keys";
 
 function RequirementsList({ text, grant }: { text: TabText; grant?: string }) {
   const plugins = React.useMemo(() => (text.citations.length ? [remarkCitationMarkers(text.citations)] : []), [text.citations]);
@@ -51,6 +53,7 @@ const ChecklistPage: React.FC = () => {
   const { documentIdentifier } = useParams<{ documentIdentifier: string }>();
   const [searchParams] = useSearchParams();
   const folderParam = grantParam(searchParams) ?? documentIdentifier;
+  useRegisterNavigation({ documentIdentifier: folderParam });
   const apiClient = useApiClient();
 
   const [llmData, setLlmData] = useState<LlmData>({ grantName: "", eligibility: EMPTY_TAB, documents: EMPTY_TAB, narrative: EMPTY_TAB, deadlines: EMPTY_TAB });
@@ -65,7 +68,7 @@ const ChecklistPage: React.FC = () => {
   const inertMainRef = useInert<HTMLDivElement>(showHelp);
 
   useEffect(() => {
-    if (!isLoading && !localStorage.getItem("checklistsHelpSeen")) {
+    if (!isLoading && !localStorage.getItem(STORAGE_KEYS.checklistsHelpSeen)) {
       setShowHelp(true);
     }
   }, [isLoading]);
@@ -80,10 +83,9 @@ const ChecklistPage: React.FC = () => {
 
     // The summary answers 403 for a grant with no metadata row, and an admin gets a 500 when its files are gone.
     const grantIsMissing = async (err: unknown) => {
-      if ((err as { status?: number })?.status === 404 || (err as Error)?.message === "ACCESS_DENIED_STATE") return true;
+      if (err instanceof AccessDeniedError || (err as { status?: number })?.status === 404) return true;
       try {
-        const nofoResult = await apiClient.landingPage.getNOFOs();
-        return Array.isArray(nofoResult?.nofoData) && !nofoResult.nofoData.some((n: { name: string }) => n.name === documentIdentifier);
+        return !(await apiClient.grants.getGrants()).some((n) => n.name === documentIdentifier);
       } catch {
         return false;
       }
@@ -91,17 +93,17 @@ const ChecklistPage: React.FC = () => {
 
     const fetchData = async () => {
       try {
-        const result = await apiClient.landingPage.getNOFOSummary(documentIdentifier, { citations: true });
+        const result = await apiClient.grants.getNOFOSummary(documentIdentifier, { citations: true });
 
-        try {
-          const nofoResult = await apiClient.landingPage.getNOFOs();
-          if (nofoResult.nofoData) {
-            const match = nofoResult.nofoData.find((n: RawNOFOData) => n.name === documentIdentifier);
-            if (match) {
-              setGrantFacts({ grantType: match.grant_type, expirationDate: match.expiration_date, isRolling: match.is_rolling });
-            }
-          }
-        } catch { /* the facts are optional */ }
+        const facts = summaryGrantFacts(result);
+        if (facts) {
+          setGrantFacts(facts);
+        } else {
+          try {
+            const listed = listedGrantFacts(await apiClient.grants.getGrants(), documentIdentifier);
+            if (listed) setGrantFacts(listed);
+          } catch { /* the facts are optional */ }
+        }
 
         setLlmData({
           grantName: result.data.GrantName || "Grant",
@@ -155,7 +157,6 @@ const ChecklistPage: React.FC = () => {
 
   return (
     <div className="checklist-layout" style={{ flex: "1 0 auto" }}>
-      <UnifiedNavigation documentIdentifier={folderParam} />
 
       <div ref={inertMainRef} className="checklist-main" aria-hidden={showHelp}>
         <div className="checklist-main-container">

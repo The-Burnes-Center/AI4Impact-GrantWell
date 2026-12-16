@@ -6,12 +6,11 @@ import { Modal } from "../../../components/common/Modal";
 import { MAX_REVIEW_NOTE_CHARS } from "../../../common/helpers/user-documents";
 import "../../../styles/document-manager.css";
 import { errorMessage } from "../../../common/error-message";
+import { formatDate } from "../../../common/format-date";
 
 type View = "pending" | "decided";
 type Decision = { review: DocumentReview; decision: "approve" | "reject" };
 
-const formatDate = (value: string | null) =>
-  value ? new Date(value).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "";
 
 /** Users' "This is related" requests: approve to let the AI use the document for that grant, or reject. */
 export default function DocumentReviewsTab({ apiClient }: { apiClient: ApiClient }) {

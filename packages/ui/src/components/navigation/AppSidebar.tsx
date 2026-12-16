@@ -28,13 +28,10 @@ import { signOutAndLeave } from "../../common/sign-out";
 import { isPlainLeftClick } from "../../common/link-click";
 import { useBranding } from "../../common/branding";
 import FeedbackModal from "../common/FeedbackModal";
-import { useAdminCheck } from "../../hooks/use-admin-check";
+import { useIdentity } from "../../hooks/use-identity";
+import { useApiClient } from "../../hooks/use-api-client";
 import { useFocusTrap } from "../../hooks/use-focus-trap";
-import {
-  usesHeaderTabs,
-  NavigationRegistration,
-  useNavigationChrome,
-} from "./navigation-context";
+import { usesHeaderTabs, useNavigationChrome } from "./navigation-context";
 import { BrandLogo } from "../common/BrandLogo";
 import { CHROME } from "../../common/chrome";
 import { GovSeal } from "../common/GovIdentity";
@@ -149,7 +146,8 @@ export const AppSidebar: React.FC = () => {
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const chrome = useNavigationChrome();
-  const { isAdmin } = useAdminCheck();
+  const { isAdmin } = useIdentity();
+  const profile = useApiClient().userProfile;
   const branding = useBranding();
   const [isExpanded, setIsExpanded] = useState(true);
   const [showFeedback, setShowFeedback] = useState(false);
@@ -246,7 +244,7 @@ export const AppSidebar: React.FC = () => {
 
   const handleRequirementsNavigation = () => {
     if (!docId) return;
-    addToRecentlyViewed({ label: docId.replace("/", ""), value: docId });
+    addToRecentlyViewed(profile, { label: docId.replace("/", ""), value: docId });
     navigate(requirementsHref);
   };
 
@@ -624,24 +622,3 @@ export const AppSidebar: React.FC = () => {
     </>
   );
 };
-
-const UnifiedNavigation: React.FC<NavigationRegistration> = ({
-  documentIdentifier,
-  currentStep,
-  furthestStepIndex,
-  onNavigate,
-}) => {
-  const chrome = useNavigationChrome();
-  const register = chrome?.register;
-  const unregister = chrome?.unregister;
-
-  useEffect(() => {
-    register?.({ documentIdentifier, currentStep, furthestStepIndex, onNavigate });
-  }, [register, documentIdentifier, currentStep, furthestStepIndex, onNavigate]);
-
-  useEffect(() => () => unregister?.(), [unregister]);
-
-  return null;
-};
-
-export default UnifiedNavigation;

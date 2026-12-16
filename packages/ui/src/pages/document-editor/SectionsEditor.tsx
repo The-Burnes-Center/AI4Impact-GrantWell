@@ -1,6 +1,5 @@
 import React, { Suspense, lazy, useState, useEffect, useCallback, useRef } from "react";
 import { useApiClient } from "../../hooks/use-api-client";
-import { getCurrentUser } from "aws-amplify/auth";
 import { LuSave, LuChevronLeft, LuChevronRight, LuHistory } from "react-icons/lu";
 import SectionsSidebar from "./components/SectionsSidebar";
 import AddSectionForm from "./components/AddSectionForm";
@@ -155,7 +154,7 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
   const loadGrantSections = useCallback(async () => {
     if (!selectedNofo) return [];
     try {
-      const result = await apiClient.landingPage.getNOFOSummary(selectedNofo, { forApplication: true });
+      const result = await apiClient.grants.getNOFOSummary(selectedNofo, { forApplication: true });
       const inReview = result?.inReview === true;
       const list = grantSections(result?.data?.ProjectNarrativeSections);
       setHeldSectionIds(inReview ? new Set(list.map((section) => section.id)) : null);
@@ -175,8 +174,7 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
       let draft = null;
       try {
         if (sessionId) {
-          const username = (await getCurrentUser()).username;
-          draft = await apiClient.drafts.getDraft({ sessionId, userId: username });
+          draft = await apiClient.drafts.getDraft({ sessionId });
         }
       } catch (error) {
         console.error("Error loading draft sections from API:", error);
@@ -226,8 +224,7 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
   const finishGeneration = useCallback(
     async (job: Pick<DraftJobStatus, "sections" | "failedSections">) => {
       try {
-        const username = (await getCurrentUser()).username;
-        const draft = await apiClient.drafts.getDraft({ sessionId, userId: username });
+        const draft = await apiClient.drafts.getDraft({ sessionId });
         const resolved = resolveApplicationSections(
           grantSectionsRef.current,
           draft?.sections,
@@ -465,12 +462,11 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
       setCompletedSectionCount(0);
       setGenerationTotal(retrying.length);
 
-      const username = (await getCurrentUser()).username;
-      const currentDraft = await apiClient.drafts.getDraft({ sessionId, userId: username });
+      const currentDraft = await apiClient.drafts.getDraft({ sessionId });
       if (!currentDraft) throw new Error("No draft found");
 
       const { answers: questionnaireAnswers, questions } = await resolveQuestionnaire(
-        () => apiClient.landingPage.getNOFOQuestions(selectedNofo),
+        () => apiClient.grants.getNOFOQuestions(selectedNofo),
         currentDraft.questionnaire,
       );
 
@@ -518,8 +514,7 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
   /** After a restore the server's draft is the truth for every step, not just the sections. */
   const reloadAfterRestore = useCallback(
     async (restoredSections?: string[]) => {
-      const username = (await getCurrentUser()).username;
-      const draft = await apiClient.drafts.getDraft({ sessionId, userId: username });
+      const draft = await apiClient.drafts.getDraft({ sessionId });
       if (!draft) return null;
       replaceFromServer(draft);
       takeServerState(draft);

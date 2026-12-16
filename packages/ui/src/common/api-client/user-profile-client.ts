@@ -1,4 +1,5 @@
 import { AppConfig } from "../types/app";
+import type { GrantOption } from "../types/nofo";
 import { requestJson } from "./request";
 
 /** The user-profile function cuts longer department, organization and role values (MAX_FIELD). */
@@ -33,9 +34,7 @@ export type UserProfileInput = Pick<
 
 export type FormProfileInput = Pick<FormProfile, "applicantType" | "organization" | "jobTitle" | "locations">;
 
-export interface RecentlyViewedItem {
-  label: string;
-  value: string;
+export interface RecentlyViewedItem extends GrantOption {
   /** ISO-8601, except pre-sync rows which hold an already-formatted localized string. */
   lastViewed: string;
 }

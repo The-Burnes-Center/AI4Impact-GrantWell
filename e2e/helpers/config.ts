@@ -55,7 +55,7 @@ export function appConfig(): AppConfig {
 }
 
 export interface RunInfo {
-  nofoName: string;
+  grantName: string;
   narrativeSections: string[];
 }
 

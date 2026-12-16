@@ -1,5 +1,6 @@
-const PREFIX = "grantwell";
-const THEME_STORAGE_NAME = `${PREFIX}-theme`;
+import { STORAGE_KEYS } from "../storage-keys";
+
+const THEME_STORAGE_NAME = STORAGE_KEYS.theme;
 
 export type ThemeMode = "light" | "dark";
 

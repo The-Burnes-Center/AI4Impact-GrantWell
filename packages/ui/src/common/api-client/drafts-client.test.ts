@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { json, stubFetch } from "../../test/fetch-routes";
 import { testConfig } from "../../test/render";
 import { DraftsClient, InputTooLongError, NoMaterialError } from "./drafts-client";
+import { AccessDeniedError } from "./request";
+import { ACCESS_DENIED_EVENT } from "../access-denied";
 
 const DOCX = "POST /generate-docx";
 const PDF = "POST /generate-pdf";
@@ -22,6 +24,49 @@ describe("DraftsClient exports", () => {
 
     expect(net.to(DOCX).map((r) => (r.body as { includeContactDetails: boolean }).includeContactDetails)).toEqual([false, true]);
     expect(net.to(PDF).map((r) => (r.body as { includeContactDetails: boolean }).includeContactDetails)).toEqual([false, true]);
+  });
+
+  it("names the grant, so the download is recorded against it", async () => {
+    const net = stubFetch({
+      [DOCX]: () => new Response("docx", { status: 200 }),
+      [PDF]: () => json({ jobId: "job-1" }, 202),
+    });
+    await client().generateDOCX({ ...draft, documentIdentifier: "Bridge Grant" });
+    await client().startPdfExport({ ...draft, documentIdentifier: "Bridge Grant" });
+    for (const route of [DOCX, PDF]) {
+      expect((net.last(route).body as { draftData: { documentIdentifier?: string } }).draftData.documentIdentifier).toBe("Bridge Grant");
+    }
+  });
+});
+
+const DRAFT = "POST /user-draft";
+
+describe("DraftsClient requests name no user", () => {
+  it.each<[string, () => Promise<unknown>, Response]>([
+    ["getDraft", () => client().getDraft({ sessionId: "s1" }), json({ title: "A" })],
+    ["getDrafts", () => client().getDrafts("Grant A"), json([])],
+    ["deleteDraft", () => client().deleteDraft("s1"), json({ deleted: true })],
+    ["createDraft", () => client().createDraft({ sessionId: "s1", title: "A", documentIdentifier: "Grant A" }), json({})],
+    ["updateDraft", () => client().updateDraft({ sessionId: "s1", title: "A", documentIdentifier: "Grant A" }), json({})],
+  ])("%s sends no user_id; the server reads the caller from the token", async (_name, call, reply) => {
+    const net = stubFetch({ [DRAFT]: reply });
+    await call();
+    expect(net.last(DRAFT).body).not.toHaveProperty("user_id");
+  });
+});
+
+describe("DraftsClient.getDrafts", () => {
+  it("maps the listed drafts", async () => {
+    stubFetch({ [DRAFT]: json([{ sessionId: "s1", title: "A", documentIdentifier: "Grant A", status: "questionnaire", lastModified: "2026-12-15" }]) });
+    await expect(client().getDrafts()).resolves.toEqual([
+      { sessionId: "s1", title: "A", documentIdentifier: "Grant A", status: "questionnaire", lastModified: "2026-12-15" },
+    ]);
+  });
+
+  it("rejects a response that is not a list", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    stubFetch({ [DRAFT]: json({ body: "[]" }) });
+    await expect(client().getDrafts()).rejects.toThrow("expected a list of drafts");
   });
 });
 
@@ -73,6 +118,20 @@ describe("DraftsClient.startDraftGeneration", () => {
     await expect(started).rejects.toThrow(message);
   });
 
+  it("opens the access-denied dialog when the grant belongs to another state", async () => {
+    const denied = { error: "ACCESS_DENIED_STATE", message: "This grant belongs to another state." };
+    stubFetch({ [START]: json(denied, 403) });
+    const heard = vi.fn();
+    window.addEventListener(ACCESS_DENIED_EVENT, heard);
+    try {
+      const started = new DraftsClient(testConfig).startDraftGeneration({ documentIdentifier: "Grant A", sessionId: "s1" });
+      await expect(started).rejects.toBeInstanceOf(AccessDeniedError);
+      expect(heard).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener(ACCESS_DENIED_EVENT, heard);
+    }
+  });
+
   it("carries the API's message when there is nothing to write from", async () => {
     const message = "Add your project basics or answer some questions first; GrantWell needs something to write from.";
     stubFetch({ [START]: json({ error: "NO_MATERIAL", message }, 400) });
@@ -88,7 +147,7 @@ describe("DraftsClient.updateDraft", () => {
       "POST /user-draft": json({ error: "too_large", message: "This application is too large to save. Shorten a long section and try again." }, 413),
     });
     await expect(
-      client().updateDraft({ sessionId: "s1", userId: "u1", title: "", documentIdentifier: "Grant A", sections: {} })
+      client().updateDraft({ sessionId: "s1", title: "", documentIdentifier: "Grant A", sections: {} })
     ).rejects.toThrow("This application is too large to save. Shorten a long section and try again.");
   });
 });
@@ -96,7 +155,21 @@ describe("DraftsClient.updateDraft", () => {
 describe("DraftsClient.createDraft", () => {
   it("shows the server's message from an object body", async () => {
     stubFetch({ "POST /user-draft": json({ error: "Unauthorized: missing JWT claims" }, 401) });
-    await expect(client().createDraft({ sessionId: "d1", userId: "u1", title: "Application", documentIdentifier: "Bridge Grant/" }))
+    await expect(client().createDraft({ sessionId: "d1", title: "Application", documentIdentifier: "Bridge Grant/" }))
       .rejects.toThrow("Unauthorized: missing JWT claims");
+  });
+});
+
+describe("DraftsClient errors from the draft handler", () => {
+  it.each<[string, () => Promise<unknown>]>([
+    ["getDraft", () => client().getDraft({ sessionId: "s1" })],
+    ["getDrafts", () => client().getDrafts()],
+    ["deleteDraft", () => client().deleteDraft("s1")],
+    ["updateDraft", () => client().updateDraft({ sessionId: "s1", title: "A", documentIdentifier: "Grant A" })],
+    ["createDraft", () => client().createDraft({ sessionId: "s1", title: "A", documentIdentifier: "Grant A" })],
+  ])("%s shows the handler's { error } message", async (_name, call) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    stubFetch({ [DRAFT]: json({ error: "Draft not found for this user" }, 400) });
+    await expect(call()).rejects.toThrow("Draft not found for this user");
   });
 });

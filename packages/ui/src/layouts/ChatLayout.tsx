@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect } from "react";
-import UnifiedNavigation from "../components/navigation/UnifiedNavigation";
 import { useInert } from "../hooks/use-inert";
-import { useNavigationChrome } from "../components/navigation/navigation-context";
+import { useNavigationChrome, useRegisterNavigation } from "../components/navigation/navigation-context";
 
 const DRAWER_NAVBAR_HEIGHT = 60;
 
@@ -75,6 +74,7 @@ export default function ChatLayout({
   modalOpen = false,
 }: ChatLayoutProps) {
   const { width: viewportWidth, height: viewportHeight } = useViewportSize();
+  useRegisterNavigation({ documentIdentifier });
   const isNarrowViewport = viewportWidth <= 320;
   // Callers render their modals as siblings of this layout, so everything the
   // layout owns is background while one is open.
@@ -108,8 +108,6 @@ export default function ChatLayout({
           minHeight: 0,
         }}
       >
-        <UnifiedNavigation documentIdentifier={documentIdentifier} />
-
         <div
           style={{
             flex: 1,

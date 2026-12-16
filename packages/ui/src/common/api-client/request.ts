@@ -1,5 +1,6 @@
 import { Utils } from "../utils";
 import { apiFetch } from "../session-ended";
+import { ACCESS_DENIED_EVENT } from "../access-denied";
 
 type ErrorField = "message" | "error";
 
@@ -11,6 +12,24 @@ export class ApiError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+/** A 403 ACCESS_DENIED_STATE: the grant belongs to another state; `body` is what the access-denied dialog shows. */
+export class AccessDeniedError extends ApiError {
+  readonly body: unknown;
+
+  constructor(message: string, body: unknown) {
+    super(message, 403);
+    this.name = "AccessDeniedError";
+    this.body = body;
+  }
+}
+
+/** Raises the access-denied dialog and returns its error for a 403 ACCESS_DENIED_STATE, else null. */
+export function accessDeniedError(status: number, body: unknown): AccessDeniedError | null {
+  if (status !== 403 || (body as { error?: unknown } | null)?.error !== "ACCESS_DENIED_STATE") return null;
+  window.dispatchEvent(new CustomEvent(ACCESS_DENIED_EVENT, { detail: body }));
+  return new AccessDeniedError(bodyMessage(body, ["message"]) ?? "This grant is not available to you.", body);
 }
 
 /** The parsed JSON body, or null when there is none (a gateway may answer with HTML). */
@@ -52,9 +71,13 @@ export interface JsonRequest {
   refusal?: (status: number, body: unknown) => Error | null;
   /** Resolves without reading a success body. */
   discardBody?: boolean;
+  signal?: AbortSignal;
 }
 
-/** An authenticated API call that returns the parsed JSON body, or throws the server's message. */
+/**
+ * An authenticated API call that returns the parsed JSON body, or throws the server's message.
+ * Every 403 ACCESS_DENIED_STATE raises the access-denied dialog and throws AccessDeniedError.
+ */
 export async function requestJson<T>(url: string | URL, request: JsonRequest = {}): Promise<T> {
   const token = await Utils.authenticate();
   const headers: Record<string, string> = request.noContentType ? {} : { "Content-Type": "application/json" };
@@ -63,11 +86,12 @@ export async function requestJson<T>(url: string | URL, request: JsonRequest = {
     method: request.method ?? "GET",
     headers,
     ...(request.body !== undefined && { body: JSON.stringify(request.body) }),
+    ...(request.signal && { signal: request.signal }),
   });
   const ok = request.expectStatus === undefined ? response.ok : response.status === request.expectStatus;
   if (!ok) {
     const body = await readBody(response);
-    const refused = request.refusal?.(response.status, body);
+    const refused = accessDeniedError(response.status, body) ?? request.refusal?.(response.status, body);
     if (refused) throw refused;
     const fallback = request.fallback ?? ((status: number) => `Error: ${status}`);
     throw new ApiError(

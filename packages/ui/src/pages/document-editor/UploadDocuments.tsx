@@ -62,10 +62,7 @@ const UploadDocuments: React.FC<UploadDocumentsProps> = ({
 
         if (sessionId && user.username) {
           try {
-            const draft = await apiClient.drafts.getDraft({
-              sessionId,
-              userId: user.username,
-            });
+            const draft = await apiClient.drafts.getDraft({ sessionId });
             if (draft?.sections && Object.keys(draft.sections).length > 0) {
               setHasExistingDraft(true);
             }
@@ -106,7 +103,7 @@ const UploadDocuments: React.FC<UploadDocumentsProps> = ({
 
   const grantListsNoSections = async (nofo: string) => {
     try {
-      const summary = await apiClient.landingPage.getNOFOSummary(nofo, { forApplication: true });
+      const summary = await apiClient.grants.getNOFOSummary(nofo, { forApplication: true });
       return grantSections(summary?.data?.ProjectNarrativeSections).length === 0;
     } catch {
       return false;
@@ -120,8 +117,7 @@ const UploadDocuments: React.FC<UploadDocumentsProps> = ({
       setIsLoading(true);
       setSubmitError(null);
 
-      const username = userId || (await getCurrentUser()).username;
-      const draftToUse = await apiClient.drafts.getDraft({ sessionId, userId: username });
+      const draftToUse = await apiClient.drafts.getDraft({ sessionId });
 
       if (!draftToUse) {
         throw new Error("Application not found. Please start a new application first.");
@@ -150,7 +146,7 @@ const UploadDocuments: React.FC<UploadDocumentsProps> = ({
       setIsLoading(false);
 
       const { answers: questionnaireAnswers, questions } = await resolveQuestionnaire(
-        () => apiClient.landingPage.getNOFOQuestions(selectedNofo),
+        () => apiClient.grants.getNOFOQuestions(selectedNofo),
         draftToUse.questionnaire,
       );
 

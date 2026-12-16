@@ -1,13 +1,11 @@
-import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
-import { fetchAuthSession } from "aws-amplify/auth";
 import { signOutAndLeave } from "../../common/sign-out";
 import { CHROME } from "../../common/chrome";
 import type { ChromeLink } from "../../common/chrome-api";
-import { useAdminCheck } from "../../hooks/use-admin-check";
+import { useIdentity } from "../../hooks/use-identity";
 import { LandingFooter } from "../../pages/landing/chrome";
 import { useNavigationMenuButton } from "../navigation/navigation-context";
-import { SIDEBAR_ID } from "../navigation/UnifiedNavigation";
+import { SIDEBAR_ID } from "../navigation/AppSidebar";
 import { GovBanner } from "./GovIdentity";
 import { FullFooter } from "./FullFooter";
 import { useBranding } from "../../common/branding";
@@ -30,21 +28,8 @@ export function PublicSiteHeader() {
 
 export function AppSiteHeader() {
   const navigate = useNavigate();
-  const { isAdmin } = useAdminCheck();
+  const { isAdmin, email } = useIdentity();
   const { showMenuButton, isDrawerOpen, toggleDrawer } = useNavigationMenuButton();
-  const [email, setEmail] = useState("");
-
-  useEffect(() => {
-    let active = true;
-    fetchAuthSession()
-      .then((session) => {
-        if (active) setEmail(String(session.tokens?.idToken?.payload?.email ?? ""));
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
 
   if (!CHROME.Header) return null;
   const links: ChromeLink[] = [

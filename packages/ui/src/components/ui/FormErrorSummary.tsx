@@ -1,30 +1,8 @@
 /**
- * FormErrorSummary Component
- * 
- * Displays a summary of form validation errors at the top of a form.
- * Provides keyboard-accessible error links for navigation.
+ * The error list at the top of a form, each error a link to its field.
  *
  * Announcement is by focus, not by live region: carrying both would make a
  * screen reader read the summary twice (WCAG 4.1.3).
- *
- * @example
- * // Basic usage
- * <FormErrorSummary
- *   errors={{
- *     name: "Name is required",
- *     email: "Invalid email format"
- *   }}
- * />
- * 
- * // With custom title and field labels
- * <FormErrorSummary
- *   errors={formErrors}
- *   title="Please fix the following issues:"
- *   fieldLabels={{
- *     orgName: "Organization name",
- *     einNumber: "EIN Number"
- *   }}
- * />
  */
 
 import React, { useEffect, useId, useRef } from "react";
@@ -35,8 +13,8 @@ export interface FormErrorSummaryProps {
   errors: Record<string, string | undefined>;
   /** Title displayed at the top of the error summary */
   title?: string;
-  /** Mapping of field names to display labels */
-  fieldLabels?: Record<string, string>;
+  /** Each field's label as the form shows it */
+  fieldLabels: Record<string, string>;
   /**
    * Bump on each submit to move focus to the summary. Errors that appear on blur or while typing
    * never move focus (WCAG 2.4.3, 3.2.1).
@@ -51,7 +29,7 @@ export interface FormErrorSummaryProps {
 const FormErrorSummary: React.FC<FormErrorSummaryProps> = ({
   errors,
   title,
-  fieldLabels = {},
+  fieldLabels,
   focusRequest,
   onErrorClick,
   id,
@@ -130,16 +108,6 @@ const FormErrorSummary: React.FC<FormErrorSummaryProps> = ({
     }
   };
 
-  const getFieldLabel = (fieldName: string): string => {
-    if (fieldLabels[fieldName]) {
-      return fieldLabels[fieldName];
-    }
-    return fieldName
-      .replace(/([A-Z])/g, " $1")
-      .replace(/^./, (str) => str.toUpperCase())
-      .trim();
-  };
-
   return (
     <div
       ref={summaryRef}
@@ -163,7 +131,7 @@ const FormErrorSummary: React.FC<FormErrorSummaryProps> = ({
                 e.currentTarget.style.textDecoration = "underline";
               }}
             >
-              {getFieldLabel(fieldName)}: {message}
+              {fieldLabels[fieldName] ?? fieldName}: {message}
             </button>
           </li>
         ))}

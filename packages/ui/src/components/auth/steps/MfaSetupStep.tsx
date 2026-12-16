@@ -1,7 +1,8 @@
 import type { FormEvent } from "react";
-import { Button, Form, Spinner } from "react-bootstrap";
+import { Button, Form } from "react-bootstrap";
 import OtpInput from "../OtpInput";
 import TotpEnrollment from "../TotpEnrollment";
+import AuthSubmitButton from "./AuthSubmitButton";
 
 interface MfaSetupStepProps {
   setupUri: string;
@@ -46,21 +47,7 @@ export default function MfaSetupStep({
           />
         </Form.Group>
         <div className="login-form-actions">
-          <Button
-            variant="primary"
-            type="submit"
-            aria-disabled={loading || undefined}
-            className="gw-btn gw-btn--primary login-submit-button"
-          >
-            {loading ? (
-              <>
-                <Spinner animation="border" size="sm" aria-hidden="true" className="me-2" />
-                Verifying...
-              </>
-            ) : (
-              "Finish setup"
-            )}
-          </Button>
+          <AuthSubmitButton loading={loading} label="Finish setup" busyLabel="Verifying..." />
         </div>
       </Form>
       <div className="login-form-footer">
@@ -69,7 +56,7 @@ export default function MfaSetupStep({
           type="button"
           onClick={onCancel}
           disabled={loading}
-          className="create-account-link"
+          className="create-account-link auth-link"
         >
           Back to sign in
         </Button>

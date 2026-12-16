@@ -254,7 +254,6 @@ export default function Chat(props: {
         try {
           hist = await apiClient.sessions.getSession({
             sessionId: props.sessionId,
-            userId: username,
           });
         } catch (error: unknown) {
           if (error instanceof Error && error.message.includes("No record found")) {
@@ -265,7 +264,7 @@ export default function Chat(props: {
         }
 
         if (hist?.chatHistory && hist.chatHistory.length > 0) {
-          const parsedHistory = parseChatHistory(hist.chatHistory as unknown as Array<Record<string, unknown>>);
+          const parsedHistory = parseChatHistory(hist.chatHistory);
           setMessageHistory(parsedHistory);
           setOlderCursor(hist.olderCursor);
           setTimeout(() => {
@@ -280,7 +279,7 @@ export default function Chat(props: {
           }
           let grantName: string;
           try {
-            const summaryResult = await apiClient.landingPage.getNOFOSummary(
+            const summaryResult = await apiClient.grants.getNOFOSummary(
               props.documentIdentifier
             );
             grantName = summaryResult.data.GrantName;
@@ -307,7 +306,6 @@ export default function Chat(props: {
           // Saved with the first message, so opening a chat and leaving adds nothing to My chats.
           pendingSessionRef.current = {
             sessionId: props.sessionId,
-            userId: username,
             title: `Chat about ${grantName}`,
             documentIdentifier: props.documentIdentifier,
             chatHistory: [{ user: "", chatbot: initialMessage.content, metadata: "" }],
@@ -400,14 +398,12 @@ export default function Chat(props: {
     setLoadingOlder(true);
     setEarlierStatus("Loading earlier messages…");
     try {
-      const { username } = await getCurrentUser();
       const page = await new ApiClient(appContext).sessions.getSession({
         sessionId,
-        userId: username,
         cursor: olderCursor,
       });
       if (sessionIdRef.current !== sessionId) return;
-      const older = parseChatHistory((page?.chatHistory ?? []) as unknown as Array<Record<string, unknown>>);
+      const older = parseChatHistory(page?.chatHistory ?? []);
       const nextCursor = page?.olderCursor ?? null;
       const area = messageAreaRef.current;
       if (area) {

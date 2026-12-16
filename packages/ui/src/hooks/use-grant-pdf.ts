@@ -13,7 +13,7 @@ export function useGrantPdfAvailable(grant: string, enabled: boolean): boolean |
     let cancelled = false;
     let request = known.get(grant);
     if (!request) {
-      request = apiClient.landingPage.getGrantPdf(grant).then((result) => result?.available === true);
+      request = apiClient.grants.getGrantPdf(grant).then((result) => result?.available === true);
       known.set(grant, request);
       request.catch(() => known.delete(grant));
     }

@@ -1,4 +1,5 @@
 import { ChatBotHistoryItem, ChatBotMessageType } from "./types";
+import type { ChatHistoryEntry } from "../../common/types/document";
 
 type ChatMetadata = ChatBotHistoryItem["metadata"];
 
@@ -38,65 +39,29 @@ export function isGatewayErrorFrame(frame: unknown): boolean {
 }
 
 /** Turns stored `{ user, chatbot, metadata }` turns into a Human message (skipped when empty, as for the greeting) and an AI message. */
-export function parseChatHistory(backendHistory: Array<Record<string, unknown>>): ChatBotHistoryItem[] {
-  if (!backendHistory || !Array.isArray(backendHistory)) {
-    return [];
-  }
+export function parseChatHistory(backendHistory: ChatHistoryEntry[]): ChatBotHistoryItem[] {
+  if (!Array.isArray(backendHistory)) return [];
 
   const frontendHistory: ChatBotHistoryItem[] = [];
-
   for (const entry of backendHistory) {
-    if (entry.user !== undefined && entry.chatbot !== undefined) {
-      const isEmptyUser = entry.user === "";
-      
-      let metadata: ChatMetadata = {};
-      try {
-        if (typeof entry.metadata === 'string' && entry.metadata.trim()) {
-          const parsed = JSON.parse(entry.metadata);
-          if (Array.isArray(parsed)) {
-            metadata = { Sources: parsed } as ChatMetadata;
-          } else {
-            metadata = parsed as ChatMetadata;
-          }
-        } else if (entry.metadata) {
-          if (Array.isArray(entry.metadata)) {
-            metadata = { Sources: entry.metadata } as ChatMetadata;
-          } else {
-            metadata = entry.metadata as ChatMetadata;
-          }
-        }
-      } catch (e) {
-        console.warn('Failed to parse metadata:', e);
-        metadata = {};
-      }
+    if (entry.user === undefined || entry.chatbot === undefined) continue;
 
-      if (!isEmptyUser) {
-        frontendHistory.push({
-          type: ChatBotMessageType.Human,
-          content: String(entry.user),
-          metadata: {},
-        });
-      }
-
-      frontendHistory.push({
-        type: ChatBotMessageType.AI,
-        content: String(entry.chatbot),
-        metadata: metadata,
-      });
-    } else if (entry.type && entry.content) {
-      let metadata: ChatMetadata = (entry.metadata || {}) as ChatMetadata;
-      
-      if (metadata && typeof metadata === 'object' && !('Sources' in metadata) && Array.isArray(metadata)) {
-        metadata = { Sources: metadata } as ChatMetadata;
-      }
-      
-      frontendHistory.push({
-        type: entry.type as ChatBotMessageType,
-        content: String(entry.content),
-        metadata: metadata,
-      });
+    if (entry.user !== "") {
+      frontendHistory.push({ type: ChatBotMessageType.Human, content: String(entry.user), metadata: {} });
     }
+    frontendHistory.push({ type: ChatBotMessageType.AI, content: String(entry.chatbot), metadata: parseMetadata(entry.metadata) });
   }
-
   return frontendHistory;
+}
+
+// Older turns stored the sources list on its own, as a JSON-encoded array.
+function parseMetadata(raw: unknown): ChatMetadata {
+  try {
+    const parsed: unknown = typeof raw === "string" ? (raw.trim() ? JSON.parse(raw) : {}) : raw;
+    if (Array.isArray(parsed)) return { Sources: parsed } as ChatMetadata;
+    return parsed && typeof parsed === "object" ? (parsed as ChatMetadata) : {};
+  } catch (e) {
+    console.warn("Failed to parse metadata:", e);
+    return {};
+  }
 }

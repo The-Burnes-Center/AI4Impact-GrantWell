@@ -1,7 +1,8 @@
 import type { FormEvent } from "react";
-import { Button, Form, Spinner } from "react-bootstrap";
+import { Button, Form } from "react-bootstrap";
 import PasswordRequirementsList from "../PasswordRequirementsList";
 import { PasswordRequirements } from "../auth-types";
+import AuthSubmitButton from "./AuthSubmitButton";
 
 interface ResetPasswordStepProps {
   verificationCode: string;
@@ -93,22 +94,7 @@ export default function ResetPasswordStep({
           />
         </div>
         <div className="login-form-actions">
-          <Button
-            variant="primary"
-            type="submit"
-            aria-disabled={loading || undefined}
-            className="gw-btn gw-btn--primary login-submit-button"
-            aria-busy={loading}
-          >
-            {loading ? (
-              <>
-                <Spinner animation="border" size="sm" aria-hidden="true" className="me-2" />
-                Resetting...
-              </>
-            ) : (
-              "Reset password"
-            )}
-          </Button>
+          <AuthSubmitButton loading={loading} label="Reset password" busyLabel="Resetting..." />
         </div>
       </Form>
       <div className="login-form-footer">
@@ -117,7 +103,7 @@ export default function ResetPasswordStep({
           type="button"
           onClick={onBackToSignIn}
           disabled={loading}
-          className="create-account-link"
+          className="create-account-link auth-link"
         >
           Back to sign in
         </Button>

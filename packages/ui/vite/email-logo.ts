@@ -4,7 +4,7 @@ import sharp from "sharp";
 import type { Plugin } from "vite";
 import type { Branding } from "../src/common/branding";
 
-/** Core points DIGEST_LOGO_URL here (EMAIL_LOGO_PNG_PATH); test/ui-contract.test.ts pins the two together. */
+/** Core points BRAND_LOGO_URL here (EMAIL_LOGO_PNG_PATH); test/ui-contract.test.ts pins the two together. */
 export const EMAIL_LOGO_PATH = "/images/email/logo.png";
 // Twice the 28 px the email shows, for sharp text on high-density screens.
 const HEIGHT = 56;

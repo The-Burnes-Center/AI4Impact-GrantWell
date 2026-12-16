@@ -26,6 +26,12 @@ export interface ReviewFlag {
   flaggedAt?: string;
 }
 
+/** A grant to choose: its name and the identifier its pages use ("Bridge Grant/"). */
+export interface GrantOption {
+  label: string;
+  value: string;
+}
+
 export interface NOFO {
   id: number;
   name: string;

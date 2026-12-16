@@ -1,13 +1,13 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { LuFileX, LuX, LuArrowUp, LuArrowDown, LuArrowUpDown, LuPin } from "react-icons/lu";
-import type { NOFO, GrantTypeId } from "../../common/types/nofo";
+import type { GrantOption, NOFO, GrantTypeId } from "../../common/types/nofo";
 import { GRANT_TYPES, grantTypeTint, nofoDisplayName } from "../../common/types/nofo";
-import { Utils } from "../../common/utils";
 import PaginationControls from "../../components/common/PaginationControls";
 import TableScrollRegion from "../../components/ui/TableScrollRegion";
 import type { AISearchResult } from "../../hooks/use-ai-grant-search";
 import "../../styles/landing-page-table.css";
 import FilterSelect from "../../components/ui/FilterSelect";
+import { formatDate } from "../../common/format-date";
 
 type SortColumn = "name" | "agency" | "category" | "type" | "deadline";
 type SortDirection = "asc" | "desc";
@@ -33,7 +33,7 @@ const isRecentlyAdded = (createdAt?: string | null): boolean => {
 interface GrantsTableProps {
   nofos: NOFO[];
   loading: boolean;
-  onSelectDocument: (document: { label: string; value: string }) => void;
+  onSelectDocument: (document: GrantOption) => void;
   searchTerm?: string;
   searchResults?: AISearchResult[] | null;
   isSearching?: boolean;
@@ -615,7 +615,7 @@ export const GrantsTable: React.FC<GrantsTableProps> = ({
                     <span className="landing-expiry-date rolling">Rolling</span>
                   ) : nofo.expirationDate ? (
                     <span className="landing-expiry-date">
-                      {Utils.formatExpirationDate(nofo.expirationDate)}
+                      {formatDate(nofo.expirationDate)}
                     </span>
                   ) : (
                     <span className="landing-expiry-date landing-no-value">N/A</span>

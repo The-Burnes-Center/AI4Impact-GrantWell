@@ -15,8 +15,9 @@ import type { GrantSummaryData } from "../../../components/chat/grant-facts";
 import { grantNameOf, grantParam } from "../../../common/grant-pdf";
 import { useMediaQuery } from "../../../hooks/use-media-query";
 import "../../../styles/playground.css";
+import { STORAGE_KEYS } from "../../../common/storage-keys";
 
-const PANEL_KEY = "grantwell:chat-grant-panel";
+const PANEL_KEY = STORAGE_KEYS.chatGrantPanel;
 const PHONE_QUERY = "(max-width: 767px)";
 
 function storedPanelOpen(): boolean {
@@ -81,9 +82,9 @@ export default function PlaygroundPage() {
 
   const handleCloseModal = useCallback(() => {
     if (dontShowAgain) {
-      localStorage.setItem("playgroundHelpSeen", "true");
+      localStorage.setItem(STORAGE_KEYS.playgroundHelpSeen, "true");
     } else {
-      localStorage.removeItem("playgroundHelpSeen");
+      localStorage.removeItem(STORAGE_KEYS.playgroundHelpSeen);
     }
     setHelpOpen(false);
     setTimeout(() => helpButtonRef.current?.focus(), 100);
@@ -94,32 +95,28 @@ export default function PlaygroundPage() {
       if (!documentIdentifier) return;
       setIsLoading(true);
       try {
-        const summaryResult = await apiClient.landingPage.getNOFOSummary(documentIdentifier);
+        const summaryResult = await apiClient.grants.getNOFOSummary(documentIdentifier);
         setSummary(summaryResult?.data ?? null);
-        if (summaryResult?.data?.GrantName) {
-          setGrantName(summaryResult.data.GrantName);
-        } else {
-          setGrantName(documentIdentifier.split("/").pop() || "Grant");
-        }
+        setGrantName(summaryResult?.data?.GrantName || grant || "Grant");
       } catch (error) {
         console.error("Error fetching NOFO name:", error);
-        setGrantName(documentIdentifier.split("/").pop() || "Grant");
+        setGrantName(grant || "Grant");
       } finally {
         setIsLoading(false);
       }
     };
     loadGrantSummary();
-  }, [documentIdentifier, apiClient]);
+  }, [documentIdentifier, grant, apiClient]);
 
   useEffect(() => {
     if (helpOpen) {
-      const hasSeenPlaygroundHelp = localStorage.getItem("playgroundHelpSeen");
+      const hasSeenPlaygroundHelp = localStorage.getItem(STORAGE_KEYS.playgroundHelpSeen);
       setDontShowAgain(hasSeenPlaygroundHelp === "true");
     }
   }, [helpOpen]);
 
   useEffect(() => {
-    const hasSeenPlaygroundHelp = localStorage.getItem("playgroundHelpSeen");
+    const hasSeenPlaygroundHelp = localStorage.getItem(STORAGE_KEYS.playgroundHelpSeen);
     if (!hasSeenPlaygroundHelp && !isLoading) {
       setHelpOpen(true);
     }

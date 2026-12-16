@@ -5,8 +5,8 @@ import type { DueApplication } from "../../common/api-client/outcomes-client";
 import { Modal } from "../common/Modal";
 import OutcomeFields from "./OutcomeFields";
 import { EMPTY_OUTCOME, toOutcomeInput, type OutcomeDraft, type OutcomeInput } from "../../common/application-outcomes";
-import { formatDeadline } from "./format";
 import "./outcomes.css";
+import { formatDate } from "../../common/format-date";
 
 /**
  * After sign-in, asks what happened with every application whose grant deadline has passed.
@@ -121,7 +121,7 @@ export default function OutcomeReminder({ onDone }: { onDone?: () => void }) {
               <h3 className="outcome-reminder__title" id={`reminder-${i}-title`}>{d.title || "Untitled application"}</h3>
               <p className="outcome-reminder__meta">
                 {d.grant}
-                {d.deadline ? ` · Deadline ${formatDeadline(d.deadline)}` : ""}
+                {d.deadline ? ` · Deadline ${formatDate(d.deadline)}` : ""}
               </p>
               <OutcomeFields
                 idPrefix={`reminder-${i}`}

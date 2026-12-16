@@ -3,7 +3,7 @@ import { LuMenu } from "react-icons/lu";
 import { AiForImpactWordmark } from "./featureIllustrations";
 import { useBranding } from "../../common/branding";
 import { useNavigationMenuButton } from "../../components/navigation/navigation-context";
-import { SIDEBAR_ID } from "../../components/navigation/UnifiedNavigation";
+import { SIDEBAR_ID } from "../../components/navigation/AppSidebar";
 import { BrandLogo } from "../../components/common/BrandLogo";
 import { GovSeal } from "../../components/common/GovIdentity";
 import { CHROME } from "../../common/chrome";

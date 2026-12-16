@@ -1,18 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  fetchAuthSession,
   fetchMFAPreference,
   signOut,
   updateMFAPreference,
   updatePassword,
 } from "aws-amplify/auth";
 import { useNavigate } from "react-router";
-import { useApiClient } from "../../hooks/use-api-client";
-import { useAdminCheck } from "../../hooks/use-admin-check";
+import { useIdentity } from "../../hooks/use-identity";
 import Card from "../../components/ui/Card";
 import Button from "../../components/ui/Button";
-import UnifiedNavigation from "../../components/navigation/UnifiedNavigation";
-import { useNavigationChrome } from "../../components/navigation/navigation-context";
+import { useNavigationChrome, useRegisterNavigation } from "../../components/navigation/navigation-context";
+import { useOrganizationProfile } from "./use-organization-profile";
+import { useNotificationPrefs } from "./use-notification-prefs";
 import { ConfirmationModal } from "../../components/common/ConfirmationModal";
 import MfaSetupPanel from "../../components/auth/MfaSetupPanel";
 import { LiveStatus } from "../../components/common/LiveStatus";
@@ -21,19 +20,10 @@ import { getPasswordRequirements } from "../../components/auth/auth-utils";
 import { clearMfaPromptSnooze } from "../../common/mfa-snooze";
 import { EMAIL_DIGEST, MFA_DEADLINE_ISO, MFA_ENABLED, MFA_REQUIRED, PROFILE_FORM, REGIONS } from "../../common/instance";
 import ProfileFormFields from "../../components/profile-form/ProfileFormFields";
-import {
-  type Answers,
-  EMPTY_ANSWERS,
-  FIELD_ORDER,
-  fieldId,
-  problems,
-  sameAnswers,
-  toInput,
-} from "../../components/profile-form/profile-form-logic";
+import { problems } from "../../components/profile-form/profile-form-logic";
 import { deadlineDateText, mfaDeadlinePhase } from "../../common/mfa-deadline";
 import PageHeader from "../../components/common/PageHeader";
 import { SINGLE_STATE, stateNameFromCode } from "../../common/states";
-import { GRANT_CATEGORIES } from "../../common/types/nofo";
 import type { DigestFrequency } from "../../common/api-client/notifications-client";
 import { PROFILE_FIELD_MAX_LENGTH } from "../../common/api-client/user-profile-client";
 import "../../styles/dashboard.css";
@@ -48,243 +38,20 @@ const FREQUENCIES: { value: DigestFrequency; label: string }[] = [
   { value: "weekly", label: "Weekly digest" },
 ];
 
-function toList(text: string): string[] {
-  return text.split(",").map((s) => s.trim()).filter(Boolean);
-}
-
-function sameSet(a: string[], b: string[]): boolean {
-  if (a.length !== b.length) return false;
-  const set = new Set(a);
-  return b.every((v) => set.has(v));
-}
-
 export default function ProfilePage() {
-  const apiClient = useApiClient();
   const navigate = useNavigate();
+  const { username, userState, roles, email, sub, loading: identityLoading } = useIdentity();
+  useRegisterNavigation();
   const {
-    username,
-    userState,
-    roles,
-    loading: identityLoading,
-  } = useAdminCheck();
-
-  // useAdminCheck exposes cognito:username (a UUID here), not the email claim, so
-  // read the email attribute directly for display.
-  useEffect(() => {
-    let active = true;
-    fetchAuthSession()
-      .then((session) => {
-        if (!active) return;
-        const payload = session.tokens?.idToken?.payload ?? {};
-        setEmail(String(payload.email || ""));
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const [email, setEmail] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
-
-  // Organization details (agency / org / title) — same fields as the profile-completion gate.
-  const [orgAgency, setOrgAgency] = useState("");
-  const [orgOrganization, setOrgOrganization] = useState("");
-  const [orgJobTitle, setOrgJobTitle] = useState("");
-  const [orgRegion, setOrgRegion] = useState("");
-  const [orgBaseline, setOrgBaseline] = useState({ agency: "", organization: "", jobTitle: "", region: "" });
-  const [orgSaving, setOrgSaving] = useState(false);
-  const [orgError, setOrgError] = useState<string | null>(null);
-  const [orgMissing, setOrgMissing] = useState<string[]>([]);
-  const [orgSaved, setOrgSaved] = useState(false);
-  // The structured profile step's answers, on deployments that have it (PROFILE_FORM).
-  const [answers, setAnswers] = useState<Answers>(EMPTY_ANSWERS);
-  const [answersBaseline, setAnswersBaseline] = useState<Answers>(EMPTY_ANSWERS);
-  const [answersSubmitted, setAnswersSubmitted] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    apiClient.userProfile
-      .getProfile()
-      .then((p) => {
-        if (!active) return;
-        setOrgAgency(p.agency || "");
-        setOrgOrganization(p.organization || "");
-        setOrgJobTitle(p.jobTitle || "");
-        const region = REGIONS.includes(p.region) ? p.region : "";
-        setOrgRegion(region);
-        if (p.applicantType) {
-          const loaded = {
-            applicantType: p.applicantType,
-            organization: p.organization || "",
-            jobTitle: p.jobTitle || "",
-            locations: p.locations ?? [],
-          };
-          setAnswers(loaded);
-          setAnswersBaseline(loaded);
-        }
-        setOrgBaseline({
-          agency: p.agency || "",
-          organization: p.organization || "",
-          jobTitle: p.jobTitle || "",
-          region,
-        });
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [apiClient]);
-
-  const orgDirty =
-    orgAgency.trim() !== orgBaseline.agency.trim() ||
-    orgOrganization.trim() !== orgBaseline.organization.trim() ||
-    orgJobTitle.trim() !== orgBaseline.jobTitle.trim() ||
-    orgRegion !== orgBaseline.region;
-
-  const onSaveOrg = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!orgDirty) return;
-    const missing = [
-      !orgAgency.trim() && "profile-agency",
-      !orgOrganization.trim() && "profile-org",
-      !orgJobTitle.trim() && "profile-title",
-      REGIONS.length > 0 && !orgRegion && "profile-region",
-    ].filter((id): id is string => Boolean(id));
-    setOrgMissing(missing);
-    if (missing.length) {
-      setOrgError("Fill in the fields marked below.");
-      document.getElementById(missing[0])?.focus();
-      return;
-    }
-    setOrgSaving(true);
-    setOrgError(null);
-    setOrgSaved(false);
-    try {
-      await apiClient.userProfile.updateProfile({
-        agency: orgAgency.trim(),
-        organization: orgOrganization.trim(),
-        jobTitle: orgJobTitle.trim(),
-        ...(REGIONS.length && { region: orgRegion }),
-      });
-      setOrgBaseline({
-        agency: orgAgency.trim(),
-        organization: orgOrganization.trim(),
-        jobTitle: orgJobTitle.trim(),
-        region: orgRegion,
-      });
-      setOrgSaved(true);
-    } catch {
-      setOrgError("Could not save your organization details.");
-    } finally {
-      setOrgSaving(false);
-    }
-  };
-
-  const answersDirty = !sameAnswers(answers, answersBaseline);
-
-  const onSaveAnswers = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const form = PROFILE_FORM;
-    if (!form || !answersDirty) return;
-    const found = problems(form, answers);
-    const first = FIELD_ORDER.find((f) => found[f]);
-    setAnswersSubmitted(true);
-    if (first) {
-      setOrgError("Fill in the fields marked below.");
-      document.getElementById(fieldId("profile", first))?.focus();
-      return;
-    }
-    setOrgSaving(true);
-    setOrgError(null);
-    setOrgSaved(false);
-    try {
-      const input = toInput(form, answers);
-      await apiClient.userProfile.updateProfile(input);
-      setAnswers(input);
-      setAnswersBaseline(input);
-      setAnswersSubmitted(false);
-      setOrgSaved(true);
-    } catch {
-      setOrgError("Could not save your organization details.");
-    } finally {
-      setOrgSaving(false);
-    }
-  };
-
-  // Baseline = last persisted prefs, so we can detect unsaved changes.
-  const [baseline, setBaseline] = useState({
-    frequency: "off" as DigestFrequency,
-    categories: [] as string[],
-    keywords: "",
-  });
-  const [frequency, setFrequency] = useState<DigestFrequency>("off");
-  const [categories, setCategories] = useState<string[]>([]);
-  const [keywords, setKeywords] = useState("");
-  const [categoryQuery, setCategoryQuery] = useState("");
-  const [grantCategories, setGrantCategories] = useState<string[] | null>(null);
-
-  useEffect(() => {
-    if (!EMAIL_DIGEST) return;
-    let active = true;
-    apiClient.landingPage
-      .getNOFOs()
-      .then((result: { nofoData?: { category?: string | null }[] }) => {
-        if (!active) return;
-        setGrantCategories([...new Set((result?.nofoData ?? []).map((n) => n.category).filter((c): c is string => !!c))]);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [apiClient]);
-
-  // Categories that have grants, plus any already chosen so a saved choice never disappears.
-  const offeredCategories = useMemo<string[]>(() => {
-    if (!grantCategories) return [...GRANT_CATEGORIES];
-    const used = new Set([...grantCategories, ...baseline.categories]);
-    const known = GRANT_CATEGORIES.filter((c) => used.has(c));
-    const extra = [...used].filter((c) => !(GRANT_CATEGORIES as readonly string[]).includes(c)).sort();
-    return [...known, ...extra];
-  }, [grantCategories, baseline.categories]);
-
-  useEffect(() => {
-    if (!EMAIL_DIGEST) return;
-    let active = true;
-    (async () => {
-      try {
-        const prefs = await apiClient.notifications.getPrefs();
-        if (!active) return;
-        const loaded = {
-          frequency: prefs.frequency,
-          categories: prefs.categories,
-          keywords: prefs.keywords.join(", "),
-        };
-        setBaseline(loaded);
-        setFrequency(loaded.frequency);
-        setCategories(loaded.categories);
-        setKeywords(loaded.keywords);
-      } catch {
-        if (active) setError("Could not load your notification preferences.");
-      } finally {
-        if (active) setLoading(false);
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [apiClient]);
-
-  const dirty = useMemo(
-    () =>
-      frequency !== baseline.frequency ||
-      !sameSet(categories, baseline.categories) ||
-      keywords.trim() !== baseline.keywords.trim(),
-    [frequency, categories, keywords, baseline]
-  );
+    orgAgency, setOrgAgency, orgOrganization, setOrgOrganization, orgJobTitle, setOrgJobTitle, orgRegion, setOrgRegion,
+    orgSaving, orgError, orgMissing, setOrgMissing, orgSaved, setOrgSaved, orgDirty, onSaveOrg,
+    answers, setAnswers, answersSubmitted, answersDirty, onSaveAnswers,
+  } = useOrganizationProfile();
+  const {
+    loading, saving, error, saved, setSaved, frequency, setFrequency, categories, setCategories, keywords, setKeywords,
+    categoryQuery, setCategoryQuery, offeredCategories, visibleCategories, allVisibleSelected, someVisibleSelected,
+    setVisibleSelected, toggle, dirty, onSave,
+  } = useNotificationPrefs();
 
   const unsaved = orgDirty || dirty;
   const setLeaveGuard = useNavigationChrome()?.setLeaveGuard;
@@ -306,57 +73,6 @@ export default function ProfilePage() {
     return () => window.removeEventListener("beforeunload", warn);
   }, [unsaved]);
 
-  const toggle = (list: string[], set: (v: string[]) => void, code: string) => {
-    set(list.includes(code) ? list.filter((c) => c !== code) : [...list, code]);
-    setSaved(false);
-  };
-
-  const visibleCategories = useMemo<string[]>(() => {
-    const q = categoryQuery.trim().toLowerCase();
-    if (!q) return offeredCategories;
-    return offeredCategories.filter((c) => c.toLowerCase().includes(q));
-  }, [categoryQuery, offeredCategories]);
-
-  const allVisibleSelected =
-    visibleCategories.length > 0 &&
-    visibleCategories.every((c) => categories.includes(c));
-  const someVisibleSelected = visibleCategories.some((c) =>
-    categories.includes(c)
-  );
-
-  // Bulk actions apply to the filtered set only, so they never silently touch
-  // selections the user can't currently see.
-  const setVisibleSelected = (selected: boolean) => {
-    setCategories(
-      selected
-        ? Array.from(new Set([...categories, ...visibleCategories]))
-        : categories.filter((c) => !visibleCategories.includes(c))
-    );
-    setSaved(false);
-  };
-
-  const onSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!dirty) return;
-    setSaving(true);
-    setError(null);
-    setSaved(false);
-    try {
-      const payload = {
-        frequency,
-        categories,
-        keywords: toList(keywords),
-      };
-      await apiClient.notifications.updatePrefs(payload);
-      setBaseline({ frequency, categories, keywords });
-      setSaved(true);
-    } catch {
-      setError("Could not save your preferences. Please try again.");
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const shownState = SINGLE_STATE?.code || userState;
   const stateLabel = shownState ? stateNameFromCode(shownState) || shownState : "Not assigned";
 
@@ -367,7 +83,6 @@ export default function ProfilePage() {
 
   return (
     <div style={{ display: "flex", minHeight: "100vh", width: "100%" }}>
-      <UnifiedNavigation />
       <div className="dashboard-container" style={{ flex: 1, display: "flex", flexDirection: "column" }}>
         <div className="dashboard-main-content">
           <PageHeader
@@ -573,7 +288,7 @@ export default function ProfilePage() {
             </div>
 
             <div id="profile-security" className="profile-anchor">
-              <AccountActionsCard onSignedOut={() => navigate("/")} />
+              <AccountActionsCard email={email} userId={sub} onSignedOut={() => navigate("/")} />
             </div>
 
             {EMAIL_DIGEST && (
@@ -728,10 +443,8 @@ export default function ProfilePage() {
   );
 }
 
-function MfaSection() {
+function MfaSection({ email, userId }: { email: string; userId: string }) {
   const [status, setStatus] = useState<"loading" | "on" | "off">("loading");
-  const [email, setEmail] = useState("");
-  const [userId, setUserId] = useState("");
   const [enrolling, setEnrolling] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -746,10 +459,6 @@ function MfaSection() {
 
   const load = async () => {
     try {
-      const session = await fetchAuthSession();
-      const claims = session.tokens?.idToken?.payload ?? {};
-      setEmail(typeof claims.email === "string" ? claims.email : "");
-      setUserId(typeof claims.sub === "string" ? claims.sub : "");
       const pref = await fetchMFAPreference();
       setStatus(isTotpEnrolled(pref) ? "on" : "off");
     } catch (err) {
@@ -842,7 +551,7 @@ function MfaSection() {
   );
 }
 
-function AccountActionsCard({ onSignedOut }: { onSignedOut: () => void }) {
+function AccountActionsCard({ email, userId, onSignedOut }: { email: string; userId: string; onSignedOut: () => void }) {
   const [showPw, setShowPw] = useState(false);
   const [revealPw, setRevealPw] = useState(false);
   const [oldPw, setOldPw] = useState("");
@@ -909,7 +618,7 @@ function AccountActionsCard({ onSignedOut }: { onSignedOut: () => void }) {
 
   return (
     <Card header="Sign-in & security" headerStyle="default">
-      {MFA_ENABLED && <MfaSection />}
+      {MFA_ENABLED && <MfaSection email={email} userId={userId} />}
 
       {pwError && <div className="gw-alert gw-alert--urgent profile-alert profile-alert--error" role="alert">{pwError}</div>}
       <LiveStatus>
@@ -939,7 +648,7 @@ function AccountActionsCard({ onSignedOut }: { onSignedOut: () => void }) {
           </div>
           <div className="profile-actions">
             <Button type="submit" loading={busy}>Update password</Button>
-            <Button type="button" variant="ghost" onClick={() => { if (busy) return; setShowPw(false); setRevealPw(false); setPwFocus("button"); }} aria-disabled={busy || undefined}>Cancel</Button>
+            <Button type="button" variant="secondary" onClick={() => { if (busy) return; setShowPw(false); setRevealPw(false); setPwFocus("button"); }} aria-disabled={busy || undefined}>Cancel</Button>
           </div>
         </form>
       ) : (

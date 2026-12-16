@@ -41,6 +41,7 @@ describe("HomePage grant list", () => {
           { name: "Held Grant", status: "quarantined", processing_status: "quarantined" },
         ],
       }),
+      "GET /user-profile/recently-viewed": json({ items: [] }),
     });
     renderApp(<HomePage />);
 
@@ -53,7 +54,7 @@ describe("HomePage grant list", () => {
 describe("HomePage search placeholder", () => {
   it("is short enough for the box on a phone and keeps its label", async () => {
     signedInAs({ "custom:role": '["User"]', "custom:state": "MA" });
-    stubFetch({ "GET /s3-nofo-bucket-data": json({ nofoData: [] }) });
+    stubFetch({ "GET /s3-nofo-bucket-data": json({ nofoData: [] }), "GET /user-profile/recently-viewed": json({ items: [] }) });
     stubMatchMedia((query) => query === "(max-width: 575px)");
     try {
       renderApp(<HomePage />);

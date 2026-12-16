@@ -168,7 +168,7 @@ export default function MfaPrompt({ onDone }: { onDone?: () => void }) {
           <Button ref={setUpButton} type="button" onClick={() => setExpanded(true)}>
             Set it up
           </Button>
-          <Button type="button" variant="ghost" onClick={dismiss}>
+          <Button type="button" variant="secondary" onClick={dismiss}>
             Not now
           </Button>
         </div>

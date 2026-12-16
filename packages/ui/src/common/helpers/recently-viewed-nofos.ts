@@ -1,13 +1,15 @@
-import { UserProfileClient, type RecentlyViewedItem } from "../api-client/user-profile-client";
-import type { AppConfig } from "../types/app";
+import type { RecentlyViewedItem, UserProfileClient } from "../api-client/user-profile-client";
+import type { GrantOption } from "../types/nofo";
+import { STORAGE_KEYS } from "../storage-keys";
 
-export type RecentlyViewedNOFO = RecentlyViewedItem;
+/** Where the list is kept for the user across devices: `apiClient.userProfile`. */
+export type RecentlyViewedStore = Pick<UserProfileClient, "getRecentlyViewed" | "putRecentlyViewed">;
 
 // Must match MAX_RECENTLY_VIEWED in the user-profile Lambda.
 export const MAX_RECENTLY_VIEWED = 6;
-const STORAGE_KEY = "recentlyViewedNOFOs";
+const STORAGE_KEY = STORAGE_KEYS.recentlyViewed;
 
-function readLocal(): RecentlyViewedNOFO[] {
+function readLocal(): RecentlyViewedItem[] {
   try {
     const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
     return Array.isArray(parsed) ? parsed : [];
@@ -16,7 +18,7 @@ function readLocal(): RecentlyViewedNOFO[] {
   }
 }
 
-function writeLocal(items: RecentlyViewedNOFO[]): void {
+function writeLocal(items: RecentlyViewedItem[]): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
   } catch {
@@ -24,31 +26,17 @@ function writeLocal(items: RecentlyViewedNOFO[]): void {
   }
 }
 
-let clientPromise: Promise<UserProfileClient | null> | null = null;
-
-function profileClient(): Promise<UserProfileClient | null> {
-  if (!clientPromise) {
-    clientPromise = fetch("/aws-exports.json")
-      .then((r) => (r.ok ? (r.json() as Promise<AppConfig>) : null))
-      .then((config) =>
-        config?.httpEndpoint ? new UserProfileClient(config) : null
-      )
-      .catch((): UserProfileClient | null => null);
-  }
-  return clientPromise;
-}
-
 function timestamp(): string {
   return new Date().toISOString();
 }
 
-function sortKey(item: RecentlyViewedNOFO): number {
+function sortKey(item: RecentlyViewedItem): number {
   const parsed = Date.parse(item.lastViewed);
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
-function mergeLists(...lists: RecentlyViewedNOFO[][]): RecentlyViewedNOFO[] {
-  const byValue = new Map<string, RecentlyViewedNOFO>();
+function mergeLists(...lists: RecentlyViewedItem[][]): RecentlyViewedItem[] {
+  const byValue = new Map<string, RecentlyViewedItem>();
   for (const item of lists.flat()) {
     if (!item?.label || !item?.value) continue;
     const existing = byValue.get(item.value);
@@ -62,43 +50,37 @@ function mergeLists(...lists: RecentlyViewedNOFO[][]): RecentlyViewedNOFO[] {
 }
 
 async function sync(
-  items: RecentlyViewedNOFO[],
+  store: RecentlyViewedStore,
+  items: RecentlyViewedItem[],
   mode: "merge" | "replace"
-): Promise<RecentlyViewedNOFO[] | null> {
+): Promise<RecentlyViewedItem[] | null> {
   try {
-    const client = await profileClient();
-    if (!client) return null;
-    return await client.putRecentlyViewed(items, mode);
+    return await store.putRecentlyViewed(items, mode);
   } catch {
     return null;
   }
 }
 
-export const addToRecentlyViewed = (nofo: {
-  label: string;
-  value: string;
-}): RecentlyViewedNOFO[] => {
-  const entry: RecentlyViewedNOFO = { ...nofo, lastViewed: timestamp() };
+export const addToRecentlyViewed = (store: RecentlyViewedStore, grant: GrantOption): RecentlyViewedItem[] => {
+  const entry: RecentlyViewedItem = { label: grant.label, value: grant.value, lastViewed: timestamp() };
   const updated = mergeLists([entry], readLocal());
   writeLocal(updated);
-  void sync([entry], "merge").then((serverItems) => {
+  void sync(store, [entry], "merge").then((serverItems) => {
     if (serverItems) writeLocal(serverItems);
   });
   return updated;
 };
 
-export const getRecentlyViewed = (): RecentlyViewedNOFO[] => readLocal();
+export const getRecentlyViewed = (): RecentlyViewedItem[] => readLocal();
 
-export const fetchRecentlyViewed = async (): Promise<RecentlyViewedNOFO[]> => {
+export const fetchRecentlyViewed = async (store: RecentlyViewedStore): Promise<RecentlyViewedItem[]> => {
   const local = readLocal();
   try {
-    const client = await profileClient();
-    if (!client) return local;
-    const remote = await client.getRecentlyViewed();
+    const remote = await store.getRecentlyViewed();
     const merged = mergeLists(local, remote);
     writeLocal(merged);
     if (local.length > 0 && merged.some((item) => !remote.some((r) => r.value === item.value))) {
-      void sync(merged, "merge");
+      void sync(store, merged, "merge");
     }
     return merged;
   } catch {
@@ -106,9 +88,7 @@ export const fetchRecentlyViewed = async (): Promise<RecentlyViewedNOFO[]> => {
   }
 };
 
-export const cleanupRecentlyViewed = (
-  activeNofoNames: string[]
-): RecentlyViewedNOFO[] => {
+export const cleanupRecentlyViewed = (store: RecentlyViewedStore, activeNofoNames: string[]): RecentlyViewedItem[] => {
   const currentHistory = readLocal();
 
   const filteredHistory = currentHistory.filter((historyItem) =>
@@ -117,7 +97,7 @@ export const cleanupRecentlyViewed = (
 
   if (JSON.stringify(filteredHistory) !== JSON.stringify(currentHistory)) {
     writeLocal(filteredHistory);
-    void sync(filteredHistory, "replace");
+    void sync(store, filteredHistory, "replace");
   }
 
   return filteredHistory;

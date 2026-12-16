@@ -72,14 +72,14 @@ test("uses a document from My documents in a chat, leaves it unticked in a new a
 }, testInfo) => {
   test.setTimeout(10 * 60_000);
   sessionId = draftId = documentKey = undefined;
-  const { nofoName } = runInfo();
+  const { grantName } = runInfo();
   const { username } = await tokens();
 
   const amount = 40_000 + Math.floor(Math.random() * 50_000);
   const fileName = `${E2E_DOCUMENT_PREFIX}board-minutes-${Date.now()}.txt`;
   // Budget material for this grant, so the relevance check finds it related.
   const contents =
-    `GrantWell E2E Test Organization: project budget and Board of Directors minutes for our application to the grant "${nofoName}".\n` +
+    `GrantWell E2E Test Organization: project budget and Board of Directors minutes for our application to the grant "${grantName}".\n` +
     `The board approved a local cash match of $${amount.toLocaleString("en-US")} for this grant application.\n` +
     "Budget request: personnel $32,000; supplies and equipment $10,000; community outreach $8,000; total request $50,000.\n";
   const file = testInfo.outputPath(fileName);
@@ -116,7 +116,7 @@ test("uses a document from My documents in a chat, leaves it unticked in a new a
   const chatPicker = panel.getByRole("tabpanel", { name: /^Documents/ }).getByRole("group", { name: "Use in this chat" });
 
   await test.step("tick it in a new chat's Grant panel and see it pass the relevance check", async () => {
-    sessionId = await openChat(page, nofoName);
+    sessionId = await openChat(page, grantName);
 
     await documentsTab.click();
     const box = chatPicker.getByRole("checkbox", { name: fileName });
@@ -189,7 +189,7 @@ test("uses a document from My documents in a chat, leaves it unticked in a new a
   });
 
   await test.step("a new application starts with it unticked", async () => {
-    draftId = await startApplication(page, nofoName);
+    draftId = await startApplication(page, grantName);
     await fillToAdditionalInformation(page);
     const picker = await applicationPicker(page);
     await expect(picker.getByRole("checkbox", { name: fileName })).not.toBeChecked();

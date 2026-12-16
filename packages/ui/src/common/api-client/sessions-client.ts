@@ -4,12 +4,11 @@ import type { ChatHistoryEntry } from "../types/document";
 import { apiFetch } from "../session-ended";
 import { bodyMessage, readBody, requestJson, type JsonRequest } from "./request";
 
-/** The session handler answers a failure with a JSON string, or an object with `message` or `error`. */
+/** The session handler answers a failure with `{ error }`; older ones sent a JSON string or `{ message }`. */
 const SERVER_MESSAGE = ["message", "error"] as const;
 
 export interface ChatSession {
   sessionId: string;
-  userId: string;
   title: string;
   documentIdentifier: string;
   chatHistory: ChatHistoryEntry[];
@@ -45,27 +44,24 @@ export class SessionsClient {
       body,
       bearer: true,
       expectStatus: 200,
+      messageFrom: SERVER_MESSAGE,
       fallback: (status) => `Chat request failed (HTTP ${status})`,
       ...request,
     });
   }
 
   async createSession(session: ChatSession) {
-    return this.post(
-      {
-        operation: 'add_session',
-        session_id: session.sessionId,
-        user_id: session.userId,
-        title: session.title,
-        document_identifier: session.documentIdentifier,
-        chat_history: session.chatHistory || [],
-      },
-      { messageFrom: SERVER_MESSAGE }
-    );
+    return this.post({
+      operation: 'add_session',
+      session_id: session.sessionId,
+      title: session.title,
+      document_identifier: session.documentIdentifier,
+      chat_history: session.chatHistory || [],
+    });
   }
 
   /** A chat's newest messages, or the page before `cursor`. */
-  async getSession(params: { sessionId: string; userId: string; cursor?: string }): Promise<ChatSessionPage | null> {
+  async getSession(params: { sessionId: string; cursor?: string }): Promise<ChatSessionPage | null> {
     const auth = await Utils.authenticate();
     let validData = false;
     let output;
@@ -84,7 +80,6 @@ export class SessionsClient {
         body: JSON.stringify({
           operation: 'get_session',
           session_id: params.sessionId,
-          user_id: params.userId,
           cursor: params.cursor,
         }),
       });
@@ -112,7 +107,6 @@ export class SessionsClient {
 
     return {
       sessionId: params.sessionId,
-      userId: params.userId,
       title: output.title || '',
       documentIdentifier: output.document_identifier || '',
       chatHistory: output.chat_history || [],
@@ -123,20 +117,15 @@ export class SessionsClient {
 
   async appendChatEntry(params: {
     sessionId: string;
-    userId: string;
     documentIdentifier: string;
     entry: ChatHistoryEntry;
   }) {
-    return this.post(
-      {
-        operation: 'update_session',
-        session_id: params.sessionId,
-        user_id: params.userId,
-        document_identifier: params.documentIdentifier,
-        new_chat_entry: [params.entry],
-      },
-      { messageFrom: SERVER_MESSAGE }
-    );
+    return this.post({
+      operation: 'update_session',
+      session_id: params.sessionId,
+      document_identifier: params.documentIdentifier,
+      new_chat_entry: [params.entry],
+    });
   }
 
   /**
@@ -154,18 +143,17 @@ export class SessionsClient {
     return Array.isArray(data.document_keys) ? data.document_keys : documentKeys;
   }
 
-  async deleteSession(sessionId: string, userId: string): Promise<void> {
+  async deleteSession(sessionId: string): Promise<void> {
     await this.post(
-      { operation: 'delete_session', session_id: sessionId, user_id: userId },
-      { messageFrom: SERVER_MESSAGE, fallback: (status) => `Could not delete the chat (HTTP ${status})`, discardBody: true }
+      { operation: 'delete_session', session_id: sessionId },
+      { fallback: (status) => `Could not delete the chat (HTTP ${status})`, discardBody: true }
     );
   }
 
-  async getSessions(userId: string, documentIdentifier?: string | null, all: boolean = false): Promise<SessionListItem[]> {
+  async getSessions(documentIdentifier?: string | null, all: boolean = false): Promise<SessionListItem[]> {
     return this.post(
       {
         operation: all ? 'list_all_sessions_by_user_id' : 'list_sessions_by_user_id',
-        user_id: userId,
         document_identifier: documentIdentifier || undefined,
       },
       { fallback: 'Failed to fetch sessions' }

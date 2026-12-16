@@ -78,7 +78,7 @@ export const AccessDeniedProvider = ({
               className="gw-btn gw-btn--primary modal-button primary"
               onClick={handleCta}
             >
-              {payload?.cta?.label || "Go back to home"}
+              {payload?.cta?.label || "Go to home"}
             </button>
           </div>
         </div>

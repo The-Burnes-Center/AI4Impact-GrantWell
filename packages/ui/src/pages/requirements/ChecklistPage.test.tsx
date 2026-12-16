@@ -5,8 +5,6 @@ import { json, stubFetch } from "../../test/fetch-routes";
 import { renderApp } from "../../test/render";
 import ChecklistPage from "./ChecklistPage";
 
-vi.mock("../../components/navigation/UnifiedNavigation", () => ({ default: (): null => null }));
-
 const DESCRIPTION =
   "![logo](https://evil.example/pixel.png) [js](javascript:alert(1)) [plain](http://insecure.example) " +
   "[secure](https://grants.gov/x) [mail](mailto:help@example.org)";
@@ -121,6 +119,23 @@ describe("ChecklistPage heading and tabs", () => {
     expect(screen.getByRole("heading", { level: 1 })).toHaveAccessibleName("Requirements: Grant A");
     const facts = screen.getByRole("list", { name: "Key facts" });
     expect(within(facts).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Due Dec 15, 2026", "State"]);
+  });
+
+  it("takes the facts from the summary when the API sends them, without loading the grant list", async () => {
+    localStorage.setItem("checklistsHelpSeen", "true");
+    const net = stubFetch({
+      "GET /s3-nofo-summary": json({ ...SUMMARY, grant_type: "federal", expiration_date: null, is_rolling: true }),
+    });
+    renderApp(
+      <Routes>
+        <Route path="/requirements/:documentIdentifier" element={<ChecklistPage />} />
+      </Routes>,
+      { route: "/requirements/Grant%20A" }
+    );
+    await screen.findByRole("tab", { name: "Eligibility" });
+    const facts = screen.getByRole("list", { name: "Key facts" });
+    expect(within(facts).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Rolling deadline", "Federal"]);
+    expect(net.to("GET /s3-nofo-bucket-data")).toHaveLength(0);
   });
 
   it("leaves out a fact it doesn't know", async () => {

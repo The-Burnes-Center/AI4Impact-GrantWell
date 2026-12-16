@@ -108,7 +108,7 @@ export default function MfaGate({ children }: { children: React.ReactNode }) {
                 <Button ref={setUpButton} type="button" onClick={() => setExpanded(true)}>
                   Set it up
                 </Button>
-                <Button type="button" variant="ghost" onClick={onSignOut}>
+                <Button type="button" variant="secondary" onClick={onSignOut}>
                   Sign out
                 </Button>
               </div>

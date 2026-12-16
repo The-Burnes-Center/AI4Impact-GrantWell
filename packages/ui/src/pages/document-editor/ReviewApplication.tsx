@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import type { Components } from "react-markdown";
 import { useApiClient } from "../../hooks/use-api-client";
-import { getCurrentUser } from "aws-amplify/auth";
 import { LuArrowLeft, LuInfo, LuTriangleAlert } from "react-icons/lu";
 import { readDraftCache, writeDraftCache, pollForExportUrl } from "../../common/helpers/document-editor-utils";
+import { listedGrantFacts, summaryGrantFacts } from "../../common/api-client/grants-client";
 import {
   exportSections,
   grantSections,
@@ -124,16 +124,14 @@ const ReviewApplication: React.FC<ReviewApplicationProps> = ({
       if (!selectedNofo) return;
 
       try {
-        const username = (await getCurrentUser()).username;
-
-        const currentDraft = await apiClient.drafts.getDraft({
-          sessionId: sessionId,
-          userId: username,
-        });
+        const currentDraft = await apiClient.drafts.getDraft({ sessionId });
 
         if (currentDraft) {
           const result =
-            await apiClient.landingPage.getNOFOSummary(selectedNofo, { forApplication: true });
+            await apiClient.grants.getNOFOSummary(selectedNofo, { forApplication: true });
+          const facts = summaryGrantFacts(result);
+          if (facts) setGrantType(facts.grantType ?? null);
+          else void loadGrantTypeFromList(selectedNofo);
           const resolved = resolveApplicationSections(
             grantSections(result?.data?.ProjectNarrativeSections),
             currentDraft.sections,
@@ -151,25 +149,16 @@ const ReviewApplication: React.FC<ReviewApplicationProps> = ({
       }
     };
 
+    const loadGrantTypeFromList = async (grant: string) => {
+      try {
+        setGrantType(listedGrantFacts(await apiClient.grants.getGrants(), grant)?.grantType ?? null);
+      } catch {
+        /* the after-export steps fall back to the funder-neutral wording */
+      }
+    };
+
     fetchDraftData();
   }, [apiClient, selectedNofo, sessionId]);
-
-  useEffect(() => {
-    if (!selectedNofo) return;
-    let active = true;
-    apiClient.landingPage
-      .getNOFOs()
-      .then((result: { nofoData?: Array<{ name: string; grant_type?: string | null }> }) => {
-        const match = result?.nofoData?.find((n) => n.name === selectedNofo);
-        if (active) setGrantType(match?.grant_type ?? null);
-      })
-      .catch(() => {
-        /* the after-export steps fall back to the funder-neutral wording */
-      });
-    return () => {
-      active = false;
-    };
-  }, [apiClient, selectedNofo]);
 
   useEffect(() => {
     if (sections.length === 0) return;
@@ -246,9 +235,8 @@ const ReviewApplication: React.FC<ReviewApplicationProps> = ({
 
   const fetchDraftForExport = async () => {
     if (!selectedNofo) return { draftData: null, grantName: null, resolved: null };
-    const username = (await getCurrentUser()).username;
-    const draftData = await apiClient.drafts.getDraft({ sessionId, userId: username });
-    const nofoSummary = await apiClient.landingPage.getNOFOSummary(selectedNofo, { forApplication: true });
+    const draftData = await apiClient.drafts.getDraft({ sessionId });
+    const nofoSummary = await apiClient.grants.getNOFOSummary(selectedNofo, { forApplication: true });
     const grantName = nofoSummary?.data?.GrantName || null;
     const resolved = draftData
       ? resolveApplicationSections(
@@ -310,6 +298,7 @@ const ReviewApplication: React.FC<ReviewApplicationProps> = ({
       if (!draftData || !resolved) throw new Error("No application data available for export.");
 
       const payload = {
+        documentIdentifier: draftData.documentIdentifier || selectedNofo || undefined,
         title: draftData.title,
         grantName: grantName || undefined,
         projectBasics: draftData.projectBasics,
@@ -320,24 +309,14 @@ const ReviewApplication: React.FC<ReviewApplicationProps> = ({
       if (format === "docx") {
         await downloadBlob(await apiClient.drafts.generateDOCX(payload), filename);
       } else {
-        let jobId: string | null = null;
-        try {
-          jobId = await apiClient.drafts.startPdfExport(payload);
-        } catch (startError) {
-          console.warn("Async PDF export unavailable, falling back to sync:", startError);
-        }
-        if (jobId) {
-          const id = jobId;
-          downloadFromUrl(
-            await pollForExportUrl({
-              poll: () => apiClient.drafts.pollDraftJob(id),
-              intervalMs: PDF_EXPORT_POLL_MS,
-              timeoutMs: PDF_EXPORT_TIMEOUT_MS,
-            })
-          );
-        } else {
-          await downloadBlob(await apiClient.drafts.generatePDF(payload), filename);
-        }
+        const jobId = await apiClient.drafts.startPdfExport(payload);
+        downloadFromUrl(
+          await pollForExportUrl({
+            poll: () => apiClient.drafts.pollDraftJob(jobId),
+            intervalMs: PDF_EXPORT_POLL_MS,
+            timeoutMs: PDF_EXPORT_TIMEOUT_MS,
+          })
+        );
       }
 
       setExportStatus(`${label} ready. Downloaded as ${filename}.`);

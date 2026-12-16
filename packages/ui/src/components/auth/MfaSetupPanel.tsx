@@ -111,7 +111,7 @@ function SetupSteps({
             </Button>
           )}
           {onCancel && (
-            <Button type="button" variant="ghost" onClick={onCancel} disabled={starting}>
+            <Button type="button" variant="secondary" onClick={onCancel} disabled={starting}>
               {cancelLabel}
             </Button>
           )}
@@ -147,7 +147,7 @@ function SetupSteps({
           Turn on two-step verification
         </Button>
         {onCancel && (
-          <Button type="button" variant="ghost" onClick={onCancel} disabled={busy}>
+          <Button type="button" variant="secondary" onClick={onCancel} disabled={busy}>
             {cancelLabel}
           </Button>
         )}

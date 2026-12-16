@@ -11,7 +11,6 @@ import { useChatPanel } from "../../../components/chat/chat-panel-context";
 import { ChatBotMessageType } from "../../../components/chat/types";
 import PlaygroundPage from "./PlaygroundPage";
 
-vi.mock("../../../components/navigation/UnifiedNavigation", () => ({ default: (): null => null }));
 
 const CITATIONS = [
   { n: 1, at: [5], quote: "Design 40%.", document: "Grant document", page: 18 },
@@ -62,6 +61,27 @@ const render = () =>
     </Routes>,
     { route: "/chat/s1?grant=Grant%20A" }
   );
+
+describe("Chat page grant name", () => {
+  it("names the grant from its identifier when the summary can't be read", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    phoneScreen(false);
+    stubFetch({
+      "GET /s3-nofo-summary": json({ message: "Server error" }, 500),
+      "POST /user-documents/list": json({ documents: [] }),
+      "POST /user-session": json({ document_keys: [], exists: true }),
+      "GET /grant-pdf-url": json({ available: true, signedUrl: "https://s3.test/g" }),
+      "POST /user-documents/relevance": json({ documents: [] }),
+    });
+    renderApp(
+      <Routes>
+        <Route path="/chat/:sessionId" element={<PlaygroundPage />} />
+      </Routes>,
+      { route: "/chat/s1?grant=Bridge%20Grant%2F" }
+    );
+    expect(await screen.findByRole("heading", { level: 1, name: "Chat: Bridge Grant" })).toBeInTheDocument();
+  });
+});
 
 describe("Chat page Grant panel", () => {
   it("shows the panel beside the chat and hides it with a toggle the browser remembers", async () => {

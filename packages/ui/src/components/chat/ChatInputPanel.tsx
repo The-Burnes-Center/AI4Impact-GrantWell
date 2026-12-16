@@ -318,7 +318,6 @@ function ChatInputPanel(props: ChatInputPanelProps) {
       const apiClient = new ApiClient(appContext);
       await apiClient.sessions.appendChatEntry({
         sessionId: props.session.id,
-        userId: username,
         documentIdentifier: props.documentIdentifier,
         entry: {
           user: prev.content,
@@ -447,7 +446,7 @@ function ChatInputPanel(props: ChatInputPanelProps) {
               ...history.slice(0, -1),
               {
                 type: ChatBotMessageType.AI,
-                content: "Response timed out!",
+                content: "The assistant took too long to answer. Try again.",
                 // Read by Chat's status region so the timeout is still spoken
                 // now that the transcript is no longer a live region.
                 metadata: { timedOut: true },
