@@ -21,9 +21,14 @@ export const handler = async (event) => {
   // Reprocessing re-runs the pipeline for this NOFO; state admins may only reprocess their own.
   const denied = await grantEditDenial(event, metadataTable, nofoName);
   if (denied) return denied;
-  if (lacksScope(await readMetadataRow(nofoName))) {
-    return jsonResponse(409, { error: UNSCOPED_GRANT_MESSAGE });
+  let row;
+  try {
+    row = await readMetadataRow(nofoName);
+  } catch (error) {
+    console.error(`Could not read the grant row of ${nofoName}:`, error);
+    return jsonResponse(503, { error: "The grant couldn't be read. Try again." });
   }
+  if (lacksScope(row)) return jsonResponse(409, { error: UNSCOPED_GRANT_MESSAGE });
 
   const bucket = process.env.BUCKET;
   const queueUrl = process.env.QUEUE_URL;

@@ -49,12 +49,21 @@ describe("a grant whose row records no scope", () => {
     const reprocess = await load("nofo-pipeline/reprocess");
     const res = await reprocess(post(as(["Developer"]), { nofoName: "Unscoped" }));
     expect(res.statusCode).toBe(409);
-    expect(JSON.parse(res.body).error).toMatch(/no recorded type/);
+    expect(JSON.parse(res.body).error).toMatch(/no recorded type .* A developer or moderator can set it/);
     expect(sqs.commandCalls(SendMessageCommand)).toHaveLength(0);
     expect(stagesSet()).toHaveLength(0);
 
     expect((await reprocess(post(as(["Developer"]), { nofoName: "Federal" }))).statusCode).toBe(200);
     expect(sqs.commandCalls(SendMessageCommand)).toHaveLength(1);
+  });
+
+  it("Reprocess answers 503 with a message when the grant row can't be read", async () => {
+    const reprocess = await load("nofo-pipeline/reprocess");
+    ddb.on(GetItemCommand).rejects(Object.assign(new Error("Rate exceeded"), { name: "ThrottlingException" }));
+    const res = await reprocess(post(as(["Developer"]), { nofoName: "Federal" }));
+    expect(res.statusCode).toBe(503);
+    expect(JSON.parse(res.body).error).toBe("The grant couldn't be read. Try again.");
+    expect(sqs.commandCalls(SendMessageCommand)).toHaveLength(0);
   });
 
   it("gets no re-upload URL from the review", async () => {

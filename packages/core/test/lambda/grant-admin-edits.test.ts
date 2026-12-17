@@ -181,13 +181,41 @@ describe("promoting a federal grant to a state copy", () => {
     expect(ddb.commandCalls(UpdateItemCommand)).toHaveLength(0);
   });
 
-  it("also lists the copy's ETag when it differs from the source's", async () => {
+  it("lists the copy's ETag in place of the source's right after copying it, when they differ", async () => {
     rows["Fed Grant"] = { nofo_name: "Fed Grant", scope: "federal", status: "active" };
-    s3.on(HeadObjectCommand, { Key: "Fed Grant (Massachusetts)/NOFO-File-PDF" }).resolves({ ETag: '"def456"' });
+    const order: string[] = [];
+    s3.on(CopyObjectCommand).callsFake(({ Bucket, Key }) => {
+      order.push(`copy ${Bucket}/${Key}`);
+      return Key === "Fed Grant (Massachusetts)/NOFO-File-PDF" ? { CopyObjectResult: { ETag: '"def456"' } } : {};
+    });
+    ddb.on(UpdateItemCommand).callsFake(({ UpdateExpression }) => (order.push(UpdateExpression), {}));
+
     expect((await promote("Fed Grant")).statusCode).toBe(200);
-    const [update] = ddb.commandCalls(UpdateItemCommand).map((c) => c.args[0].input);
-    expect(update.UpdateExpression).toBe("ADD swap_document_etags :etags");
-    expect(update.ExpressionAttributeValues).toEqual({ ":etags": { SS: ["def456"] } });
+
+    const doc = order.indexOf("copy nofos-bucket/Fed Grant (Massachusetts)/NOFO-File-PDF");
+    expect(order.slice(doc + 1, doc + 3)).toEqual(["ADD swap_document_etags :etags", "DELETE swap_document_etags :etags"]);
+    const [add, del] = ddb.commandCalls(UpdateItemCommand).map((c) => c.args[0].input.ExpressionAttributeValues);
+    expect(add).toEqual({ ":etags": { SS: ["def456"] } });
+    expect(del).toEqual({ ":etags": { SS: ["abc123"] } });
+  });
+
+  it("writes the copy's sidecar for its own name and state, and copies the document last", async () => {
+    rows["Fed Grant"] = { nofo_name: "Fed Grant", scope: "federal", status: "active" };
+    s3.on(ListObjectsV2Command, { Bucket: "nofos-bucket" }).resolves({
+      Contents: [{ Key: "Fed Grant/NOFO-File-PDF" }, { Key: "Fed Grant/NOFO-File-PDF.metadata.json" }],
+    });
+    const sidecar = { metadataAttributes: { documentType: "NOFO", documentIdentifier: "Fed Grant", nofoName: "Fed Grant", scope: "federal", agency: "HHS" } };
+    s3.on(GetObjectCommand, { Bucket: "nofos-bucket" }).resolves({ Body: { transformToString: async () => JSON.stringify(sidecar) } } as any);
+
+    expect((await promote("Fed Grant")).statusCode).toBe(200);
+
+    const grantCopies = s3.commandCalls(CopyObjectCommand).map((c) => c.args[0].input).filter((i) => i.Bucket === "nofos-bucket");
+    expect(grantCopies.map((i) => i.Key)).toEqual(["Fed Grant (Massachusetts)/NOFO-File-PDF"]);
+    const put = s3.commandCalls(PutObjectCommand).map((c) => c.args[0].input).find((i) => i.Key === "Fed Grant (Massachusetts)/NOFO-File-PDF.metadata.json")!;
+    expect(put.Bucket).toBe("nofos-bucket");
+    expect(JSON.parse(String(put.Body))).toEqual({
+      metadataAttributes: { documentType: "NOFO", documentIdentifier: "Fed Grant (Massachusetts)", nofoName: "Fed Grant (Massachusetts)", scope: "state", state: "MA", agency: "HHS" },
+    });
   });
 
   it("removes its row when the copy fails, so the promote can be tried again", async () => {

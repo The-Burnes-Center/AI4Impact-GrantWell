@@ -10,7 +10,7 @@
  *   POST /nofo-promote-copy { nofoName }  -> { newName }
  */
 
-import { HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { CopyObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { DeleteItemCommand, DynamoDBClient, PutItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { marshall } from "@aws-sdk/util-dynamodb";
 import {
@@ -21,9 +21,11 @@ import {
   jsonResponse,
   stateNameFromCode,
   copyArtifacts,
-  copyFolder,
+  copySource,
   grantNameProblem,
   isMissingObject,
+  listKeys,
+  movedKey,
   normalizeEtag,
   readGrantMetadataRow,
 } from "grantwell-shared";
@@ -79,8 +81,7 @@ export const handler = async (event) => {
       return jsonResponse(409, { message: `A copy named "${newName}" already exists.` });
     }
     try {
-      await copyFolder(s3Client, BUCKET, nofoName, newName);
-      await recordChangedEtags(newName, documents);
+      await copyGrantFiles(nofoName, newName, targetState, documents);
       await copyArtifacts(s3Client, nofoName, newName);
     } catch (error) {
       await removeStateCopyRow(newName, nofoName);
@@ -113,22 +114,59 @@ async function documentEtags(nofoName) {
   return documents;
 }
 
-/** A copy whose ETag differs from its source's would otherwise run the pipeline. */
-async function recordChangedEtags(newName, documents) {
-  const changed = [];
-  for (const { file, etag } of documents) {
-    const copied = normalizeEtag((await headDocument(`${newName}/${file}`))?.ETag);
-    if (copied && copied !== etag) changed.push(copied);
+/**
+ * Copies the grant's folder in the grant bucket, documents last. Each sidecar is rewritten for the
+ * copy, since no pipeline run will publish one.
+ */
+async function copyGrantFiles(nofoName, newName, state, documents) {
+  const documentKeys = new Set(documents.map(({ file }) => `${nofoName}/${file}`));
+  for (const key of await listKeys(s3Client, BUCKET, `${nofoName}/`)) {
+    if (documentKeys.has(key)) continue;
+    if (key.endsWith(".metadata.json")) await writeCopySidecar(key, movedKey(key, nofoName, newName), newName, state);
+    else await copyKey(key, movedKey(key, nofoName, newName));
   }
-  if (!changed.length) return;
-  await dynamoClient.send(
-    new UpdateItemCommand({
-      TableName: METADATA_TABLE,
-      Key: marshall({ nofo_name: newName }),
-      UpdateExpression: `ADD ${COPIED_DOCUMENT_ETAGS} :etags`,
-      ExpressionAttributeValues: { ":etags": { SS: changed } },
-    })
+  for (const { file, etag } of documents) {
+    const copied = await copyKey(`${nofoName}/${file}`, `${newName}/${file}`);
+    await replaceRecordedEtag(newName, etag, normalizeEtag(copied?.CopyObjectResult?.ETag));
+  }
+}
+
+const copyKey = (from, to) =>
+  s3Client.send(new CopyObjectCommand({ Bucket: BUCKET, CopySource: copySource(BUCKET, from), Key: to }));
+
+async function writeCopySidecar(from, to, newName, state) {
+  const stored = await s3Client.send(new GetObjectCommand({ Bucket: BUCKET, Key: from }));
+  const metadata = JSON.parse(await stored.Body.transformToString());
+  const attributes = metadata?.metadataAttributes;
+  if (attributes) {
+    attributes.documentIdentifier = newName;
+    if ("nofoName" in attributes) attributes.nofoName = newName;
+    attributes.scope = "state";
+    attributes.state = state;
+  }
+  await s3Client.send(
+    new PutObjectCommand({ Bucket: BUCKET, Key: to, Body: JSON.stringify(metadata), ContentType: "application/json" })
   );
+}
+
+/** A copy whose ETag differs from its source's (a multipart source) would otherwise run the pipeline. */
+async function replaceRecordedEtag(newName, sourceEtag, copiedEtag) {
+  if (!copiedEtag || copiedEtag === sourceEtag) return;
+  const update = (expression, etag) =>
+    dynamoClient.send(
+      new UpdateItemCommand({
+        TableName: METADATA_TABLE,
+        Key: marshall({ nofo_name: newName }),
+        UpdateExpression: `${expression} ${COPIED_DOCUMENT_ETAGS} :etags`,
+        ExpressionAttributeValues: { ":etags": { SS: [etag] } },
+      })
+    );
+  await update("ADD", copiedEtag);
+  try {
+    await update("DELETE", sourceEtag);
+  } catch (error) {
+    console.warn(`Could not forget the source document's ETag on "${newName}":`, error.message);
+  }
 }
 
 async function removeStateCopyRow(newName, sourceName) {

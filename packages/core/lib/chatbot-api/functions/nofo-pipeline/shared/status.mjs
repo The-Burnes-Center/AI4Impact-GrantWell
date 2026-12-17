@@ -18,7 +18,7 @@ export async function readMetadataRow(nofoName, { consistentRead = false } = {})
 }
 
 export const UNSCOPED_GRANT_MESSAGE =
-  "This grant has no recorded type (federal or state). Upload its document again to set one.";
+  "This grant has no recorded type (federal or state). A developer or moderator can set it by uploading the grant again from Add grant.";
 
 /** True when the grant's row records no scope, so the dispatcher refuses to run it. */
 export const lacksScope = (row) => Boolean(process.env.NOFO_METADATA_TABLE_NAME) && !row?.scope;
