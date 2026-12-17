@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { LuDownload, LuFileText, LuTrash2 } from "react-icons/lu";
-import UnifiedNavigation from "../../components/navigation/UnifiedNavigation";
+import { useRegisterNavigation } from "../../components/navigation/navigation-context";
 import PageHeader from "../../components/common/PageHeader";
 import ConfirmationModal from "../../components/common/ConfirmationModal";
 import LibraryUpload from "../../components/documents/LibraryUpload";
@@ -10,12 +10,12 @@ import { LIBRARY_FOLDER, documentTypeLabel, formatFileSize, type LibraryDocument
 import "../../styles/dashboard.css";
 import "../../styles/document-manager.css";
 import SkeletonRows from "../../components/ui/SkeletonRows";
+import { formatDate } from "../../common/format-date";
 
-const formatDate = (value: string) =>
-  new Date(value).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
 
 export default function DocumentsPage() {
   const library = useDocumentLibrary();
+  useRegisterNavigation();
   const [toDelete, setToDelete] = useState<LibraryDocument | null>(null);
   const [editing, setEditing] = useState<LibraryDocument | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -52,7 +52,6 @@ export default function DocumentsPage() {
 
   return (
     <div style={{ display: "flex", minHeight: "100vh", width: "100%" }}>
-      <UnifiedNavigation />
       <div className="dashboard-container" style={{ flex: 1, display: "flex", flexDirection: "column" }}>
         <div className="dashboard-main-content">
           <PageHeader

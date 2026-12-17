@@ -1,8 +1,14 @@
 import { ChatBotHistoryItem, ChatBotMessageType } from "./types";
+import type { ChatHistoryEntry } from "../../common/types/document";
 
 type ChatMetadata = ChatBotHistoryItem["metadata"];
 
-const ERROR_SENTINEL = "<!ERROR!>:";
+export const ERROR_SENTINEL = "<!ERROR!>:";
+export const RESET_SENTINEL = "<!RESET!>";
+export const LIMIT_SENTINEL = "<!LIMIT!>";
+export const NEXT_SENTINEL = "<!NEXT!>";
+export const ACCESS_DENIED_SENTINEL = "<!ACCESS_DENIED!>";
+export const EOF_SENTINEL = "!<|EOF_STREAM|>!";
 
 export const CHAT_ERROR_MESSAGE = "Something went wrong while answering. Try again in a moment.";
 
@@ -15,8 +21,6 @@ export function chatErrorText(frame: string): string {
   const text = at === -1 ? "" : frame.slice(at + ERROR_SENTINEL.length).trim();
   return text || CHAT_ERROR_MESSAGE;
 }
-
-export const RESET_SENTINEL = "<!RESET!>";
 
 /**
  * API Gateway's own frames on the chat socket, such as `{"message": "Endpoint request timed out",
@@ -34,79 +38,30 @@ export function isGatewayErrorFrame(frame: unknown): boolean {
   }
 }
 
-/**
- * Converts backend chat history format to frontend format
- * Backend format: [{ user: "message", chatbot: "response", metadata: "..." }]
- * Frontend format: [{ type: "Human", content: "...", metadata: {} }, { type: "AI", content: "...", metadata: {...} }]
- */
-export function parseChatHistory(backendHistory: Array<Record<string, unknown>>): ChatBotHistoryItem[] {
-  if (!backendHistory || !Array.isArray(backendHistory)) {
-    return [];
-  }
+/** Turns stored `{ user, chatbot, metadata }` turns into a Human message (skipped when empty, as for the greeting) and an AI message. */
+export function parseChatHistory(backendHistory: ChatHistoryEntry[]): ChatBotHistoryItem[] {
+  if (!Array.isArray(backendHistory)) return [];
 
   const frontendHistory: ChatBotHistoryItem[] = [];
-
   for (const entry of backendHistory) {
-    // Handle both old format (user/chatbot) and new format (type/content)
-    if (entry.user !== undefined && entry.chatbot !== undefined) {
-      // Backend format: { user: "...", chatbot: "...", metadata: "..." }
-      // Handle case where user is empty string (initial greeting)
-      const isEmptyUser = entry.user === "";
-      
-      let metadata: ChatMetadata = {};
-      try {
-        // Metadata might be a string or already an object
-        if (typeof entry.metadata === 'string' && entry.metadata.trim()) {
-          const parsed = JSON.parse(entry.metadata);
-          // If parsed result is an array, wrap it in Sources object (for compatibility with ChatMessage component)
-          if (Array.isArray(parsed)) {
-            metadata = { Sources: parsed } as ChatMetadata;
-          } else {
-            metadata = parsed as ChatMetadata;
-          }
-        } else if (entry.metadata) {
-          // If it's already an object but has an array at root, wrap it
-          if (Array.isArray(entry.metadata)) {
-            metadata = { Sources: entry.metadata } as ChatMetadata;
-          } else {
-            metadata = entry.metadata as ChatMetadata;
-          }
-        }
-      } catch (e) {
-        console.warn('Failed to parse metadata:', e);
-        metadata = {};
-      }
+    if (entry.user === undefined || entry.chatbot === undefined) continue;
 
-      // Only add user message if it's not empty (for initial greetings)
-      if (!isEmptyUser) {
-        frontendHistory.push({
-          type: ChatBotMessageType.Human,
-          content: String(entry.user),
-          metadata: {},
-        });
-      }
-
-      frontendHistory.push({
-        type: ChatBotMessageType.AI,
-        content: String(entry.chatbot),
-        metadata: metadata,
-      });
-    } else if (entry.type && entry.content) {
-      // Already in frontend format, just ensure metadata is an object
-      let metadata: ChatMetadata = (entry.metadata || {}) as ChatMetadata;
-      
-      // Ensure Sources array is properly formatted if metadata exists
-      if (metadata && typeof metadata === 'object' && !('Sources' in metadata) && Array.isArray(metadata)) {
-        metadata = { Sources: metadata } as ChatMetadata;
-      }
-      
-      frontendHistory.push({
-        type: entry.type as ChatBotMessageType,
-        content: String(entry.content),
-        metadata: metadata,
-      });
+    if (entry.user !== "") {
+      frontendHistory.push({ type: ChatBotMessageType.Human, content: String(entry.user), metadata: {} });
     }
+    frontendHistory.push({ type: ChatBotMessageType.AI, content: String(entry.chatbot), metadata: parseMetadata(entry.metadata) });
   }
-
   return frontendHistory;
+}
+
+// Older turns stored the sources list on its own, as a JSON-encoded array.
+function parseMetadata(raw: unknown): ChatMetadata {
+  try {
+    const parsed: unknown = typeof raw === "string" ? (raw.trim() ? JSON.parse(raw) : {}) : raw;
+    if (Array.isArray(parsed)) return { Sources: parsed } as ChatMetadata;
+    return parsed && typeof parsed === "object" ? (parsed as ChatMetadata) : {};
+  } catch (e) {
+    console.warn("Failed to parse metadata:", e);
+    return {};
+  }
 }

@@ -14,3 +14,17 @@ export function haikuJudge(rule: (sentence: string) => string = () => "supported
     } as any;
   };
 }
+
+/** A Bedrock response stream of these events; throws `failAfter` once they run out. */
+export function stream(events: object[], failAfter?: Error) {
+  return {
+    body: (async function* () {
+      for (const e of events) yield { chunk: { bytes: new TextEncoder().encode(JSON.stringify(e)) } };
+      if (failAfter) throw failAfter;
+    })(),
+  } as any;
+}
+
+export const text = (t: string) => ({ type: "content_block_delta", delta: { type: "text_delta", text: t } });
+export const stop = (reason: string) => ({ type: "message_delta", delta: { stop_reason: reason } });
+export const answer = (t: string) => stream([text(t), stop("end_turn")]);

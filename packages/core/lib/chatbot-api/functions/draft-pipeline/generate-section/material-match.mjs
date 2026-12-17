@@ -5,10 +5,11 @@
  * not drafted; its note says what to fill in. Summary sections (abstract, executive summary...)
  * are written last, from the drafted sections, and only when at least one of those is drafted.
  *
- * Fails open: when the check can't run, every section is drafted as before.
+ * Fails open: when the check can't run, every section is drafted.
  */
 
 import { InvokeModelCommand } from '@aws-sdk/client-bedrock-runtime';
+import { PROJECT_BASICS_LABELS } from 'grantwell-shared';
 
 export const MATCH_TIMEOUT_MS = 60_000;
 const MAX_ANSWER_CHARS = 1500;
@@ -22,16 +23,6 @@ export const SUMMARY_TITLE = /\b(?:abstract|executive summary|project (?:summary
 
 export const SUMMARY_SKIP_NOTE = 'Not drafted: write or draft the other sections first; this summary is written from them';
 const GENERIC_MISSING = 'add details for this section to your answers, Project basics or Additional information';
-
-const PROJECT_BASICS_LABELS = {
-  projectName: 'Project name',
-  organizationName: 'Organization name',
-  requestedAmount: 'Requested amount',
-  location: 'Location',
-  zipCode: 'ZIP code',
-  contactName: 'Contact name',
-  contactEmail: 'Contact email',
-};
 
 const esc = (value) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const attr = (value) => esc(value).replace(/"/g, '&quot;');
@@ -78,13 +69,16 @@ const MATCH_SCHEMA = {
   additionalProperties: false,
 };
 
-const isMeaningful = (value) => typeof value === 'string' && value.trim() !== '';
+export const hasText = (value) => typeof value === 'string' && value.trim() !== '';
+
+/** A section item's title. Executions started before items carried `name` still send `item`. */
+export const sectionTitle = (section) => section?.name ?? section?.item ?? '';
 
 /** The questions as the applicant numbered them, each with its answer when there is one. */
 export function numberedQuestions({ questions, questionnaireAnswers, questionnaire }) {
-  const answers = (Array.isArray(questionnaireAnswers) ? questionnaireAnswers : []).filter((a) => isMeaningful(a?.answer));
+  const answers = (Array.isArray(questionnaireAnswers) ? questionnaireAnswers : []).filter((a) => hasText(a?.answer));
   const listed = (Array.isArray(questions) ? questions : [])
-    .filter((q) => q && Number.isInteger(q.number) && isMeaningful(q.question))
+    .filter((q) => q && Number.isInteger(q.number) && hasText(q.question))
     .sort((a, b) => a.number - b.number);
   const unclaimed = [...answers];
   const rows = listed.map((q) => {
@@ -96,7 +90,7 @@ export function numberedQuestions({ questions, questionnaireAnswers, questionnai
   for (const a of unclaimed) rows.push({ number: null, question: a.question || '', answer: a.answer });
   if (answers.length === 0 && questionnaire && typeof questionnaire === 'object') {
     for (const value of Object.values(questionnaire)) {
-      if (isMeaningful(value)) rows.push({ number: null, question: '', answer: value });
+      if (hasText(value)) rows.push({ number: null, question: '', answer: value });
     }
   }
   return rows;
@@ -104,16 +98,16 @@ export function numberedQuestions({ questions, questionnaireAnswers, questionnai
 
 export function matchRequest({ sections, questions, projectBasics, additionalInfo, documents }) {
   const sectionLines = sections.map((s) =>
-    `<section id="${attr(s.id)}">\n<title>${esc(s.item)}</title>\n<description>${esc(clip(s.description, MAX_DESCRIPTION_CHARS))}</description>\n</section>`
+    `<section id="${attr(s.id)}">\n<title>${esc(sectionTitle(s))}</title>\n<description>${esc(clip(s.description, MAX_DESCRIPTION_CHARS))}</description>\n</section>`
   );
   const questionLines = questions.map((q) => {
     const number = q.number === null ? '' : ` number="${q.number}"`;
-    const answer = isMeaningful(q.answer) ? esc(clip(q.answer, MAX_ANSWER_CHARS)) : '(not answered)';
+    const answer = hasText(q.answer) ? esc(clip(q.answer, MAX_ANSWER_CHARS)) : '(not answered)';
     return `<question${number}>\n<text>${esc(q.question || '(question text unavailable)')}</text>\n<answer>${answer}</answer>\n</question>`;
   });
   const basics = projectBasics && typeof projectBasics === 'object' ? projectBasics : {};
   const basicsLines = Object.entries(PROJECT_BASICS_LABELS).map(([key, label]) =>
-    `<field name="${label}">${isMeaningful(basics[key]) ? esc(clip(basics[key], 300)) : '(empty)'}</field>`
+    `<field name="${label}">${hasText(basics[key]) ? esc(clip(basics[key], 300)) : '(empty)'}</field>`
   );
 
   let attachedPages = 0;
@@ -136,7 +130,7 @@ export function matchRequest({ sections, questions, projectBasics, additionalInf
     `<sections>\n${sectionLines.join('\n')}\n</sections>`,
     `<questionnaire>\n${questionLines.length ? questionLines.join('\n') : '(no questions answered)'}\n</questionnaire>`,
     `<project_basics>\n${basicsLines.join('\n')}\n</project_basics>`,
-    `<additional_information>\n${isMeaningful(additionalInfo) ? esc(clip(additionalInfo, MAX_ADDITIONAL_CHARS)) : '(none)'}\n</additional_information>`,
+    `<additional_information>\n${hasText(additionalInfo) ? esc(clip(additionalInfo, MAX_ADDITIONAL_CHARS)) : '(none)'}\n</additional_information>`,
     `<documents>\n${documentLines.length ? documentLines.join('\n') : '(none)'}\n</documents>`,
   ].join('\n\n');
 
@@ -174,7 +168,7 @@ export function parseMatch(reply, sections) {
   for (const s of sections) {
     const v = byId.get(s.id);
     verdicts.set(s.id, {
-      summary: typeof v?.summary === 'boolean' ? v.summary : SUMMARY_TITLE.test(s.item || ''),
+      summary: typeof v?.summary === 'boolean' ? v.summary : SUMMARY_TITLE.test(sectionTitle(s)),
       material: v ? v.material !== false : true,
       sources: Array.isArray(v?.sources) ? v.sources.map(String).slice(0, 20) : [],
       missing: v && v.material === false ? cleanMissing(v.missing) : '',
@@ -182,7 +176,7 @@ export function parseMatch(reply, sections) {
   }
   // A reply that makes every section a summary would leave nothing to summarize from.
   if (sections.length > 1 && [...verdicts.values()].every((v) => v.summary)) {
-    for (const s of sections) verdicts.get(s.id).summary = SUMMARY_TITLE.test(s.item || '');
+    for (const s of sections) verdicts.get(s.id).summary = SUMMARY_TITLE.test(sectionTitle(s));
   }
   return verdicts;
 }
@@ -229,7 +223,7 @@ export function planSections(sections, verdicts, { priorMain = false } = {}) {
 
 /** The plan when the check can't run: everything is drafted, summaries (by title) last. */
 export function fallbackPlan(sections) {
-  const verdicts = new Map(sections.map((s) => [s.id, { summary: SUMMARY_TITLE.test(s.item || ''), material: true, sources: [], missing: '' }]));
+  const verdicts = new Map(sections.map((s) => [s.id, { summary: SUMMARY_TITLE.test(sectionTitle(s)), material: true, sources: [], missing: '' }]));
   if (sections.length > 1 && [...verdicts.values()].every((v) => v.summary)) for (const v of verdicts.values()) v.summary = false;
   return planSections(sections, verdicts, { priorMain: true });
 }

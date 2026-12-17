@@ -1,6 +1,7 @@
 import { signOut } from "aws-amplify/auth";
+import { STORAGE_KEYS } from "./storage-keys";
 
-const NOTICE_KEY = "gw.sessionEnded";
+const NOTICE_KEY = STORAGE_KEYS.sessionEnded;
 let signedIn = false;
 let ending = false;
 

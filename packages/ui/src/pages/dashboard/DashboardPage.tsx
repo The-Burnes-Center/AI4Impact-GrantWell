@@ -2,9 +2,9 @@ import React, { useState, useEffect, useCallback, useLayoutEffect, useMemo, useR
 import { SINGLE_STATE } from "../../common/states";
 import { useNavigate, useLocation, Navigate } from "react-router";
 import { useApiClient } from "../../hooks/use-api-client";
-import { useAdminCheck } from "../../hooks/use-admin-check";
+import { useIdentity } from "../../hooks/use-identity";
 import { useNotifications } from "../../components/notifications/NotificationManager";
-import UnifiedNavigation from "../../components/navigation/UnifiedNavigation";
+import { useRegisterNavigation } from "../../components/navigation/navigation-context";
 import NOFOsTab from "./components/NOFOsTab";
 import PaginationControls from "../../components/common/PaginationControls";
 import FeatureRolloutsTab from "./components/FeatureRolloutsTab";
@@ -20,15 +20,16 @@ import {
 import { Modal } from "../../components/common/Modal";
 import PageHeader from "../../components/common/PageHeader";
 import { GRANT_TYPES, type NOFO, type GrantTypeId } from "../../common/types/nofo";
-import type { RawNOFOData } from "../../common/types/document";
+import { nextTabKey } from "../../common/tab-keys";
 import { LiveStatus } from "../../components/common/LiveStatus";
 import "../../styles/dashboard.css";
 import LoadingSpinner from "../../components/ui/LoadingSpinner";
 import AdminTabHeader from "./components/AdminTabHeader";
 import FilterSelect from "../../components/ui/FilterSelect";
 
+const RECENT_MS = 24 * 60 * 60 * 1000;
 
-const Dashboard: React.FC = () => {
+const DashboardPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<"grants" | "analytics" | "feature-rollouts" | "user-management" | "document-reviews">("grants");
    const [grantsSegment, setGrantsSegment] = useState<"all" | "processing" | "attention">("all");
   const [reviewFocus, setReviewFocus] = useState<string | null>(null);
@@ -78,13 +79,12 @@ const Dashboard: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const apiClient = useApiClient();
-  const { isAdmin, isDeveloper, isStateAdmin, userState, username, loading: roleLoading } = useAdminCheck();
-  // Same rule as the server's canEditAnyNofo: a state admin may scrape only on their single-state site.
+  const { isAdmin, isDeveloper, isStateAdmin, userState, username, loading: roleLoading } = useIdentity();
+  useRegisterNavigation();
+  // Same rule as the server's canEditAnyGrant: a state admin may scrape only on their single-state site.
   const canScrape = !isStateAdmin || Boolean(SINGLE_STATE && userState === SINGLE_STATE.code);
   const canManageUsers = isAdmin;
   const { addNotification } = useNotifications();
-
-  useEffect(() => { window.scrollTo(0, 0); }, [location.pathname]);
 
   // The processing-queue email links here.
   useEffect(() => {
@@ -96,46 +96,14 @@ const Dashboard: React.FC = () => {
   const fetchNofos = useCallback(async (showRefreshNotification = false, background = false) => {
     try {
       if (!background) setIsRefreshing(true);
-      const nofoResult = await apiClient.landingPage.getNOFOs();
-
-      if (nofoResult.nofoData) {
-        setNofos(nofoResult.nofoData.map((nofo: RawNOFOData, index: number) => ({
-          id: index,
-          name: nofo.name,
-          status: nofo.status || "active",
-          isPinned: nofo.isPinned || false,
-          isRolling: nofo.is_rolling || false,
-          expirationDate: nofo.expiration_date || null,
-          grantType: nofo.grant_type || null,
-          scope: nofo.scope === "federal" || nofo.scope === "state" ? nofo.scope : null,
-          state: nofo.state ? String(nofo.state).toUpperCase() : null,
-          agency: nofo.agency || null,
-          category: nofo.category || null,
-          processingStatus: nofo.processing_status ?? null,
-          processingCompletedAt: nofo.processing_completed_at ?? null,
-          processingOutcome: nofo.processing_outcome ?? null,
-          reviewFlag: nofo.review_flag
-            ? {
-                reason: nofo.review_flag.reason,
-                missingCategories: nofo.review_flag.missingCategories ?? [],
-                missingParts: nofo.review_flag.missingParts,
-                flaggedAt: nofo.review_flag.flaggedAt,
-              }
-            : null,
-        })));
-      } else {
-        setNofos((nofoResult.folders || []).map((nofo: string, index: number): NOFO => ({
-          id: index, name: nofo, status: "active", isPinned: false, isRolling: false,
-          expirationDate: null, grantType: null, agency: null, category: null,
-        })));
-      }
+      setNofos(await apiClient.grants.getGrants());
 
       if (showRefreshNotification) {
-        addNotification("success", "Admin dashboard refreshed successfully");
+        addNotification("success", "Admin dashboard refreshed");
       }
     } catch {
       if (showRefreshNotification) {
-        addNotification("error", "Failed to refresh Admin dashboard data");
+        addNotification("error", "Couldn't refresh the admin dashboard. Try again.");
       }
     } finally {
       if (!background) setIsRefreshing(false);
@@ -144,7 +112,7 @@ const Dashboard: React.FC = () => {
 
   const fetchPendingReviewCount = useCallback(async () => {
     try {
-      const m = await apiClient.landingPage.getProcessingMetrics();
+      const m = await apiClient.processingReviews.getProcessingMetrics();
       setPendingReviewCount(m.pendingCount + m.failedCount);
     } catch {
       // Non-critical
@@ -158,7 +126,6 @@ const Dashboard: React.FC = () => {
     );
   }, [isAdmin, fetchNofos, fetchPendingReviewCount]);
 
-  // Poll for processing status when any NOFO is in progress
   const hasProcessingNofos = nofos.some((n) => n.processingStatus);
 
   useEffect(() => {
@@ -205,30 +172,11 @@ const Dashboard: React.FC = () => {
           ? [{ key: "document-reviews" as const, ref: documentReviewsTabRef }]
           : []),
       ];
-      const currentIndex = tabs.findIndex((tab) => tab.key === activeTab);
-      if (currentIndex === -1) {
-        return;
-      }
-
-      const focusTabAt = (nextIndex: number) => {
-        const nextTab = tabs[nextIndex];
-        setActiveTab(nextTab.key);
-        nextTab.ref.current?.focus();
-      };
-
-      if (event.key === "ArrowRight") {
-        event.preventDefault();
-        focusTabAt((currentIndex + 1) % tabs.length);
-      } else if (event.key === "ArrowLeft") {
-        event.preventDefault();
-        focusTabAt((currentIndex - 1 + tabs.length) % tabs.length);
-      } else if (event.key === "Home") {
-        event.preventDefault();
-        focusTabAt(0);
-      } else if (event.key === "End") {
-        event.preventDefault();
-        focusTabAt(tabs.length - 1);
-      }
+      const next = nextTabKey(event.key, tabs.map((tab) => tab.key), activeTab);
+      if (next === null) return;
+      event.preventDefault();
+      setActiveTab(next);
+      tabs.find((tab) => tab.key === next)?.ref.current?.focus();
     },
     [activeTab, isDeveloper, canManageUsers]
   );
@@ -238,7 +186,7 @@ const Dashboard: React.FC = () => {
     try {
       setIsScraping(true);
       addNotification("info", "Starting automated grant scraping...");
-      const response = await apiClient.landingPage.triggerAutomatedScraper();
+      const response = await apiClient.grants.triggerAutomatedScraper();
       const result = response.result ?? response;
       const newCount = result.newQueued ?? result.processed ?? 0;
       const updatedCount = result.updatedQueued ?? 0;
@@ -291,7 +239,6 @@ const Dashboard: React.FC = () => {
     return filtered;
   }, [nofos, searchQuery, statusFilter, grantTypeFilter]);
 
-  const RECENT_MS = 24 * 60 * 60 * 1000;
   const processingNofos = useMemo(() => {
     const now = Date.now();
     return nofos.filter((n) => {
@@ -303,7 +250,7 @@ const Dashboard: React.FC = () => {
       const finished = new Date(n.processingCompletedAt).getTime();
       return !isNaN(finished) && now - finished <= RECENT_MS;
     });
-  }, [nofos, RECENT_MS, dismissedProcessing]);
+  }, [nofos, dismissedProcessing]);
 
   // Badge counts only actively-processing grants (recently-finished are informational, not "todo").
   const processingCount = useMemo(
@@ -392,13 +339,12 @@ const Dashboard: React.FC = () => {
   }, [currentPage, paginatedData.totalPages]);
 
 
-  if (loading || roleLoading) return <LoadingSpinner message="Loading Admin dashboard…" showMessage />;
+  if (loading || roleLoading) return <LoadingSpinner message="Loading admin dashboard…" showMessage />;
   if (!isAdmin) return <Navigate to="/home" replace />;
 
 
   return (
     <div style={{ display: "flex", minHeight: "100vh", width: "100%" }}>
-      <UnifiedNavigation />
       <div className="dashboard-container" style={{ flex: 1, display: "flex", flexDirection: "column" }}>
         <div className="dashboard-main-content">
           <PageHeader
@@ -433,7 +379,7 @@ const Dashboard: React.FC = () => {
             }
           />
 
-          <LiveStatus className="visually-hidden">{manualRefresh ? "Refreshing Admin dashboard" : null}</LiveStatus>
+          <LiveStatus className="visually-hidden">{manualRefresh ? "Refreshing admin dashboard" : null}</LiveStatus>
           <div role="status" aria-live="polite" className="visually-hidden">
             {showGrantBanner ? `Success! Grant "${addedGrantName}" has been added` : ""}
           </div>
@@ -817,4 +763,4 @@ const Dashboard: React.FC = () => {
   );
 };
 
-export default Dashboard;
+export default DashboardPage;

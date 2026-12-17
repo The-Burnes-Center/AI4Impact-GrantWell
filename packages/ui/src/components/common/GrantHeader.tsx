@@ -1,12 +1,9 @@
 import type { ReactNode } from "react";
 import { GRANT_TYPES, grantTypeTint, type GrantTypeId } from "../../common/types/nofo";
-import { Utils } from "../../common/utils";
+import type { GrantFacts } from "../../common/api-client/grants-client";
+import { formatDate } from "../../common/format-date";
 
-export interface GrantFacts {
-  expirationDate?: string | null;
-  isRolling?: boolean;
-  grantType?: string | null;
-}
+export type { GrantFacts };
 
 interface GrantHeaderProps {
   /** The page's name, shown small above the grant: "Requirements", "Chat", "Write application". */
@@ -23,7 +20,7 @@ export default function GrantHeader({ page, grantName, facts, actions, className
   const due = facts?.isRolling
     ? "Rolling deadline"
     : facts?.expirationDate
-      ? `Due ${Utils.formatExpirationDate(facts.expirationDate)}`
+      ? `Due ${formatDate(facts.expirationDate)}`
       : null;
 
   return (

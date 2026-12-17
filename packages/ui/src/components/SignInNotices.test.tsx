@@ -122,6 +122,20 @@ describe("WhatsNewDialog", () => {
     expect(await screen.findByRole("dialog", { name: WHATS_NEW })).toBeInTheDocument();
   });
 
+  it("shows to someone who saw an older release, not after a rollback to an older one", async () => {
+    mfaEnrolled(true);
+    localStorage.setItem("gw.whatsNewSeen.user-1", "3.3.7");
+    const older = renderApp(<SignInNotices />);
+    expect(await screen.findByRole("dialog", { name: WHATS_NEW })).toBeInTheDocument();
+    older.unmount();
+
+    localStorage.setItem("gw.whatsNewSeen.user-1", "99.0.0");
+    renderApp(<SignInNotices />);
+    await waitFor(() => expect(auth.fetchAuthSession).toHaveBeenCalled());
+    expect(dialog(WHATS_NEW)).not.toBeInTheDocument();
+    expect(localStorage.getItem("gw.whatsNewSeen.user-1")).toBe("99.0.0");
+  });
+
   it("still shows when storage is unavailable", async () => {
     mfaEnrolled(true);
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {

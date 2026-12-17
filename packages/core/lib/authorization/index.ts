@@ -7,29 +7,31 @@ import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as ses from 'aws-cdk-lib/aws-ses';
 import * as path from 'path';
-import { InstanceConfig, e2eBypassParameter, sesEmail, singleState, stateSites, supportedStatesEnv } from '../config/instance-config';
+import { InstanceConfig, e2eBypassParameter, sesConfigurationSetName, sesEmail, stateEnv, stateSites } from '../config/instance-config';
+import { usStatesEnv } from '../config/us-states';
 
-export interface AuthorizationStackProps {
+export interface AuthorizationProps {
   readonly config: InstanceConfig;
   readonly turnstileSecretKey?: string;
 }
 
-export class AuthorizationStack extends Construct {
-  public readonly lambdaAuthorizer: lambda.Function;
+export class Authorization extends Construct {
+  public readonly websocketAuthorizerFunction: lambda.Function;
   /** PreSignUp, PostConfirmation and PreAuthentication share this one function. */
   public readonly signupTriggerFunction: lambda.Function;
   public readonly userPool: UserPool;
   public readonly userPoolClient: UserPoolClient;
 
-  constructor(scope: Construct, id: string, props: AuthorizationStackProps) {
+  constructor(scope: Construct, id: string, props: AuthorizationProps) {
     super(scope, id);
 
     const { config } = props;
+    const { appName } = config.branding;
     const sesConfig = sesEmail(config);
 
     // Suppression stays off: one bounce would suppress the address and lock the user out of password reset.
     const authEmailConfigurationSet = sesConfig && new ses.ConfigurationSet(this, 'AuthEmailConfigurationSet', {
-      configurationSetName: `${config.aws.environment}-auth`,
+      configurationSetName: sesConfigurationSetName(config, 'auth'),
       disableSuppressionList: true,
       reputationMetrics: true,
     });
@@ -39,7 +41,7 @@ export class AuthorizationStack extends Construct {
         {
           source: ses.CloudWatchDimensionSource.MESSAGE_TAG,
           name: 'ses:configuration-set',
-          defaultValue: `${config.aws.environment}-auth`,
+          defaultValue: sesConfigurationSetName(config, 'auth'),
         },
       ]),
       events: [
@@ -79,31 +81,31 @@ export class AuthorizationStack extends Construct {
         'state': new cognito.StringAttribute({ minLen: 0, maxLen: 50, mutable: true })
       },
       userInvitation: {
-        emailSubject: 'Your GrantWell account is ready',
+        emailSubject: `Your ${appName} account is ready`,
         emailBody:
           'Hello,<br><br>' +
-          'An account has been created for you on GrantWell.<br><br>' +
+          `An account has been created for you on ${appName}.<br><br>` +
           '<strong>Sign in:</strong> <a href="' + config.siteUrl + '/">' + config.siteUrl + '</a><br>' +
           '<strong>Email address:</strong> {username}<br>' +
           '<strong>Temporary password:</strong> {####}<br><br>' +
           'You will be asked to choose your own password the first time you sign in. The temporary password above can only be used once.<br><br>' +
           'If you were not expecting this invitation, you can ignore this email.<br><br>' +
-          'The GrantWell Team'
+          `The ${appName} Team`
       },
       // Cognito uses this one template for both signup verification and password reset.
       userVerification: {
-        emailSubject: 'Your GrantWell verification code',
+        emailSubject: `Your ${appName} verification code`,
         emailBody:
           'Hello,<br><br>' +
-          'Your GrantWell verification code is <strong>{####}</strong><br><br>' +
-          'Enter this code in GrantWell to confirm it was you. The code is single-use and expires shortly.<br><br>' +
+          `Your ${appName} verification code is <strong>{####}</strong><br><br>` +
+          `Enter this code in ${appName} to confirm it was you. The code is single-use and expires shortly.<br><br>` +
           'If you did not ask for this code, you can ignore this email. Nothing changes on your account unless the code is entered.<br><br>' +
-          'The GrantWell Team'
+          `The ${appName} Team`
       },
       email: sesConfig && authEmailConfigurationSet
         ? cognito.UserPoolEmail.withSES({
             fromEmail: sesConfig.sender,
-            fromName: 'GrantWell',
+            fromName: appName,
             replyTo: config.branding.supportEmail,
             sesRegion,
             sesVerifiedDomain: sesConfig.identity === 'address' ? undefined : sesConfig.sender.split('@')[1],
@@ -128,9 +130,9 @@ export class AuthorizationStack extends Construct {
       code: lambda.Code.fromAsset(path.join(__dirname, 'signup-triggers')),
       handler: 'index.handler',
       environment: {
-        SUPPORTED_STATES: supportedStatesEnv(config),
+        ...stateEnv(config),
+        US_STATES: usStatesEnv(),
         ...(props.turnstileSecretKey ? { TURNSTILE_SECRET_KEY: props.turnstileSecretKey } : { TURNSTILE_DISABLED: 'true' }),
-        ...(singleState(config) && { SINGLE_STATE: singleState(config)!.code }),
         ...(stateSites(config).length && { STATE_SITES: JSON.stringify(stateSites(config)) }),
       },
       // Under Cognito's fixed 5 s budget, so the Lambda times out (and reports it) before Cognito gives up.
@@ -227,7 +229,7 @@ export class AuthorizationStack extends Construct {
       timeout: cdk.Duration.seconds(30)
     });
 
-    this.lambdaAuthorizer = authorizerHandlerFunction;
+    this.websocketAuthorizerFunction = authorizerHandlerFunction;
     
     new cdk.CfnOutput(this, "UserPool ID", {
       value: userPool.userPoolId || "",

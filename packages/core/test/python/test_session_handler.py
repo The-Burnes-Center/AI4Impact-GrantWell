@@ -7,7 +7,7 @@ from conftest import FUNCTIONS, SHARED_LAYER, create_table, http_event, load_han
 
 @pytest.fixture
 def sessions(aws, monkeypatch):
-    monkeypatch.setenv("DDB_TABLE_NAME", "chat-history")
+    monkeypatch.setenv("CHAT_HISTORY_TABLE_NAME", "chat-history")
     table = create_table("chat-history", "user_id", "session_id", indexes=[("TimeIndex", "user_id", "time_stamp")])
     module = load_handler(FUNCTIONS / "session-handler" / "lambda_function.py", "session_handler", [SHARED_LAYER])
     module.test_table = table
@@ -51,6 +51,18 @@ def test_the_owner_reads_their_session(sessions):
     put(sessions.test_table, "user-1", "s1", history=[{"user": "q", "chatbot": "a"}])
 
     res = sessions.lambda_handler(http_event({"operation": "get_session", "session_id": "s1"}), None)
+
+    assert json.loads(res["body"])["chat_history"] == [{"user": "q", "chatbot": "a"}]
+
+
+def test_a_function_still_configured_with_ddb_table_name_reads_that_table(aws, monkeypatch):
+    monkeypatch.delenv("CHAT_HISTORY_TABLE_NAME", raising=False)
+    monkeypatch.setenv("DDB_TABLE_NAME", "old-chat-history")
+    table = create_table("old-chat-history", "user_id", "session_id", indexes=[("TimeIndex", "user_id", "time_stamp")])
+    module = load_handler(FUNCTIONS / "session-handler" / "lambda_function.py", "session_handler", [SHARED_LAYER])
+    put(table, "user-1", "s1", history=[{"user": "q", "chatbot": "a"}])
+
+    res = module.lambda_handler(http_event({"operation": "get_session", "session_id": "s1"}), None)
 
     assert json.loads(res["body"])["chat_history"] == [{"user": "q", "chatbot": "a"}]
 
@@ -148,7 +160,7 @@ def test_deleting_a_chat_removes_its_turns(sessions):
 
     res = sessions.lambda_handler(http_event({"operation": "delete_session", "session_id": "s1"}), None)
 
-    assert res["deleted"] is True
+    assert json.loads(res["body"])["deleted"] is True
     assert sorted(i["session_id"] for i in sessions.test_table.scan()["Items"]) == ["s2", "s2#turn#000001"]
 
 
@@ -181,7 +193,7 @@ def test_delete_only_reaches_the_callers_own_session(sessions):
 
     res = sessions.lambda_handler(http_event({"operation": "delete_session", "session_id": "s1", "user_id": "victim"}), None)
 
-    assert res["deleted"] is True
+    assert json.loads(res["body"])["deleted"] is True
     assert [i["user_id"] for i in sessions.test_table.scan()["Items"]] == ["victim"]
 
 
@@ -344,3 +356,43 @@ def test_a_selection_keeps_only_the_callers_own_keys_and_survives_the_first_save
 def test_setting_a_selection_needs_the_keys(sessions):
     status, _ = keys_call(sessions, "set_document_keys")
     assert status == 400
+
+
+def test_every_failure_answers_a_json_object_with_its_message(sessions, monkeypatch):
+    from botocore.exceptions import ClientError
+
+    def throttled(**_):
+        raise ClientError({"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "slow down"}}, "Query")
+
+    monkeypatch.setattr(sessions.table, "query", throttled)
+    for body, status, message in [
+        ({"operation": "list_sessions_by_user_id"}, 429, "Request limit exceeded"),
+        ({"operation": "get_session"}, 400, "Validation error"),
+    ]:
+        res = sessions.lambda_handler(http_event(body), None)
+        assert res["statusCode"] == status
+        assert res["headers"] == {"Access-Control-Allow-Origin": "*", "Content-Type": "application/json"}
+        assert set(res) == {"statusCode", "headers", "body"}
+        assert json.loads(res["body"])["error"] == message
+
+
+def test_a_failed_append_answers_json_not_plain_text(sessions, monkeypatch):
+    def broken(*_, **__):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(sessions, "reserve_turns", broken)
+    res = sessions.lambda_handler(http_event(append_body("s1", "q")), None)
+
+    assert res["statusCode"] == 500
+    assert set(res) == {"statusCode", "headers", "body"}
+    assert json.loads(res["body"]) == {"error": "An unexpected error occurred while updating the session."}
+
+
+def test_deleting_every_chat_of_a_user_is_not_an_operation(sessions):
+    put(sessions.test_table, "user-1", "s1")
+
+    res = sessions.lambda_handler(http_event({"operation": "delete_user_sessions"}), None)
+
+    assert res["statusCode"] == 400
+    assert json.loads(res["body"])["error"] == "Validation error"
+    assert len(sessions.test_table.scan()["Items"]) == 1

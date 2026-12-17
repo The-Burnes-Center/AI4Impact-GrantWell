@@ -1,8 +1,8 @@
 import { EXTRACTION_PROMPT } from "./prompts.mjs";
-import { updateProcessingStatus } from "../shared/status.mjs";
+import { setProcessingStage } from "../shared/status.mjs";
 import { readRawText } from "../shared/s3.mjs";
-import { invokeStructuredOutput, isRetryableError } from "../shared/bedrock.mjs";
-import { validateMergedSummary, countItems, isPlaceholderText } from "../shared/json.mjs";
+import { invokeStructuredOutput, isRetryableError } from "grantwell-shared";
+import { validateMergedSummary, countItems, isPlaceholderText, SUMMARY_ARRAY_FIELDS } from "../shared/summary.mjs";
 import { EXTRACTION_SCHEMA } from "../shared/schemas.mjs";
 
 const SONNET_MODEL = process.env.SONNET_MODEL_ID;
@@ -20,7 +20,7 @@ const SPARSE_MAX_ITEMS = 3;
 export const handler = async (event, context) => {
   const { s3Bucket, rawTextKey, nofoName } = event;
 
-  await updateProcessingStatus(nofoName, "extracting");
+  await setProcessingStage(nofoName, "extracting");
 
   const rawText = await readRawText(s3Bucket, rawTextKey);
   const chunks = rawText.length <= CHUNK_SIZE ? [rawText] : splitIntoChunks(rawText, CHUNK_SIZE, CHUNK_OVERLAP);
@@ -128,18 +128,10 @@ async function extractFromText(text, nofoName) {
   }
 
   console.warn(`Extraction validation failed for ${nofoName}:`, validation.errors);
-  return {
-    EligibilityCriteria: [],
-    RequiredDocuments: [],
-    ProjectNarrativeSections: [],
-    KeyDeadlines: [],
-  };
+  return Object.fromEntries(SUMMARY_ARRAY_FIELDS.map((field) => [field, []]));
 }
 
-/**
- * Run async tasks with bounded concurrency.
- * Reused for chunk processing and parallel Bedrock calls.
- */
+/** Run async tasks with bounded concurrency. */
 async function processWithConcurrency(items, fn, limit) {
   const results = new Array(items.length);
   let nextIndex = 0;
@@ -170,8 +162,6 @@ function splitIntoChunks(text, chunkSize, overlap) {
   return chunks;
 }
 
-const CATEGORIES = ["EligibilityCriteria", "RequiredDocuments", "ProjectNarrativeSections", "KeyDeadlines"];
-
 // A chunk sees only part of the grant and may say so ("not given in the provided text").
 const CHUNK_BLIND = /\b(?:provided|visible|supplied) (?:text|excerpt|portion)\b|\b(?:in|from) this (?:text|excerpt)\b|\bthe excerpt\b|\bnot (?:included|given|stated|shown|provided) here\b/i;
 
@@ -183,7 +173,7 @@ function withoutChunkBlindSentences(item) {
 
 export function withoutPlaceholders(summary) {
   const out = { ...summary };
-  for (const cat of CATEGORIES) {
+  for (const cat of SUMMARY_ARRAY_FIELDS) {
     if (Array.isArray(out[cat])) {
       out[cat] = out[cat]
         .map(withoutChunkBlindSentences)
@@ -195,7 +185,7 @@ export function withoutPlaceholders(summary) {
 
 export function mergeChunkResults(results) {
   const merged = {};
-  for (const cat of CATEGORIES) {
+  for (const cat of SUMMARY_ARRAY_FIELDS) {
     merged[cat] = deduplicateItems(results.flatMap((r) => r[cat] || []), cat === "ProjectNarrativeSections");
   }
   // Prose the applicant writes is a section; the same name under documents repeats it.

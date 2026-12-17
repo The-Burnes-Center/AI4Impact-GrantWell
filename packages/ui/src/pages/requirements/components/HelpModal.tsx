@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useId } from "react";
 import { Modal } from "../../../components/common/Modal";
+import { STORAGE_KEYS } from "../../../common/storage-keys";
 
 interface HelpModalProps {
   isOpen: boolean;
@@ -12,16 +13,16 @@ const HelpModal = React.memo(function HelpModal({ isOpen, onClose }: HelpModalPr
 
   useEffect(() => {
     if (isOpen) {
-      const hasSeenHelp = localStorage.getItem("checklistsHelpSeen");
+      const hasSeenHelp = localStorage.getItem(STORAGE_KEYS.checklistsHelpSeen);
       setDontShowAgain(hasSeenHelp === "true");
     }
   }, [isOpen]);
 
   function handleClose() {
     if (dontShowAgain) {
-      localStorage.setItem("checklistsHelpSeen", "true");
+      localStorage.setItem(STORAGE_KEYS.checklistsHelpSeen, "true");
     } else {
-      localStorage.removeItem("checklistsHelpSeen");
+      localStorage.removeItem(STORAGE_KEYS.checklistsHelpSeen);
     }
     onClose();
   }

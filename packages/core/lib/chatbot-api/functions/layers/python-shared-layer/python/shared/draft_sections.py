@@ -53,21 +53,24 @@ def is_keyed_by_id(item):
     return isinstance((item or {}).get("section_order"), list)
 
 
-def normalize(sections, section_order=None, known=None):
-    """(sections by id, order). `known` ([{id, name}]) maps a name-keyed row's names to ids."""
+def normalize(sections, section_order=None, other_order=None):
+    """(sections by id, order). `other_order` ([{id, name}]) is another stored section_order (the
+    current row's, a snapshot's, or the other stream image's), not a grant outline; a name-keyed
+    row's names map onto its ids."""
     text = sections if isinstance(sections, dict) else {}
-    known_refs = _refs(known)
+    other_refs = _refs(other_order)
 
     if isinstance(section_order, list):
-        return dict(text), merge_orders(_refs(section_order), known_refs)
+        # Own order first, unlike JS (outline first): both are stored orders; a restore keeps the current layout.
+        return dict(text), merge_orders(_refs(section_order), other_refs)
 
     by_name, by_slug = {}, {}
-    for ref in known_refs:
+    for ref in other_refs:
         by_name.setdefault(ref["name"], ref["id"])
         by_slug.setdefault(section_slug(ref["name"]), ref["id"])
 
     used, converted, extras = set(), {}, []
-    reserved = {ref["id"] for ref in known_refs}
+    reserved = {ref["id"] for ref in other_refs}
     for name, value in text.items():
         section_id = name if name in reserved else by_name.get(name)
         if not section_id or section_id in used:
@@ -77,13 +80,13 @@ def normalize(sections, section_order=None, known=None):
             extras.append({"id": section_id, "name": name})
         used.add(section_id)
         converted[section_id] = value
-    return converted, merge_orders(known_refs, extras)
+    return converted, merge_orders(other_refs, extras)
 
 
-def normalize_item(item, known=None):
+def normalize_item(item, other_order=None):
     """normalize() for a draft row or snapshot dict."""
     item = item or {}
-    return normalize(item.get("sections"), item.get("section_order"), known)
+    return normalize(item.get("sections"), item.get("section_order"), other_order)
 
 
 def resolve_ids(keys, order):

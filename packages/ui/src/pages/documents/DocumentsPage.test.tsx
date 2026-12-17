@@ -4,7 +4,6 @@ import { json, stubFetch } from "../../test/fetch-routes";
 import { renderApp } from "../../test/render";
 import DocumentsPage from "./DocumentsPage";
 
-vi.mock("../../components/navigation/UnifiedNavigation", () => ({ default: (): null => null }));
 vi.mock("../../common/file-uploader", () => ({ FileUploader: class { upload = async () => true; } }));
 
 const LIST = "POST /user-documents/list";

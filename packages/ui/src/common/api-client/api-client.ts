@@ -1,7 +1,8 @@
 import { AppConfig } from "../types/app";
 import { SessionsClient } from "./sessions-client";
 import { UserDocumentsClient } from "./user-documents-client";
-import { LandingPageClient } from "./landing-page-clients";
+import { GrantsClient } from "./grants-client";
+import { ProcessingReviewsClient } from "./processing-reviews-client";
 import { UserManagementClient } from "./user-management-client";
 import { DraftsClient } from "./drafts-client";
 import { NotificationsClient } from "./notifications-client";
@@ -12,7 +13,8 @@ import { OutcomesClient } from "./outcomes-client";
 export class ApiClient {
   private _sessionsClient: SessionsClient | undefined;
   private _userDocumentsClient: UserDocumentsClient | undefined;
-  private _landingPageClient: LandingPageClient | undefined;
+  private _grantsClient: GrantsClient | undefined;
+  private _processingReviewsClient: ProcessingReviewsClient | undefined;
   private _userManagementClient: UserManagementClient | undefined;
   private _draftsClient: DraftsClient | undefined;
   private _notificationsClient: NotificationsClient | undefined;
@@ -27,11 +29,18 @@ export class ApiClient {
     return this._userDocumentsClient;
   }
 
-  public get landingPage() {
-    if (!this._landingPageClient) {
-      this._landingPageClient = new LandingPageClient(this._appConfig);
+  public get grants() {
+    if (!this._grantsClient) {
+      this._grantsClient = new GrantsClient(this._appConfig);
     }
-    return this._landingPageClient;
+    return this._grantsClient;
+  }
+
+  public get processingReviews() {
+    if (!this._processingReviewsClient) {
+      this._processingReviewsClient = new ProcessingReviewsClient(this._appConfig);
+    }
+    return this._processingReviewsClient;
   }
 
   public get sessions() {

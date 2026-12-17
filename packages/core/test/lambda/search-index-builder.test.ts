@@ -7,6 +7,7 @@ import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { marshall } from "@aws-sdk/util-dynamodb";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { decodeIndex } from "../../lib/chatbot-api/functions/landing-page/ai-grant-search/search-core.mjs";
+import { LOG_MARKERS } from "../../lib/monitoring/monitoring-stack";
 import { FakeBucket, s3Error, textVector } from "./search-index-helpers";
 
 const TITAN = "titan-profile";
@@ -246,6 +247,6 @@ describe("search index builder", () => {
   it("logs and rethrows a failed build so SQS retries it", async () => {
     ddb.on(ScanCommand).rejects(new Error("scan down"));
     await expect(builder.handler({}, {})).rejects.toThrow("scan down");
-    expect((console.error as any).mock.calls[0][0]).toBe("Search index build failed:");
+    expect((console.error as any).mock.calls[0][0]).toBe(LOG_MARKERS.searchIndexBuildFailed[0]);
   });
 });

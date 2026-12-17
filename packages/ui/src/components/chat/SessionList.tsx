@@ -1,11 +1,4 @@
-import React, {
-  useState,
-  useEffect,
-  useContext,
-  useCallback,
-  useId,
-  useMemo,
-} from "react";
+import { useState, useEffect, useContext, useCallback, useId } from "react";
 import { getCurrentUser } from "aws-amplify/auth";
 import { ApiClient } from "../../common/api-client/api-client";
 import { AppContext } from "../../common/app-context";
@@ -13,8 +6,9 @@ import { Utils } from "../../common/utils";
 import { Link, useNavigate } from "react-router";
 import { LuPlus, LuTrash, LuRefreshCw, LuCalendar } from "react-icons/lu";
 import { DeleteConfirmationModal } from "../common/DeleteConfirmationModal";
-import GrantPickerModal, { type PickedGrant } from "../common/GrantPickerModal";
+import GrantPickerModal from "../common/GrantPickerModal";
 import { addToRecentlyViewed } from "../../common/helpers/recently-viewed-nofos";
+import type { GrantOption } from "../../common/types/nofo";
 import TableScrollRegion from "../ui/TableScrollRegion";
 import SortableHeader from "../ui/SortableHeader";
 import PaginationControls from "../common/PaginationControls";
@@ -25,11 +19,10 @@ import "../../styles/dashboard.css";
 import SkeletonRows from "../ui/SkeletonRows";
 import { CardListItem, CardListToolbar } from "../ui/CardList";
 import { CARD_LIST_QUERY, useMediaQuery } from "../../hooks/use-media-query";
+import { useSelectableSortedPage } from "../../hooks/use-selectable-sorted-page";
 
-export interface SessionsProps {
-  readonly toolsOpen: boolean;
+export interface SessionListProps {
   readonly documentIdentifier: string | null;
-  onSessionSelect?: (sessionId: string) => void;
 }
 
 type Session = import("../../common/api-client/sessions-client").SessionListItem;
@@ -41,19 +34,24 @@ const CHAT_SORTS = [
   { value: "title:desc", label: "Title, Z to A" },
 ];
 
-export default function Sessions(props: SessionsProps) {
+const sessionKey = (session: Session) => session.session_id;
+
+const COMPARE = {
+  title: (a: Session, b: Session) => a.title.localeCompare(b.title),
+  time_stamp: (a: Session, b: Session) => new Date(a.time_stamp).getTime() - new Date(b.time_stamp).getTime(),
+};
+
+export default function SessionList(props: SessionListProps) {
   const appContext = useContext(AppContext);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [selectedItems, setSelectedItems] = useState<Session[]>([]);
-  const [pageSize, setPageSize] = useState(20);
-  const [currentPage, setCurrentPage] = useState(1);
   const [showModalDelete, setShowModalDelete] = useState(false);
   const [showGrantPicker, setShowGrantPicker] = useState(false);
-  const [sortField, setSortField] = useState<"title" | "time_stamp">(
-    "time_stamp"
-  );
-  const [sortDirection, setSortDirection] = useState<"asc" | "desc">("desc");
+  const list = useSelectableSortedPage(sessions, sessionKey, {
+    initialSort: { field: "time_stamp", direction: "desc" },
+    compare: COMPARE,
+  });
+  const { selected: selectedItems, pageItems: paginatedItems, sorted: sortedSessions } = list;
   const pageSizeSelectId = useId();
   const navigate = useNavigate();
   const { addNotification } = useNotifications();
@@ -69,7 +67,6 @@ export default function Sessions(props: SessionsProps) {
 
       if (username) {
         const result = await apiClient.sessions.getSessions(
-          username,
           documentIdentifier,
           true
         );
@@ -91,7 +88,7 @@ export default function Sessions(props: SessionsProps) {
     };
 
     loadSessions();
-  }, [appContext, getSessions, props.toolsOpen, documentIdentifier]);
+  }, [appContext, getSessions, documentIdentifier]);
 
 
   const deleteSelectedSessions = async () => {
@@ -100,15 +97,14 @@ export default function Sessions(props: SessionsProps) {
     try {
       setIsLoading(true);
       const apiClient = new ApiClient(appContext);
-      const username = (await getCurrentUser()).username;
 
       await Promise.all(
         selectedItems.map((session) =>
-          apiClient.sessions.deleteSession(session.session_id, username)
+          apiClient.sessions.deleteSession(session.session_id)
         )
       );
 
-      setSelectedItems([]);
+      list.clearSelection();
       setShowModalDelete(false);
       await getSessions();
     } catch (e) {
@@ -124,66 +120,10 @@ export default function Sessions(props: SessionsProps) {
     }
   };
 
-  const handleSelectAll = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setSelectedItems(e.target.checked ? paginatedItems : []);
-  };
-
-  const setItemSelected = (item: Session, checked: boolean) => {
-    if (checked) {
-      setSelectedItems((prev) => [...prev, item]);
-    } else {
-      setSelectedItems((prev) =>
-        prev.filter((i) => i.session_id !== item.session_id)
-      );
-    }
-  };
-
-  const handleSelectItem = (
-    item: Session,
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => setItemSelected(item, e.target.checked);
-
   const chatPath = (item: Session) =>
     `/chat/${item.session_id}${item.document_identifier ? `?grant=${encodeURIComponent(item.document_identifier)}` : ""}`;
 
-  const openChat = (item: Session) => {
-    props.onSessionSelect?.(item.session_id);
-    navigate(chatPath(item));
-  };
-
-  const handleSort = (field: "title" | "time_stamp") => {
-    setSortDirection((prev) =>
-      sortField === field ? (prev === "asc" ? "desc" : "asc") : "asc"
-    );
-    setSortField(field);
-  };
-
-  const sortedSessions = useMemo(() => {
-    return [...sessions].sort((a, b) => {
-      const sortMultiplier = sortDirection === "asc" ? 1 : -1;
-
-      if (sortField === "title") {
-        return sortMultiplier * a.title.localeCompare(b.title);
-      } else {
-        return (
-          sortMultiplier *
-          (new Date(a.time_stamp).getTime() - new Date(b.time_stamp).getTime())
-        );
-      }
-    });
-  }, [sessions, sortField, sortDirection]);
-
-  const totalPages = Math.ceil(sortedSessions.length / pageSize);
-
-  const paginatedItems = useMemo(() => {
-    const startIndex = (currentPage - 1) * pageSize;
-    return sortedSessions.slice(startIndex, startIndex + pageSize);
-  }, [sortedSessions, currentPage, pageSize]);
-
-  const sortDirectionFor = (field: "title" | "time_stamp") =>
-    sortField !== field ? null : sortDirection === "asc" ? "ascending" : "descending";
-
-  const formatSessionTime = (timestamp: string) => Utils.formatTimestamp(timestamp);
+  const openChat = (item: Session) => navigate(chatPath(item));
 
   const startChat = (documentIdentifier: string) => {
     navigate(`/chat/${uuidv4()}?grant=${encodeURIComponent(documentIdentifier)}`);
@@ -209,8 +149,8 @@ export default function Sessions(props: SessionsProps) {
     </div>
   );
 
-  const handleGrantPicked = (grant: PickedGrant) => {
-    addToRecentlyViewed(grant);
+  const handleGrantPicked = (grant: GrantOption) => {
+    addToRecentlyViewed(new ApiClient(appContext).userProfile, grant);
     setShowGrantPicker(false);
     startChat(grant.value);
   };
@@ -283,19 +223,15 @@ export default function Sessions(props: SessionsProps) {
         <>
           <CardListToolbar
             selectAll={{
-              checked: paginatedItems.length > 0 && selectedItems.length === paginatedItems.length,
-              onChange: (checked) => setSelectedItems(checked ? paginatedItems : []),
+              checked: list.pageAllSelected,
+              onChange: list.selectPage,
               label: "Select all chats",
               disabled: isLoading || sortedSessions.length === 0,
             }}
             sort={{
-              value: `${sortField}:${sortDirection}`,
+              value: list.sortValue,
               options: CHAT_SORTS,
-              onChange: (value) => {
-                const [field, direction] = value.split(":") as ["title" | "time_stamp", "asc" | "desc"];
-                setSortField(field);
-                setSortDirection(direction);
-              },
+              onChange: list.setSortValue,
               disabled: isLoading,
             }}
           />
@@ -309,9 +245,9 @@ export default function Sessions(props: SessionsProps) {
                 <CardListItem
                   key={item.session_id}
                   select={{
-                    checked: selectedItems.some((i) => i.session_id === item.session_id),
-                    onChange: () => setItemSelected(item, !selectedItems.some((i) => i.session_id === item.session_id)),
-                    label: `Select ${item.title}, ${formatSessionTime(item.time_stamp)}`,
+                    checked: list.isSelected(item),
+                    onChange: () => list.setItemSelected(item, !list.isSelected(item)),
+                    label: `Select ${item.title}, ${Utils.formatTimestamp(item.time_stamp)}`,
                   }}
                   title={
                     <Link
@@ -325,7 +261,7 @@ export default function Sessions(props: SessionsProps) {
                     </Link>
                   }
                   facts={[
-                    { label: "Time", value: <time dateTime={item.time_stamp}>{formatSessionTime(item.time_stamp)}</time> },
+                    { label: "Time", value: <time dateTime={item.time_stamp}>{Utils.formatTimestamp(item.time_stamp)}</time> },
                   ]}
                 />
               ))}
@@ -347,11 +283,8 @@ export default function Sessions(props: SessionsProps) {
                 <label className="gw-select-all">
                   <input
                     type="checkbox"
-                    checked={
-                      paginatedItems.length > 0 &&
-                      selectedItems.length === paginatedItems.length
-                    }
-                    onChange={handleSelectAll}
+                    checked={list.pageAllSelected}
+                    onChange={(e) => list.selectPage(e.target.checked)}
                     aria-label="Select all chats"
                     style={{ cursor: "pointer" }}
                     disabled={isLoading || sortedSessions.length === 0}
@@ -361,14 +294,14 @@ export default function Sessions(props: SessionsProps) {
               </td>
               <SortableHeader
                 label="Title"
-                direction={sortDirectionFor("title")}
-                onSort={() => !isLoading && handleSort("title")}
+                direction={list.sortDirectionFor("title")}
+                onSort={() => !isLoading && list.toggleSort("title")}
                 disabled={isLoading}
               />
               <SortableHeader
                 label="Time"
-                direction={sortDirectionFor("time_stamp")}
-                onSort={() => !isLoading && handleSort("time_stamp")}
+                direction={list.sortDirectionFor("time_stamp")}
+                onSort={() => !isLoading && list.toggleSort("time_stamp")}
                 disabled={isLoading}
               />
             </tr>
@@ -387,11 +320,9 @@ export default function Sessions(props: SessionsProps) {
                     <td className="row-cell">
                       <input
                         type="checkbox"
-                        checked={selectedItems.some(
-                          (i) => i.session_id === item.session_id
-                        )}
-                        onChange={(e) => handleSelectItem(item, e)}
-                        aria-label={`Select ${item.title}, ${formatSessionTime(item.time_stamp)}`}
+                        checked={list.isSelected(item)}
+                        onChange={(e) => list.setItemSelected(item, e.target.checked)}
+                        aria-label={`Select ${item.title}, ${Utils.formatTimestamp(item.time_stamp)}`}
                         style={{ cursor: "pointer" }}
                       />
                     </td>
@@ -408,7 +339,7 @@ export default function Sessions(props: SessionsProps) {
                           fontSize: "inherit",
                           textDecoration: "underline",
                         }}
-                        aria-label={`${item.title}, ${formatSessionTime(item.time_stamp)}`}
+                        aria-label={`${item.title}, ${Utils.formatTimestamp(item.time_stamp)}`}
                       >
                         {item.title}
                       </button>
@@ -417,7 +348,7 @@ export default function Sessions(props: SessionsProps) {
                       <div style={{ display: "flex", alignItems: "center", gap: "8px", color: "var(--gw-color-text-secondary)" }}>
                         <LuCalendar size={16} aria-hidden="true" />
                         <time dateTime={item.time_stamp}>
-                          {formatSessionTime(item.time_stamp)}
+                          {Utils.formatTimestamp(item.time_stamp)}
                         </time>
                       </div>
                     </td>
@@ -442,22 +373,18 @@ export default function Sessions(props: SessionsProps) {
             } loaded`}
       </div>
 
-      {/* Pagination */}
       {!isLoading && sortedSessions.length > 0 && (
         <PaginationControls
-          currentPage={currentPage}
-          totalPages={totalPages}
+          currentPage={list.page}
+          totalPages={list.totalPages}
           totalItems={sortedSessions.length}
-          itemsPerPage={pageSize}
+          itemsPerPage={list.pageSize}
           itemsPerPageOptions={[10, 20, 50]}
           itemLabel="chats"
           selectId={pageSizeSelectId}
           live
-          onPageChange={setCurrentPage}
-          onItemsPerPageChange={(e) => {
-            setPageSize(Number(e.target.value));
-            setCurrentPage(1);
-          }}
+          onPageChange={list.setPage}
+          onItemsPerPageChange={(e) => list.setPageSize(Number(e.target.value))}
         />
       )}
     </div>

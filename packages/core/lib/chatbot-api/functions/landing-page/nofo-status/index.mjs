@@ -1,62 +1,27 @@
-/**
- * This Lambda function updates the status of a NOFO in both S3 and DynamoDB.
- * It accepts a NOFO name and status ('active' or 'archived') and/or isPinned in the request body,
- * updates the corresponding summary.json file in S3 and the metadata in DynamoDB,
- * and returns success or error accordingly.
- */
-
 import { S3Client } from '@aws-sdk/client-s3';
-import { DynamoDBClient, PutItemCommand, UpdateItemCommand, GetItemCommand } from '@aws-sdk/client-dynamodb';
-import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { requireAdmin, assertCanEditNofoOr403, getArtifact, putArtifact } from 'grantwell-shared';
-
-const scopeDeps = { client: new DynamoDBClient(), GetItemCommand, marshall, unmarshall };
-
-// Convert a ReadableStream to a string
-async function streamToString(stream) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    stream.on('data', (chunk) => chunks.push(chunk));
-    stream.on('error', reject);
-    stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
-  });
-}
-
-function isMissingS3Object(error) {
-  const statusCode = error?.$metadata?.httpStatusCode;
-  return (
-    error?.name === 'NoSuchKey' ||
-    error?.Code === 'NoSuchKey' ||
-    error?.code === 'NoSuchKey' ||
-    statusCode === 404
-  );
-}
+import { DynamoDBClient, PutItemCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
+import { marshall } from '@aws-sdk/util-dynamodb';
+import {
+  requireAdmin,
+  grantEditDenial,
+  isMissingObject,
+  jsonResponse,
+  putArtifact,
+  readArtifactText,
+  readGrantMetadataRow,
+  GRANT_TYPES,
+} from 'grantwell-shared';
 
 /**
- * Valid grant types
+ * Updates the grant's metadata row, or creates it. A row is never created without a category:
+ * then `{ skipped: 'no-category' }`.
  */
-const VALID_GRANT_TYPES = ['federal', 'state', 'quasi', 'philanthropic'];
-
-/**
- * Update NOFO metadata in DynamoDB
- */
-async function updateDynamoDB(tableName, nofoName, status, isPinned, expirationDate, grantType, category, agency, isRolling) {
+async function writeMetadataRow(tableName, nofoName, { status, isPinned, expirationDate, grantType, category, agency, isRolling }) {
   const dynamoClient = new DynamoDBClient();
   const now = new Date().toISOString();
 
   try {
-    // First, check if the item exists
-    const getCommand = new GetItemCommand({
-      TableName: tableName,
-      Key: marshall({
-        nofo_name: nofoName,
-      }),
-    });
-
-    const existingItem = await dynamoClient.send(getCommand);
-
-    if (existingItem.Item) {
-      // Update existing item
+    if (await readGrantMetadataRow(tableName, nofoName)) {
       const updateExpression = [];
       const expressionAttributeNames = {};
       const expressionAttributeValues = {};
@@ -84,9 +49,7 @@ async function updateDynamoDB(tableName, nofoName, status, isPinned, expirationD
       }
 
       if (category !== undefined) {
-        if (!category) {
-          throw new Error('Category is required and cannot be empty');
-        }
+        if (!category) return { skipped: 'no-category' };
         updateExpression.push('category = :category');
         expressionAttributeValues[':category'] = category;
       }
@@ -118,14 +81,8 @@ async function updateDynamoDB(tableName, nofoName, status, isPinned, expirationD
       await dynamoClient.send(updateCommand);
       console.log(`Updated DynamoDB entry for ${nofoName}`);
     } else {
-      // Create new item if it doesn't exist
-      // Category is mandatory - validate it's provided
-      // Note: category can be undefined if we're just updating other fields and the entry doesn't exist yet
-      // In that case, we'll skip creating the DynamoDB entry (S3 is source of truth)
-      if (!category) {
-        throw new Error('Category is required when creating a new grant entry. Please provide a category.');
-      }
-      
+      if (!category) return { skipped: 'no-category' };
+
       const item = {
         nofo_name: nofoName,
         status: status || 'active',
@@ -158,60 +115,37 @@ async function updateDynamoDB(tableName, nofoName, status, isPinned, expirationD
 export const handler = async (event) => {
   const s3Bucket = process.env.BUCKET;
   const tableName = process.env.NOFO_METADATA_TABLE_NAME;
-  const enableDynamoDBCache = process.env.ENABLE_DYNAMODB_CACHE === 'true';
   const s3Client = new S3Client();
 
   const forbidden = requireAdmin(event);
   if (forbidden) return forbidden;
 
   try {
-    // Parse the request body to get the NOFO name and status
     const requestBody = JSON.parse(event.body);
     const { nofoName, status, isPinned, expirationDate, grantType, category, agency, isRolling } = requestBody;
 
-    // Validate input
     if (!nofoName) {
-      return {
-        statusCode: 400,
-        headers: { 'Access-Control-Allow-Origin': '*' },
-        body: JSON.stringify({ message: "Missing 'nofoName' in request body" }),
-      };
+      return jsonResponse(400, { message: "Missing 'nofoName' in request body" });
     }
 
     if (status && status !== 'active' && status !== 'archived') {
-      return {
-        statusCode: 400,
-        headers: { 'Access-Control-Allow-Origin': '*' },
-        body: JSON.stringify({ message: "Status must be 'active' or 'archived'" }),
-      };
+      return jsonResponse(400, { message: "Status must be 'active' or 'archived'" });
     }
 
-    if (grantType && !VALID_GRANT_TYPES.includes(grantType)) {
-      return {
-        statusCode: 400,
-        headers: { 'Access-Control-Allow-Origin': '*' },
-        body: JSON.stringify({ message: "Grant type must be 'federal', 'state', 'quasi', or 'philanthropic'" }),
-      };
+    if (grantType && !GRANT_TYPES.includes(grantType)) {
+      return jsonResponse(400, { message: "Grant type must be 'federal', 'state', 'quasi', or 'philanthropic'" });
     }
 
-    const denied = await assertCanEditNofoOr403(
-      event, scopeDeps, tableName, nofoName, { allowMissingRow: true }
-    );
+    const denied = await grantEditDenial(event, tableName, nofoName);
     if (denied) return denied;
 
-    // Path to the summary.json file
     const summaryKey = `${nofoName}/summary.json`;
 
-    // First, get the existing summary.json file if it exists
     let summaryObject;
     try {
-      // Try to get the existing summary file
-      const getResult = await getArtifact(s3Client, summaryKey, s3Bucket);
-      const fileContent = await streamToString(getResult.Body);
-      summaryObject = JSON.parse(fileContent);
+      summaryObject = JSON.parse(await readArtifactText(s3Client, summaryKey, s3Bucket));
     } catch (error) {
-      if (isMissingS3Object(error)) {
-        // If summary.json doesn't exist, create a new object
+      if (isMissingObject(error)) {
         console.log(`No existing summary.json found for ${nofoName}, creating new one`);
         summaryObject = {};
       } else {
@@ -219,49 +153,39 @@ export const handler = async (event) => {
       }
     }
 
-    // Update the status in the summary object if provided
     if (status) {
       summaryObject.status = status;
     }
 
-    // Update the pinned status if provided
     if (typeof isPinned === 'boolean') {
       summaryObject.isPinned = isPinned;
     }
 
-    // Update the application deadline if provided
     if (expirationDate !== undefined) {
       summaryObject.application_deadline = expirationDate || null;
     }
 
-    // Update the grant type if provided
     if (grantType !== undefined) {
       summaryObject.grant_type = grantType || null;
     }
 
-    // Update the category if provided (category is mandatory for new entries)
     if (category !== undefined) {
       if (!category) {
-        return {
-          statusCode: 400,
-          headers: { 'Access-Control-Allow-Origin': '*' },
-          body: JSON.stringify({ message: "Category is required and cannot be empty" }),
-        };
+        return jsonResponse(400, { message: "Category is required and cannot be empty" });
       }
-      summaryObject.category = category;
+      summaryObject.Category = category;
+      delete summaryObject.category;
     }
 
-    // Update the agency if provided
     if (agency !== undefined) {
-      summaryObject.agency = agency || null;
+      summaryObject.Agency = agency || null;
+      delete summaryObject.agency;
     }
 
-    // Update the rolling flag if provided
     if (isRolling !== undefined) {
       summaryObject.is_rolling = isRolling;
     }
 
-    // Ensure default values match existing code behavior
     if (!summaryObject.status) {
       summaryObject.status = 'active';
     }
@@ -269,66 +193,37 @@ export const handler = async (event) => {
       summaryObject.isPinned = false;
     }
 
-    // Write the updated summary back to S3
     await putArtifact(s3Client, summaryKey, JSON.stringify(summaryObject, null, 2), 'application/json');
     console.log(`Updated S3 summary.json for ${nofoName}`);
 
-    // Update DynamoDB if enabled
-    // Use summaryObject values to ensure consistency with S3
-    // For category: use the provided category if given, otherwise use existing from summaryObject
-    if (enableDynamoDBCache && tableName) {
-      // Determine the category to use: provided category takes precedence, then existing from summaryObject
-      // Only pass category to updateDynamoDB if it's explicitly provided or exists in summaryObject
-      const categoryToUse = category !== undefined ? category : (summaryObject.category || undefined);
-      
-      const agencyToUse = agency !== undefined ? agency : (summaryObject.agency || undefined);
+    const result = await writeMetadataRow(tableName, nofoName, {
+      status: summaryObject.status,
+      isPinned: summaryObject.isPinned,
+      expirationDate: summaryObject.application_deadline,
+      grantType: summaryObject.grant_type,
+      category: category !== undefined ? category : (summaryObject.Category || summaryObject.category || undefined),
+      agency: agency !== undefined ? agency : (summaryObject.Agency || summaryObject.agency || undefined),
+      isRolling: summaryObject.is_rolling,
+    });
 
-      const dynamoResult = await updateDynamoDB(
-        tableName,
-        nofoName,
-        summaryObject.status,
-        summaryObject.isPinned,
-        summaryObject.application_deadline,
-        summaryObject.grant_type,
-        categoryToUse,
-        agencyToUse,
-        summaryObject.is_rolling
-      );
-
-      if (!dynamoResult.success) {
-        // If error is due to missing category when creating new entry, that's acceptable
-        // S3 is the source of truth, so we continue execution
-        const isCategoryError = dynamoResult.error && dynamoResult.error.includes('Category is required');
-        if (isCategoryError) {
-          console.log(`Skipping DynamoDB entry creation for ${nofoName} - category not provided. S3 update succeeded.`);
-        } else {
-          console.warn(`DynamoDB update failed for ${nofoName}, but S3 update succeeded: ${dynamoResult.error}`);
-        }
-        // Continue execution - S3 is the source of truth
-      }
+    if (result.skipped === 'no-category') {
+      console.log(`Skipping DynamoDB entry creation for ${nofoName} - category not provided. S3 update succeeded.`);
+    } else if (!result.success) {
+      console.warn(`DynamoDB update failed for ${nofoName}, but S3 update succeeded: ${result.error}`);
     }
 
-    // Return success response (matching existing format)
-    return {
-      statusCode: 200,
-      headers: { 'Access-Control-Allow-Origin': '*' },
-      body: JSON.stringify({
-        message: `Grant '${nofoName}' updated successfully`,
-        status: summaryObject.status,
-        isPinned: summaryObject.isPinned,
-        grantType: summaryObject.grant_type,
-      }),
-    };
+    return jsonResponse(200, {
+      message: `Grant '${nofoName}' updated successfully`,
+      status: summaryObject.status,
+      isPinned: summaryObject.isPinned,
+      grantType: summaryObject.grant_type,
+    });
   } catch (error) {
     console.error('Error updating NOFO:', error);
 
-    return {
-      statusCode: 500,
-      headers: { 'Access-Control-Allow-Origin': '*' },
-      body: JSON.stringify({
-        message: 'Failed to update grant. Internal Server Error.',
-        error: error.message,
-      }),
-    };
+    return jsonResponse(500, {
+      message: 'Failed to update grant. Internal Server Error.',
+      error: error.message,
+    });
   }
 };

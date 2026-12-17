@@ -15,25 +15,27 @@ import * as s3 from "aws-cdk-lib/aws-s3";
 import * as s3n from "aws-cdk-lib/aws-s3-notifications";
 import { Table } from "aws-cdk-lib/aws-dynamodb";
 
+import { renamedEnv } from "./node-function";
 import {
   s3ListBucketPolicy,
   s3ObjectReadWriteDeletePolicy,
 } from "./shared-policies";
 
 export interface DocumentConversionStackProps extends cdk.NestedStackProps {
-  readonly ffioNofosBucket: s3.Bucket;
+  /** The app stack's name, which prefixes the layer names. */
+  readonly stackName: string;
+  readonly grantBucket: s3.Bucket;
   readonly grantArtifactsBucket: s3.Bucket;
   readonly analyticsTable: Table;
   /** Shared with functions outside this stack, so it stays in the parent. */
   readonly jsSharedLayer: lambda.ILayerVersion;
   readonly nofoProcessingReviewTable: Table;
   readonly draftGenerationJobsTable: Table;
+  readonly stateEnv: Record<string, string>;
 }
 
 export class DocumentConversionStack extends cdk.NestedStack {
-  public readonly htmlToPdfConverterFunction: lambda.Function;
   public readonly applicationPdfGeneratorFunction: lambda.Function;
-  public readonly docxToTextConverterFunction: lambda.Function;
   public readonly applicationDocxGeneratorFunction: lambda.Function;
   public readonly applicationExportsBucket: s3.Bucket;
 
@@ -46,13 +48,12 @@ export class DocumentConversionStack extends cdk.NestedStack {
 
     const puppeteerRuntime = lambda.Runtime.NODEJS_24_X;
 
-    // Create Puppeteer Core Lambda Layer for HTML to PDF conversion
     // Note: @sparticuz/chromium v131+ bundles all required dependencies, so no separate Chromium layer is needed
     const puppeteerCoreLayer = new lambda.LayerVersion(
       this,
       "PuppeteerCoreLayer",
       {
-        layerVersionName: "PuppeteerCoreLayer",
+        layerVersionName: `${props.stackName}-puppeteer-core-layer`,
         compatibleRuntimes: [puppeteerRuntime],
         code: lambda.Code.fromAsset(
           path.join(__dirname, "layers/puppeteer-core-layer.zip")
@@ -61,7 +62,6 @@ export class DocumentConversionStack extends cdk.NestedStack {
       }
     );
 
-    // Add HTML to PDF converter Lambda function
     const htmlToPdfConverterFunction = new lambda.Function(
       this,
       "HtmlToPdfConverterFunction",
@@ -70,9 +70,8 @@ export class DocumentConversionStack extends cdk.NestedStack {
         code: lambda.Code.fromAsset(
           path.join(__dirname, "landing-page/html-to-pdf-converter")),
         handler: "index.handler",
-        layers: [puppeteerCoreLayer],
+        layers: [puppeteerCoreLayer, props.jsSharedLayer],
         environment: {
-          BUCKET: props.ffioNofosBucket.bucketName,
           ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
           REVIEW_TABLE_NAME: props.nofoProcessingReviewTable.tableName,
         },
@@ -82,14 +81,11 @@ export class DocumentConversionStack extends cdk.NestedStack {
     );
     props.nofoProcessingReviewTable.grantWriteData(htmlToPdfConverterFunction);
 
-    // S3 permissions for HTML to PDF converter
-    // ListBucket permission on the bucket itself
     htmlToPdfConverterFunction.addToRolePolicy(
-      s3ListBucketPolicy(props.ffioNofosBucket.bucketArn)
+      s3ListBucketPolicy(props.grantBucket.bucketArn)
     );
-    // Object-level permissions on bucket contents
     htmlToPdfConverterFunction.addToRolePolicy(
-      s3ObjectReadWriteDeletePolicy(props.ffioNofosBucket.bucketArn)
+      s3ObjectReadWriteDeletePolicy(props.grantBucket.bucketArn)
     );
     // A live grant's new version is converted into _pending/, where it waits to publish.
     htmlToPdfConverterFunction.addToRolePolicy(
@@ -100,8 +96,7 @@ export class DocumentConversionStack extends cdk.NestedStack {
       })
     );
 
-    // Add S3 event notification to trigger HTML-to-PDF conversion
-    props.ffioNofosBucket.addEventNotification(
+    props.grantBucket.addEventNotification(
       s3.EventType.OBJECT_CREATED,
       new s3n.LambdaDestination(htmlToPdfConverterFunction),
       {
@@ -109,8 +104,6 @@ export class DocumentConversionStack extends cdk.NestedStack {
         suffix: ".html",
       }
     );
-
-    this.htmlToPdfConverterFunction = htmlToPdfConverterFunction;
 
     const applicationExportsBucket = new s3.Bucket(this, "ApplicationExportsBucket", {
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
@@ -125,7 +118,6 @@ export class DocumentConversionStack extends cdk.NestedStack {
       { id: "AwsSolutions-S1", reason: "Holds generated exports for one day only; the export Lambdas' logs record each request." },
     ]);
 
-    // Application PDF Generator Lambda Function (using Puppeteer for tagged PDFs)
     const applicationPdfGeneratorFunction = new lambda.Function(
       this,
       "ApplicationPdfGeneratorFunction",
@@ -138,8 +130,9 @@ export class DocumentConversionStack extends cdk.NestedStack {
         layers: [puppeteerCoreLayer, props.jsSharedLayer],
         environment: {
           ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
+          ...props.stateEnv,
           EXPORTS_BUCKET: applicationExportsBucket.bucketName,
-          EXPORT_JOBS_TABLE_NAME: props.draftGenerationJobsTable.tableName,
+          ...renamedEnv("DRAFT_GENERATION_JOBS_TABLE_NAME", "EXPORT_JOBS_TABLE_NAME", props.draftGenerationJobsTable.tableName),
         },
         timeout: cdk.Duration.minutes(5),
         memorySize: 2048, // PDF conversion with Chromium can be memory-intensive
@@ -166,11 +159,8 @@ export class DocumentConversionStack extends cdk.NestedStack {
 
     this.applicationPdfGeneratorFunction = applicationPdfGeneratorFunction;
 
-    // --- DOCX Support ---
-
-    // Lambda Layer: mammoth (DOCX text extraction, pure JS)
     const mammothLayer = new lambda.LayerVersion(this, "MammothLayer", {
-      layerVersionName: "MammothLayer",
+      layerVersionName: `${props.stackName}-mammoth-layer`,
       compatibleRuntimes: [lambda.Runtime.NODEJS_24_X],
       code: lambda.Code.fromAsset(
         path.join(__dirname, "layers/mammoth-layer.zip")
@@ -178,9 +168,8 @@ export class DocumentConversionStack extends cdk.NestedStack {
       description: "mammoth library for DOCX text extraction",
     });
 
-    // Lambda Layer: html-to-docx (HTML → DOCX conversion)
     const htmlToDocxLayer = new lambda.LayerVersion(this, "HtmlToDocxLayer", {
-      layerVersionName: "HtmlToDocxLayer",
+      layerVersionName: `${props.stackName}-html-to-docx-layer`,
       compatibleRuntimes: [lambda.Runtime.NODEJS_24_X],
       code: lambda.Code.fromAsset(
         path.join(__dirname, "layers/html-to-docx-layer.zip")
@@ -188,14 +177,13 @@ export class DocumentConversionStack extends cdk.NestedStack {
       description: "html-to-docx library for generating Word documents",
     });
 
-    // DOCX to Text Converter — triggered by S3 NOFO-File-DOCX uploads
     const docxToTextConverterFunction = new lambda.Function(
       this,
       "DocxToTextConverterFunction",
       {
         runtime: lambda.Runtime.NODEJS_24_X,
         code: lambda.Code.fromAsset(
-          path.join(__dirname, "nofo-pipeline/docx-to-text-converter")
+          path.join(__dirname, "document-conversion/docx-to-text")
         ),
         handler: "index.handler",
         layers: [mammothLayer],
@@ -204,16 +192,14 @@ export class DocumentConversionStack extends cdk.NestedStack {
       }
     );
 
-    // S3 permissions for DOCX converter
     docxToTextConverterFunction.addToRolePolicy(
-      s3ListBucketPolicy(props.ffioNofosBucket.bucketArn)
+      s3ListBucketPolicy(props.grantBucket.bucketArn)
     );
     docxToTextConverterFunction.addToRolePolicy(
-      s3ObjectReadWriteDeletePolicy(props.ffioNofosBucket.bucketArn)
+      s3ObjectReadWriteDeletePolicy(props.grantBucket.bucketArn)
     );
 
-    // S3 event: NOFO-File-DOCX upload → docx-to-text-converter Lambda
-    props.ffioNofosBucket.addEventNotification(
+    props.grantBucket.addEventNotification(
       s3.EventType.OBJECT_CREATED,
       new s3n.LambdaDestination(docxToTextConverterFunction),
       { suffix: "NOFO-File-DOCX" }
@@ -233,9 +219,6 @@ export class DocumentConversionStack extends cdk.NestedStack {
       { prefix: "_pending/", suffix: "NOFO-File-DOCX" }
     );
 
-    this.docxToTextConverterFunction = docxToTextConverterFunction;
-
-    // Application DOCX Generator — REST API endpoint for draft export
     const applicationDocxGeneratorFunction = new lambda.Function(
       this,
       "ApplicationDocxGeneratorFunction",
@@ -248,6 +231,7 @@ export class DocumentConversionStack extends cdk.NestedStack {
         layers: [htmlToDocxLayer, props.jsSharedLayer],
         environment: {
           ANALYTICS_TABLE_NAME: props.analyticsTable.tableName,
+          ...props.stateEnv,
         },
         timeout: cdk.Duration.minutes(2),
         memorySize: 512,

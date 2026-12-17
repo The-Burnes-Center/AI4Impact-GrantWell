@@ -18,13 +18,12 @@ const SEARCH_TIPS = [
 ];
 
 const IntegratedSearchBar: React.FC<IntegratedSearchBarProps> = ({
-  onSelectDocument,
+  onClear,
   isLoading,
   searchTerm: externalSearchTerm,
   onSearchTermChange,
   onSearch,
   isSearching = false,
-  onClearSearch,
   onSearchPendingChange,
   searchPlaceholder,
 }) => {
@@ -34,7 +33,6 @@ const IntegratedSearchBar: React.FC<IntegratedSearchBarProps> = ({
   const setSearchTerm = onSearchTermChange || setInternalSearchTerm;
 
   const tipId = useId();
-  const searchRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isSearchingRef = useRef(isSearching);
@@ -47,7 +45,7 @@ const IntegratedSearchBar: React.FC<IntegratedSearchBarProps> = ({
     if (!isSearching && queuedQueryRef.current !== null) {
       const queued = queuedQueryRef.current;
       queuedQueryRef.current = null;
-      // Don't fire queued search if the search term was cleared (e.g. NOFO selected)
+      // Don't fire queued search if the search term was cleared (e.g. a grant was selected)
       if (searchTerm.trim().length < MIN_QUERY_LENGTH) {
         onSearchPendingChange?.(false);
         return;
@@ -98,10 +96,9 @@ const IntegratedSearchBar: React.FC<IntegratedSearchBarProps> = ({
     setSearchTerm("");
     lastSubmittedQuery.current = "";
     onSearchPendingChange?.(false);
-    onSelectDocument(null);
-    onClearSearch?.();
+    onClear();
     inputRef.current?.focus();
-  }, [onSelectDocument, setSearchTerm, onClearSearch, onSearchPendingChange]);
+  }, [onClear, setSearchTerm, onSearchPendingChange]);
 
   const handleInputChange = useCallback(
     (value: string) => {
@@ -120,7 +117,6 @@ const IntegratedSearchBar: React.FC<IntegratedSearchBarProps> = ({
         e.preventDefault();
         if (debounceRef.current) clearTimeout(debounceRef.current);
         lastSubmittedQuery.current = searchTerm.trim();
-        // Enter is a deliberate, committed search — log it for analytics.
         onSearch(searchTerm.trim(), true);
       }
     },
@@ -132,7 +128,7 @@ const IntegratedSearchBar: React.FC<IntegratedSearchBarProps> = ({
   const showSuggestion = onSearch && trimmedTerm.length > 0 && queryWordCount <= 3;
 
   return (
-    <div className="integrated-search" ref={searchRef}>
+    <div className="integrated-search">
       <SearchInput
         ref={inputRef}
         searchTerm={searchTerm}
@@ -141,7 +137,6 @@ const IntegratedSearchBar: React.FC<IntegratedSearchBarProps> = ({
         placeholder={searchPlaceholder}
         disabled={isLoading}
         onChange={handleInputChange}
-        onFocus={() => {}}
         onKeyDown={handleKeyDown}
         onClear={handleClear}
         describedBy={showSuggestion ? tipId : undefined}

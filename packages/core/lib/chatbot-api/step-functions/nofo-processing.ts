@@ -11,7 +11,7 @@ export interface NofoProcessingStateMachineProps {
   extractAndAnalyzeFunction: lambda.Function;
   synthesizeFunction: lambda.Function;
   verifySummaryFunction: lambda.Function;
-  validateFunction: lambda.Function;
+  contentCheckFunction: lambda.Function;
   publishFunction: lambda.Function;
   quarantineFunction: lambda.Function;
 }
@@ -113,7 +113,7 @@ export class NofoProcessingStateMachine extends Construct {
 
     // Step 4: Content check (programmatic — no LLM calls)
     const validate = new tasks.LambdaInvoke(this, "ContentCheck", {
-      lambdaFunction: props.validateFunction,
+      lambdaFunction: props.contentCheckFunction,
       outputPath: "$.Payload",
       retryOnServiceExceptions: true,
     });
@@ -168,9 +168,6 @@ export class NofoProcessingStateMachine extends Construct {
     });
     handleExtractTextError.next(quarantine);
 
-    // After text extraction: route quality-failed to quarantine, otherwise extract.
-    // (Content-hash duplicate detection was removed — it false-matched distinct
-    // grants sharing agency boilerplate.)
     const afterExtractText = new sfn.Choice(this, "AfterExtractText")
       .when(sfn.Condition.isPresent("$.sourceQualityFailed"), quarantineQualityFailed)
       .otherwise(extractAndAnalyze);

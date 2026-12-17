@@ -1,9 +1,5 @@
-import fs from "node:fs";
 import { describe, expect, it } from "vitest";
 import { extractFacts, unsupportedFacts } from "grantwell-shared";
-
-const LAYER = "lib/chatbot-api/functions/layers/js-shared-layer/nodejs/node_modules/grantwell-shared/fact-check.mjs";
-const CHAT = "lib/chatbot-api/functions/websocket-chat/fact-check.mjs";
 
 const GRANT = [
   "Applications are due March 14, 2026 at 11:59 PM Eastern. Letters of intent by 1/15/2026.",
@@ -36,9 +32,5 @@ describe("fact check", () => {
   it("lets the user's own facts through and ignores list numbering, links and emails", () => {
     expect(missing("Your 14 buses and $415,000 match qualify.", [GRANT, "We run 14 buses; the board approved $415,000."])).toEqual([]);
     expect(missing("1. Apply at https://grants.gov/x/123\n2. Email help99@example.org")).toEqual([]);
-  });
-
-  it("keeps the chat copy identical to the layer's", () => {
-    expect(fs.readFileSync(CHAT, "utf8")).toBe(fs.readFileSync(LAYER, "utf8"));
   });
 });

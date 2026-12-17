@@ -1,7 +1,8 @@
 import type { FormEvent } from "react";
-import { Button, Form, Spinner } from "react-bootstrap";
+import { Button, Form } from "react-bootstrap";
 import PasswordRequirementsList from "../PasswordRequirementsList";
 import { PasswordRequirements } from "../auth-types";
+import AuthSubmitButton from "./AuthSubmitButton";
 
 interface NewPasswordStepProps {
   newPassword: string;
@@ -67,22 +68,7 @@ export default function NewPasswordStep({
           />
         </div>
         <div className="login-form-actions">
-          <Button
-            variant="primary"
-            type="submit"
-            aria-disabled={loading || undefined}
-            className="gw-btn gw-btn--primary login-submit-button"
-            aria-busy={loading}
-          >
-            {loading ? (
-              <>
-                <Spinner animation="border" size="sm" aria-hidden="true" className="me-2" />
-                Setting password...
-              </>
-            ) : (
-              "Set new password"
-            )}
-          </Button>
+          <AuthSubmitButton loading={loading} label="Set new password" busyLabel="Setting password..." />
         </div>
       </Form>
       <div className="login-form-footer">
@@ -91,7 +77,7 @@ export default function NewPasswordStep({
           type="button"
           onClick={onCancel}
           disabled={loading}
-          className="create-account-link"
+          className="create-account-link auth-link"
         >
           Cancel
         </Button>

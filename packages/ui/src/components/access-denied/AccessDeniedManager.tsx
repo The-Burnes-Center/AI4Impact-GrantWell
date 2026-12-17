@@ -2,27 +2,20 @@ import * as React from "react";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { Modal } from "../common/Modal";
+import { ACCESS_DENIED_EVENT } from "../../common/access-denied";
+
+const FALLBACK_MESSAGE = "This grant is not available for your state. Please contact an administrator to request access.";
 
 export interface AccessDeniedPayload {
   message: string;
-  userState?: string | null;
-  nofoState?: string | null;
   cta?: { label: string; target: string };
 }
 
 interface AccessDeniedContextValue {
   showAccessDenied: (payload: AccessDeniedPayload) => void;
-  hideAccessDenied: () => void;
 }
 
-const defaultContextValue: AccessDeniedContextValue = {
-  showAccessDenied: () => {},
-  hideAccessDenied: () => {},
-};
-
-export const AccessDeniedContext = createContext<AccessDeniedContextValue>(
-  defaultContextValue
-);
+const AccessDeniedContext = createContext<AccessDeniedContextValue>({ showAccessDenied: () => {} });
 
 export const useAccessDenied = () => useContext(AccessDeniedContext);
 
@@ -42,16 +35,12 @@ export const AccessDeniedProvider = ({
     function onAccessDenied(event: Event) {
       const detail = (event as CustomEvent).detail || {};
       setPayload({
-        message:
-          detail.message ||
-          "This grant is not available for your state. Please contact a platform administrator to request access.",
-        userState: detail.userState,
-        nofoState: detail.nofoState,
+        message: detail.message || FALLBACK_MESSAGE,
         cta: detail.cta,
       });
     }
-    window.addEventListener("grantwell:access-denied", onAccessDenied);
-    return () => window.removeEventListener("grantwell:access-denied", onAccessDenied);
+    window.addEventListener(ACCESS_DENIED_EVENT, onAccessDenied);
+    return () => window.removeEventListener(ACCESS_DENIED_EVENT, onAccessDenied);
   }, []);
 
   const hideAccessDenied = useCallback(() => {
@@ -65,7 +54,7 @@ export const AccessDeniedProvider = ({
   }, [navigate, payload]);
 
   return (
-    <AccessDeniedContext.Provider value={{ showAccessDenied, hideAccessDenied }}>
+    <AccessDeniedContext.Provider value={{ showAccessDenied }}>
       {children}
       <Modal
         isOpen={!!payload}
@@ -74,8 +63,7 @@ export const AccessDeniedProvider = ({
       >
         <div className="modal-form">
           <p className="modal-description" style={{ marginBottom: 16 }}>
-            {payload?.message ||
-              "This grant is not available for your state. Please contact a platform administrator to request access."}
+            {payload?.message || FALLBACK_MESSAGE}
           </p>
           <div className="modal-actions">
             <button
@@ -90,7 +78,7 @@ export const AccessDeniedProvider = ({
               className="gw-btn gw-btn--primary modal-button primary"
               onClick={handleCta}
             >
-              {payload?.cta?.label || "Go back to home"}
+              {payload?.cta?.label || "Go to home"}
             </button>
           </div>
         </div>

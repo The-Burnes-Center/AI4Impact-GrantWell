@@ -28,7 +28,7 @@ const TREE = [
 ].join("\n");
 
 describe("prod diff redaction", () => {
-  it("replaces the current secret values by name, as before", () => {
+  it("replaces the current secret values by name", () => {
     const out = redactDiff("token current-grants-key here", { GRANTS_GOV_API_KEY: "current-grants-key" });
     expect(out).toBe("token <GRANTS_GOV_API_KEY> here");
   });

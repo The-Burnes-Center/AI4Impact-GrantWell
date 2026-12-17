@@ -19,34 +19,28 @@ import {
   primaryFundingCategory,
   sleep,
   RATE_LIMIT_DELAY,
-  CLAUDE_MODEL_ID,
+  HAIKU_MODEL_ID,
 } from '../shared/utils.mjs';
 import { downloadFile } from './download.mjs';
+import { GRANT_KEYWORDS, PENDING_PREFIX, stagesNewVersion } from 'grantwell-shared';
 
 const API_KEY = process.env.GRANTS_GOV_API_KEY;
 const S3_BUCKET = process.env.BUCKET;
 const ARTIFACTS_BUCKET = process.env.ARTIFACTS_BUCKET;
-// As in grantwell-shared (artifacts.mjs), which this function does not load.
-const PENDING_PREFIX = '_pending/';
-const LIVE_STATUSES = ['active', 'archived'];
 const METADATA_TABLE = process.env.NOFO_METADATA_TABLE_NAME;
 
 const s3Client = new S3Client({ region: process.env.AWS_REGION || 'us-east-1' });
 const bedrockClient = new BedrockRuntimeClient({ region: process.env.AWS_REGION || 'us-east-1' });
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1' });
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 function sha256(buffer) {
   return createHash('sha256').update(buffer).digest('hex');
 }
 
-async function getExistingItem(title) {
+async function getExistingItem(nofoName) {
   try {
     const result = await dynamoClient.send(
-      new GetItemCommand({ TableName: METADATA_TABLE, Key: marshall({ nofo_name: title }) })
+      new GetItemCommand({ TableName: METADATA_TABLE, Key: marshall({ nofo_name: nofoName }) })
     );
     return result.Item ? unmarshall(result.Item) : null;
   } catch {
@@ -83,7 +77,7 @@ Return nofoIndex (1-${attachments.length}) and a brief reason.`;
   };
 
   const command = new InvokeModelCommand({
-    modelId: CLAUDE_MODEL_ID,
+    modelId: HAIKU_MODEL_ID,
     contentType: 'application/json',
     accept: 'application/json',
     body: JSON.stringify({
@@ -292,11 +286,6 @@ function htmlToText(html) {
     .replace(/\s+/g, ' ')
     .trim();
 }
-
-const GRANT_KEYWORDS = [
-  'grant', 'funding', 'applicant', 'eligib', 'award', 'nofo', 'notice',
-  'opportunity', 'program', 'federal', 'application', 'deadline', 'narrative', 'budget',
-];
 
 // Loose keywords ("award", "application", "program") appear in the navigation
 // menus of every agency site, so they can't distinguish a real NOFO from chrome.
@@ -529,7 +518,7 @@ async function writeFederalScopeSidecar(sourceKey) {
  * content_hash and source_updated_at stay as they were, so a failed upload is retried rather than
  * recorded as done (see recordLandedContent).
  */
-async function writeMetadata(title, details, isUpdate, landedHash) {
+async function writeMetadata(nofoName, details, isUpdate, landedHash) {
   const now = new Date().toISOString();
   const sets = [
     'agency = :agency',
@@ -566,7 +555,7 @@ async function writeMetadata(title, details, isUpdate, landedHash) {
   await dynamoClient.send(
     new UpdateItemCommand({
       TableName: METADATA_TABLE,
-      Key: marshall({ nofo_name: title }),
+      Key: marshall({ nofo_name: nofoName }),
       UpdateExpression: `SET ${sets.join(', ')}`,
       ExpressionAttributeNames: { '#scope': 'scope', '#state': 'state', '#status': 'status' },
       ExpressionAttributeValues: marshall(values),
@@ -574,14 +563,14 @@ async function writeMetadata(title, details, isUpdate, landedHash) {
   );
 
   const action = isUpdate ? 'Updated' : 'Created';
-  console.log(`${action} metadata for ${title} — Agency: ${details.agency_name}, Category: ${details.category}`);
+  console.log(`${action} metadata for ${nofoName} — Agency: ${details.agency_name}, Category: ${details.category}`);
 }
 
-async function recordLandedContent(title, details, contentHash) {
+async function recordLandedContent(nofoName, details, contentHash) {
   await dynamoClient.send(
     new UpdateItemCommand({
       TableName: METADATA_TABLE,
-      Key: marshall({ nofo_name: title }),
+      Key: marshall({ nofo_name: nofoName }),
       UpdateExpression: 'SET content_hash = :hash, source_updated_at = :sourceUpdatedAt, updated_at = :now',
       ExpressionAttributeValues: marshall({
         ':hash': contentHash,
@@ -591,10 +580,6 @@ async function recordLandedContent(title, details, contentHash) {
     })
   );
 }
-
-// ---------------------------------------------------------------------------
-// SQS Handler (batchSize 1, reportBatchItemFailures)
-// ---------------------------------------------------------------------------
 
 export const handler = async (event) => {
   const batchItemFailures = [];
@@ -630,7 +615,7 @@ export const handler = async (event) => {
       const contentChanged = newHash !== storedHash;
       // An update of a grant that may be live is staged, so its published files stay up until
       // the new version passes or is approved. An unreadable row counts as live.
-      const staged = existingItem === undefined || LIVE_STATUSES.includes(existingItem?.status);
+      const staged = existingItem === undefined || stagesNewVersion(existingItem?.status);
       const folder = staged ? `${PENDING_PREFIX}${folderName}` : folderName;
       let s3Key;
       let contentType;
@@ -642,7 +627,7 @@ export const handler = async (event) => {
         s3Key = `${folder}/NOFO-File-TXT`;
         contentType = 'text/plain; charset=utf-8';
       } else if (resolved.kind === 'docx') {
-        // docx-to-text-converter replaces it with NOFO-File-TXT, which starts the pipeline.
+        // The docx-to-text converter replaces it with NOFO-File-TXT, which starts the pipeline.
         s3Key = `${folder}/NOFO-File-DOCX`;
         contentType = DOCX_CONTENT_TYPE;
       } else {

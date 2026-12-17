@@ -5,9 +5,10 @@ import { signedInAs } from "../../test/amplify";
 import { json, stubFetch } from "../../test/fetch-routes";
 import { renderApp } from "../../test/render";
 import Dashboard from "./DashboardPage";
+import { NotificationProvider } from "../../components/notifications/NotificationManager";
+import NotificationBar from "../../components/notifications/NotificationBar";
 
 const stub = vi.hoisted(() => (name: string) => ({ default: () => <p>{name} panel</p> }));
-vi.mock("../../components/navigation/UnifiedNavigation", () => ({ default: (): null => null }));
 vi.mock("./components/NOFOsTab", () => ({
   default: ({ nofos }: { nofos: { name: string }[] }) => (
     <>
@@ -54,6 +55,15 @@ const tabNames = async () => {
   await screen.findByRole("tablist", { name: "Admin dashboard sections" });
   return screen.getAllByRole("tab").map((t) => t.textContent);
 };
+
+describe("Admin dashboard loading", () => {
+  it("says it is loading the admin dashboard in sentence case", async () => {
+    signedInAs({ "custom:role": '["Moderator"]' });
+    renderDashboard();
+    expect(screen.getByText("Loading admin dashboard…")).toBeInTheDocument();
+    await screen.findByRole("tablist", { name: "Admin dashboard sections" });
+  });
+});
 
 describe("Admin dashboard tabs", () => {
   it("gives a state admin Grants, Analytics, User Management and Document reviews", async () => {
@@ -186,14 +196,45 @@ describe("Admin dashboard Refresh", () => {
     const refresh = await screen.findByRole("button", { name: /^Refresh/ });
     const statuses = () => screen.getAllByRole("status").map((r) => r.textContent);
     await new Promise((r) => setTimeout(r, 150));
-    expect(statuses()).not.toContain("Refreshing Admin dashboard");
+    expect(statuses()).not.toContain("Refreshing admin dashboard");
 
     hold = true;
     await user.click(refresh);
-    await waitFor(() => expect(statuses()).toContain("Refreshing Admin dashboard"));
+    await waitFor(() => expect(statuses()).toContain("Refreshing admin dashboard"));
     expect(refresh).toHaveFocus();
     release();
-    await waitFor(() => expect(statuses()).not.toContain("Refreshing Admin dashboard"));
+    await waitFor(() => expect(statuses()).not.toContain("Refreshing admin dashboard"));
+  });
+});
+
+describe("Admin dashboard Refresh notices", () => {
+  const renderWithNotices = () =>
+    renderApp(
+      <NotificationProvider>
+        <NotificationBar />
+        <Routes>
+          <Route path="/admin" element={<Dashboard />} />
+        </Routes>
+      </NotificationProvider>,
+      { route: "/admin" }
+    );
+
+  it("says the dashboard was refreshed, and how to recover when it couldn't be", async () => {
+    let fail = false;
+    stubFetch({
+      "GET /s3-nofo-bucket-data": () => (fail ? json({ message: "boom" }, 500) : json({ nofoData: [] })),
+      "GET /admin/processing-metrics": json({ metrics }),
+    });
+    signedInAs({ "custom:role": '["Developer"]' });
+    const { user } = renderWithNotices();
+    const refresh = await screen.findByRole("button", { name: /^Refresh/ });
+    await user.click(refresh);
+    expect(await screen.findByText("Admin dashboard refreshed")).toBeInTheDocument();
+
+    fail = true;
+    await waitFor(() => expect(refresh).not.toHaveAttribute("aria-disabled", "true"));
+    await user.click(refresh);
+    expect(await screen.findByText("Couldn't refresh the admin dashboard. Try again.")).toBeInTheDocument();
   });
 });
 

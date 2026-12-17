@@ -1,7 +1,8 @@
 import React from "react";
 import { LuCheck, LuX, LuRefreshCw, LuUpload, LuTriangleAlert } from "react-icons/lu";
+import type { ReviewItem } from "../../../common/types/processing-review";
 
-type ReviewSource = "pipeline" | "dlq" | "duplicate" | "quality" | "verification";
+type ReviewSource = ReviewItem["source"];
 
 interface ReviewActionsProps {
   actionInProgress: string | null;

@@ -2,8 +2,16 @@ import { Utils } from "../utils";
 import { AppConfig } from "../types/app";
 import type { NumberedQuestion, ProjectBasicsData, QuestionnaireAnswer, RawDraftRecord } from "../types/document";
 import { apiFetch } from "../session-ended";
-import { dailyLimitError } from "./daily-limit";
-import { grantInReviewError } from "./grant-in-review";
+import { DailyLimitError, dailyLimitError } from "./daily-limit";
+import { GrantInReviewError, grantInReviewError } from "./grant-in-review";
+import { bodyMessage, readBody, refusalMessage, requestJson } from "./request";
+
+/** The draft handler answers a failure with `{ error }`; older ones sent `{ message }`. */
+const SERVER_MESSAGE = ['error', 'message'] as const;
+
+async function failureText(response: Response): Promise<string> {
+  return bodyMessage(await readBody(response), SERVER_MESSAGE) ?? `HTTP ${response.status}`;
+}
 import type { SectionRef } from "../helpers/application-sections";
 
 /** A draft start refused because additional information or an answer is too long; the message says which. */
@@ -15,10 +23,8 @@ export class InputTooLongError extends Error {
 }
 
 function inputTooLongError(status: number, body: unknown): InputTooLongError | null {
-  if (status !== 400 || typeof body !== "object" || body === null) return null;
-  const { error, message } = body as { error?: unknown; message?: unknown };
-  if (error !== "INPUT_TOO_LONG" || typeof message !== "string" || !message) return null;
-  return new InputTooLongError(message);
+  const message = refusalMessage(status, body, 400, "INPUT_TOO_LONG");
+  return message ? new InputTooLongError(message) : null;
 }
 
 /** A draft start refused because there is nothing to write from; the message says what to add. */
@@ -32,16 +38,100 @@ export class NoMaterialError extends Error {
 const NO_MATERIAL_MESSAGE = "Add your project basics or answer some questions first; GrantWell needs something to write from.";
 
 function noMaterialError(status: number, body: unknown): NoMaterialError | null {
-  if (status !== 400 || typeof body !== "object" || body === null) return null;
-  const { error, message } = body as { error?: unknown; message?: unknown };
-  if (error !== "NO_MATERIAL") return null;
-  return new NoMaterialError(typeof message === "string" && message ? message : NO_MATERIAL_MESSAGE);
+  const message = refusalMessage(status, body, 400, "NO_MATERIAL");
+  return message === null ? null : new NoMaterialError(message || NO_MATERIAL_MESSAGE);
 }
 
 /** The NoMaterialError for a finished job that had nothing to write from, else null. */
 export function jobNoMaterialError(job: Pick<DraftJobStatus, "status" | "errorCode" | "error">): NoMaterialError | null {
   if (job.status !== "error" || job.errorCode !== "NO_MATERIAL") return null;
   return new NoMaterialError(job.error || NO_MATERIAL_MESSAGE);
+}
+
+/** A draft start the API refused for a reason the applicant can act on; the message says what. */
+export function isDraftStartRefusal(error: unknown): error is DailyLimitError | InputTooLongError | GrantInReviewError | NoMaterialError {
+  return (
+    error instanceof DailyLimitError ||
+    error instanceof InputTooLongError ||
+    error instanceof GrantInReviewError ||
+    error instanceof NoMaterialError
+  );
+}
+
+/** Sent to the model as the user query when a whole application, or some of its sections, is written. */
+export const DRAFT_ALL_SECTIONS_QUERY = "Generate all sections for the grant application";
+
+function draftStartRefusal(status: number, body: unknown): Error | null {
+  return (
+    dailyLimitError(status, body) ??
+    inputTooLongError(status, body) ??
+    noMaterialError(status, body) ??
+    grantInReviewError(status, body)
+  );
+}
+
+export interface DraftExport {
+  /** The grant the application is for; the server records the download against it. */
+  documentIdentifier?: string;
+  title?: string;
+  grantName?: string;
+  projectBasics?: ProjectBasicsData;
+  sections?: Record<string, string>;
+  sectionOrder?: SectionRef[];
+  includeContactDetails?: boolean;
+}
+
+function exportBody(draftData: DraftExport) {
+  return {
+    draftData: {
+      title: draftData.title || 'Grant application',
+      grantName: draftData.grantName,
+      documentIdentifier: draftData.documentIdentifier,
+      projectBasics: draftData.projectBasics || {},
+      sections: draftData.sections || {},
+      sectionOrder: draftData.sectionOrder,
+    },
+    includeContactDetails: draftData.includeContactDetails === true,
+  };
+}
+
+async function exportFile(response: Response, what: string): Promise<Blob> {
+  if (response.status !== 200) {
+    const errorText = await response.text();
+    let errorMessage;
+    try {
+      const errorData = JSON.parse(errorText);
+      errorMessage = errorData.error || errorData.message || `Failed to generate ${what}`;
+    } catch {
+      errorMessage = errorText || `Failed to generate ${what}: HTTP ${response.status}`;
+    }
+    console.error(`${what} generation error:`, errorMessage);
+    throw new Error(errorMessage);
+  }
+  return response.blob();
+}
+
+const toListItem = (draft: RawDraftRecord): DocumentDraft => ({
+  sessionId: draft.sessionId,
+  title: draft.title || '',
+  documentIdentifier: draft.documentIdentifier || '',
+  status: (draft.status || 'project_basics') as DraftStatus,
+  lastModified: draft.lastModified,
+});
+
+export interface DraftGenerationRequest {
+  /** Defaults to DRAFT_ALL_SECTIONS_QUERY. */
+  query?: string;
+  documentIdentifier: string;
+  projectBasics?: ProjectBasicsData;
+  questionnaire?: Record<string, string>;
+  questionnaireAnswers?: QuestionnaireAnswer[];
+  /** Every question as the applicant sees it numbered, answered or not. */
+  questions?: NumberedQuestion[];
+  additionalInfo?: string;
+  sessionId: string;
+  /** The application's selected documents; null keeps the pre-library default (its grant's old folder). */
+  documentKeys?: string[] | null;
 }
 
 /** A section the AI shortened to fit the grant's stated limit. */
@@ -78,7 +168,6 @@ export interface UploadedFileMeta {
 
 export interface DocumentDraft {
   sessionId: string;
-  userId: string;
   title: string;
   documentIdentifier: string;
   status?: DraftStatus;
@@ -192,19 +281,14 @@ export class DraftsClient {
     this.API = config.httpEndpoint;
   }
 
-  // Creates a new document draft
   async createDraft(draft: DocumentDraft) {
-    const auth = await Utils.authenticate();
-    const response = await apiFetch(this.API + '/user-draft', {
+    return requestJson(this.API + '/user-draft', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + auth,
-      },
-      body: JSON.stringify({
+      bearer: true,
+      expectStatus: 200,
+      body: {
         operation: 'add_draft',
         session_id: draft.sessionId,
-        user_id: draft.userId,
         title: draft.title,
         document_identifier: draft.documentIdentifier,
         sections: draft.sections || {},
@@ -213,21 +297,15 @@ export class DraftsClient {
         questionnaire: draft.questionnaire || {},
         status: draft.status || 'project_basics',
         reached_step: draft.reachedSteps?.[0],
-      }),
+      },
+      messageFrom: ['message', 'error'],
+      fallback: (status) => `Failed to create draft: HTTP ${status}`,
     });
-
-    if (response.status !== 200) {
-      const errorMessage = await response.json();
-      throw new Error(errorMessage);
-    }
-
-    return response.json();
   }
 
-  private mapDraft(sessionId: string, userId: string, row: Record<string, unknown>): DocumentDraft {
+  private mapDraft(sessionId: string, row: Record<string, unknown>): DocumentDraft {
     return {
       sessionId,
-      userId,
       title: (row.title as string) || '',
       documentIdentifier: (row.document_identifier as string) || '',
       status: ((row.status as DraftStatus) || 'project_basics'),
@@ -249,7 +327,7 @@ export class DraftsClient {
   }
 
   /** Single-shot read; null when there is no such row. See waitForDraft. */
-  async getDraft(params: { sessionId: string; userId: string }): Promise<DocumentDraft | null> {
+  async getDraft(params: { sessionId: string }): Promise<DocumentDraft | null> {
     const auth = await Utils.authenticate();
     const response = await apiFetch(this.API + '/user-draft', {
       method: 'POST',
@@ -260,38 +338,28 @@ export class DraftsClient {
       body: JSON.stringify({
         operation: 'get_draft',
         session_id: params.sessionId,
-        user_id: params.userId,
       }),
     });
 
     if (response.status === 404) return null;
 
     if (response.status !== 200) {
-      let detail = `HTTP ${response.status}`;
-      try {
-        detail = JSON.stringify(await response.json());
-      } catch {
-        /* non-JSON error body */
-      }
-      throw new Error(`Failed to fetch draft: ${detail}`);
+      throw new Error(`Failed to fetch draft: ${await failureText(response)}`);
     }
 
     const output = await response.json();
 
-    // A missing row comes back as 200 with an empty object, or as a
-    // "No record found" string from the older handler.
-    if (!output || typeof output === 'string' || Object.keys(output).length === 0) {
+    if (!output || Object.keys(output).length === 0) {
       return null;
     }
 
-    return this.mapDraft(params.sessionId, params.userId, output);
+    return this.mapDraft(params.sessionId, output);
   }
 
   /** Polls until the row exists, for the window where the generation fan-out
    *  has not written it yet. */
   async waitForDraft(params: {
     sessionId: string;
-    userId: string;
     onProgress?: (message: string, attempt: number, maxAttempts: number) => void;
     maxAttempts?: number;
     intervalMs?: number;
@@ -337,7 +405,6 @@ export class DraftsClient {
     return {
       operation: 'update_draft',
       session_id: draft.sessionId,
-      user_id: draft.userId,
       title: draft.title,
       document_identifier: draft.documentIdentifier,
       sections: draft.sections || {},
@@ -374,7 +441,7 @@ export class DraftsClient {
       try {
         const conflict = await response.json();
         if (conflict?.current) {
-          remote = this.mapDraft(draft.sessionId, draft.userId, conflict.current);
+          remote = this.mapDraft(draft.sessionId, conflict.current);
         }
       } catch {
         /* fall through with remote=null; caller will re-read */
@@ -383,18 +450,12 @@ export class DraftsClient {
     }
 
     if (response.status === 413) {
-      const body = await response.json().catch((): null => null);
-      throw new Error(body?.message || 'This application is too large to save. Shorten a long section and try again.');
+      const body = await readBody(response);
+      throw new Error(bodyMessage(body, ['message', 'error']) || 'This application is too large to save. Shorten a long section and try again.');
     }
 
     if (response.status !== 200) {
-      let detail = `HTTP ${response.status}`;
-      try {
-        detail = JSON.stringify(await response.json());
-      } catch {
-        /* non-JSON error body */
-      }
-      throw new Error(`Failed to save draft: ${detail}`);
+      throw new Error(`Failed to save draft: ${await failureText(response)}`);
     }
 
     const data = await response.json();
@@ -450,28 +511,24 @@ export class DraftsClient {
     );
   }
 
-  private async draftOperation<T>(body: Record<string, unknown>, what: string): Promise<T> {
-    const auth = await Utils.authenticate();
-    const response = await apiFetch(this.API + '/user-draft', {
+  private draftOperation<T>(body: Record<string, unknown>, what: string): Promise<T> {
+    return requestJson<T>(this.API + '/user-draft', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + auth,
+      bearer: true,
+      expectStatus: 200,
+      body,
+      refusal: (status, data) => {
+        const error = (data as { error?: unknown } | null)?.error;
+        if (status === 409 && error === 'ai_text_changed') return new AiTextChangedError();
+        if (status === 409 && error === 'conflict') {
+          const current = (data as { current?: Record<string, unknown> }).current;
+          return new DraftConflictError(current ? this.mapDraft(String(body.session_id ?? ''), current) : null);
+        }
+        return null;
       },
-      body: JSON.stringify(body),
+      messageFrom: ['message', 'error'],
+      fallback: (status) => `Failed to ${what}: HTTP ${status}`,
     });
-
-    const data = await response.json().catch((): null => null);
-    if (response.status === 409 && data?.error === 'ai_text_changed') throw new AiTextChangedError();
-    if (response.status === 409 && data?.error === 'conflict') {
-      throw new DraftConflictError(
-        data.current ? this.mapDraft(String(body.session_id ?? ''), '', data.current) : null
-      );
-    }
-    if (response.status !== 200) {
-      throw new Error(data?.message || data?.error || `Failed to ${what}: HTTP ${response.status}`);
-    }
-    return data as T;
   }
 
   async listVersions(params: { sessionId: string; limit?: number }): Promise<DraftVersionMeta[]> {
@@ -524,7 +581,7 @@ export class DraftsClient {
       'switch the text'
     );
     const aiSwap = asAiSwap(data?.aiSwap) ?? asAiSwap(data?.draft?.aiSwap ?? data?.draft?.ai_swap) ?? {};
-    const draft = this.mapDraft(params.sessionId, '', data?.draft ?? {});
+    const draft = this.mapDraft(params.sessionId, data?.draft ?? {});
     const rev = typeof data?.rev === 'number' ? data.rev : draft.rev;
     return { draft: { ...draft, rev, aiSwap }, rev, aiSwap };
   }
@@ -555,8 +612,7 @@ export class DraftsClient {
     );
   }
 
-  // Deletes a document draft
-  async deleteDraft(sessionId: string, userId: string) {
+  async deleteDraft(sessionId: string) {
     try {
       const auth = await Utils.authenticate();
       const response = await apiFetch(this.API + '/user-draft', {
@@ -568,12 +624,11 @@ export class DraftsClient {
         body: JSON.stringify({
           operation: 'delete_draft',
           session_id: sessionId,
-          user_id: userId
         })
       });
 
       if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
+        throw new Error(await failureText(response));
       }
 
       const contentType = response.headers.get("content-type");
@@ -594,8 +649,7 @@ export class DraftsClient {
     }
   }
 
-  // Lists all document drafts
-  async getDrafts(userId: string, documentIdentifier?: string | null, all: boolean = false): Promise<DocumentDraft[]> {
+  async getDrafts(documentIdentifier?: string | null, all: boolean = false): Promise<DocumentDraft[]> {
     try {
       const auth = await Utils.authenticate();
       const response = await apiFetch(this.API + '/user-draft', {
@@ -606,140 +660,33 @@ export class DraftsClient {
         },
         body: JSON.stringify({
           operation: all ? 'list_all_drafts_by_user_id' : 'list_drafts_by_user_id',
-          user_id: userId,
           document_identifier: documentIdentifier || undefined
         })
       });
 
-      const data = await response.json();
-      
       if (response.status !== 200) {
-        const errorMessage = data.error || data.body || 'Unknown error';
-        console.error('Draft API Error:', {
-          status: response.status,
-          data: data
-        });
-        throw new Error(`Failed to fetch drafts: ${errorMessage}`);
+        throw new Error(`Failed to fetch drafts: ${await failureText(response)}`);
       }
 
-      // If data is an array directly, use it
-      if (Array.isArray(data)) {
-        return data.map((draft: RawDraftRecord) => ({
-          sessionId: draft.sessionId,
-          userId: userId,
-          title: draft.title || '',
-          documentIdentifier: draft.documentIdentifier || '',
-          status: (draft.status || 'project_basics') as DraftStatus,
-          lastModified: draft.lastModified
-        }));
-      }
+      const data = await response.json();
 
-      // If data has a body property
-      if (data.body) {
-        const drafts = typeof data.body === 'string' ? JSON.parse(data.body) : data.body;
-        
-        if (!Array.isArray(drafts)) {
-          console.error('Invalid drafts format');
-          throw new Error('Invalid response format: body is not an array');
-        }
-        
-        return drafts.map((draft: RawDraftRecord) => ({
-          sessionId: draft.sessionId,
-          userId: userId,
-          title: draft.title || '',
-          documentIdentifier: draft.documentIdentifier || '',
-          status: (draft.status || 'project_basics') as DraftStatus,
-          lastModified: draft.lastModified
-        }));
+      if (!Array.isArray(data)) {
+        throw new Error('Invalid response format: expected a list of drafts');
       }
-
-      // If we get here, we don't have a valid response format
-      throw new Error('Invalid response format: missing body');
+      return data.map(toListItem);
     } catch (error) {
       console.error('Error in getDrafts:', error);
       throw error;
     }
   }
 
-  // Starts a draft generation job and returns the jobId immediately (no polling)
-  async startDraftGeneration(params: {
-    query: string;
-    documentIdentifier: string;
-    projectBasics?: ProjectBasicsData;
-    questionnaire?: Record<string, string>;
-    questionnaireAnswers?: QuestionnaireAnswer[];
-    /** Every question as the applicant sees it numbered, answered or not. */
-    questions?: NumberedQuestion[];
-    additionalInfo?: string;
-    sessionId: string;
-    /** The application's selected documents; null keeps the pre-library default (its grant's old folder). */
-    documentKeys?: string[] | null;
-  }): Promise<string> {
-    const auth = await Utils.authenticate();
-    const response = await apiFetch(this.API + '/draft-generation', {
+  private postDraftGeneration(params: DraftGenerationRequest & { sectionIds?: string[] }): Promise<{ jobId: string }> {
+    return requestJson(this.API + '/draft-generation', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + auth,
-      },
-      body: JSON.stringify({
-        query: params.query,
-        documentIdentifier: params.documentIdentifier,
-        projectBasics: params.projectBasics || {},
-        questionnaire: params.questionnaire || {},
-        questionnaireAnswers: params.questionnaireAnswers || [],
-        questions: params.questions || [],
-        additionalInfo: params.additionalInfo || '',
-        sessionId: params.sessionId,
-        documentKeys: params.documentKeys ?? null,
-      }),
-    });
-
-    if (response.status !== 200) {
-      const errorData = await response.json();
-      const limitError = dailyLimitError(response.status, errorData);
-      if (limitError) throw limitError;
-      const tooLong = inputTooLongError(response.status, errorData);
-      if (tooLong) throw tooLong;
-      const nothing = noMaterialError(response.status, errorData);
-      if (nothing) throw nothing;
-      const inReview = grantInReviewError(response.status, errorData);
-      if (inReview) throw inReview;
-      throw new Error(errorData.error || 'Failed to start draft generation');
-    }
-
-    const data = await response.json();
-    return data.jobId;
-  }
-
-  // Generates draft sections based on project basics and questionnaire
-  // Uses async polling pattern with Step Functions fan-out
-  async generateDraft(params: {
-    query: string;
-    documentIdentifier: string;
-    projectBasics?: ProjectBasicsData;
-    questionnaire?: Record<string, string>;
-    questionnaireAnswers?: QuestionnaireAnswer[];
-    questions?: NumberedQuestion[];
-    additionalInfo?: string;
-    sessionId: string;
-    /** Rewrite only these sections; the rest of the application is left alone. */
-    sectionIds?: string[];
-    documentKeys?: string[] | null;
-    onProgress?: (status: string, pollCount?: number, maxPolls?: number) => void;
-    onJobUpdate?: (jobStatus: DraftJobStatus) => void;
-  }): Promise<{ jobId: string; sections: Record<string, string> }> {
-    const auth = await Utils.authenticate();
-
-    // Start the draft generation job
-    const startResponse = await apiFetch(this.API + '/draft-generation', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + auth,
-      },
-      body: JSON.stringify({
-        query: params.query,
+      bearer: true,
+      expectStatus: 200,
+      body: {
+        query: params.query ?? DRAFT_ALL_SECTIONS_QUERY,
         documentIdentifier: params.documentIdentifier,
         projectBasics: params.projectBasics || {},
         questionnaire: params.questionnaire || {},
@@ -749,50 +696,38 @@ export class DraftsClient {
         sessionId: params.sessionId,
         sectionIds: params.sectionIds,
         documentKeys: params.documentKeys ?? null,
-      }),
+      },
+      refusal: draftStartRefusal,
+      messageFrom: ['error'],
+      fallback: 'Failed to start draft generation',
     });
+  }
 
-    console.log('Draft generation start response status:', startResponse.status);
-    if (startResponse.status !== 200) {
-      const errorMessage = await startResponse.json();
-      console.error('Draft generation error:', errorMessage);
-      if (
-        startResponse.status === 403 &&
-        errorMessage?.error === "ACCESS_DENIED_STATE"
-      ) {
-        window.dispatchEvent(
-          new CustomEvent("grantwell:access-denied", { detail: errorMessage })
-        );
-      }
-      const limitError = dailyLimitError(startResponse.status, errorMessage);
-      if (limitError) throw limitError;
-      const tooLong = inputTooLongError(startResponse.status, errorMessage);
-      if (tooLong) throw tooLong;
-      const nothing = noMaterialError(startResponse.status, errorMessage);
-      if (nothing) throw nothing;
-      const inReview = grantInReviewError(startResponse.status, errorMessage);
-      if (inReview) throw inReview;
-      throw new Error(errorMessage.error || 'Failed to start draft generation');
-    }
+  /** Starts a draft generation job and returns its jobId without waiting for it. */
+  async startDraftGeneration(params: DraftGenerationRequest): Promise<string> {
+    return (await this.postDraftGeneration(params)).jobId;
+  }
 
-    const startData = await startResponse.json();
-    const jobId = startData.jobId;
-    console.log('Draft generation job started:', jobId);
+  /** Writes the application's sections, or only `sectionIds`, and polls the job until it finishes. */
+  async generateDraft(params: DraftGenerationRequest & {
+    /** Rewrite only these sections; the rest of the application is left alone. */
+    sectionIds?: string[];
+    onProgress?: (status: string, pollCount?: number, maxPolls?: number) => void;
+    onJobUpdate?: (jobStatus: DraftJobStatus) => void;
+  }): Promise<{ jobId: string; sections: Record<string, string> }> {
+    const { onProgress, onJobUpdate, ...request } = params;
+    const { jobId } = await this.postDraftGeneration(request);
+    const auth = await Utils.authenticate();
 
-    // Poll for job status
     let pollCount = 0;
-    const maxPolls = 150; // Max 150 polls (~5 minutes with 2s interval)
-    const pollInterval = 2000; // 2 seconds
+    const maxPolls = 150; // ~5 minutes at 2s
+    const pollInterval = 2000;
 
-    if (params.onProgress) {
-      params.onProgress('in_progress', 0, maxPolls);
-    }
+    onProgress?.('in_progress', 0, maxPolls);
 
     while (pollCount < maxPolls) {
       await new Promise(resolve => setTimeout(resolve, pollInterval));
       pollCount++;
-
-      console.log(`[Polling] Checking draft generation job ${jobId} status (attempt ${pollCount}/${maxPolls})`);
 
       let failure: Error | null = null;
       try {
@@ -805,40 +740,33 @@ export class DraftsClient {
 
         if (!statusResponse.ok) {
           console.warn(`[Polling] Job status check failed: ${statusResponse.status}`);
-          if (params.onProgress) params.onProgress('in_progress', pollCount, maxPolls);
+          onProgress?.('in_progress', pollCount, maxPolls);
           continue;
         }
 
         const statusData = await statusResponse.json();
-        console.log(`[Polling] Job ${jobId} status: ${statusData.status}`);
-
-        // Forward full job status for live section-level UI updates
-        if (params.onJobUpdate) {
-          params.onJobUpdate(statusData as DraftJobStatus);
-        }
+        onJobUpdate?.(statusData as DraftJobStatus);
 
         if (statusData.status === 'completed' || statusData.status === 'partial') {
-          console.log('Draft generation completed:', statusData.status);
-          if (params.onProgress) params.onProgress(statusData.status, pollCount, maxPolls);
+          onProgress?.(statusData.status, pollCount, maxPolls);
           return { jobId, sections: statusData.sections || {} };
         } else if (statusData.status === 'error') {
           failure = jobNoMaterialError(statusData) ?? new Error(statusData.error || 'Draft generation failed');
-        } else if (params.onProgress) {
-          params.onProgress('in_progress', pollCount, maxPolls);
+        } else {
+          onProgress?.('in_progress', pollCount, maxPolls);
         }
       } catch (err) {
         console.error('[Polling] Error checking job status:', err);
-        if (params.onProgress) params.onProgress('in_progress', pollCount, maxPolls);
+        onProgress?.('in_progress', pollCount, maxPolls);
       }
       // Outside the try, which keeps polling through transient errors: a failed job is final.
       if (failure) throw failure;
     }
 
-    // If we've exhausted polls, throw an error
     throw new Error('Draft generation timed out. Please try again.');
   }
 
-  // Polls a draft generation job for live status updates (used by SectionEditor)
+  /** One read of a draft generation job, for live section updates. */
   async pollDraftJob(jobId: string): Promise<DraftJobStatus> {
     const auth = await Utils.authenticate();
     const response = await apiFetch(this.API + `/draft-generation-jobs/${jobId}`, {
@@ -853,15 +781,7 @@ export class DraftsClient {
     return await response.json() as DraftJobStatus;
   }
 
-  // Generates a Word (.docx) document from draft data
-  async generateDOCX(draftData: {
-    title?: string;
-    grantName?: string;
-    projectBasics?: ProjectBasicsData;
-    sections?: Record<string, string>;
-    sectionOrder?: SectionRef[];
-    includeContactDetails?: boolean;
-  }): Promise<Blob> {
+  async generateDOCX(draftData: DraftExport): Promise<Blob> {
     const auth = await Utils.authenticate();
     const response = await apiFetch(this.API + '/generate-docx', {
       method: 'POST',
@@ -869,47 +789,13 @@ export class DraftsClient {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer ' + auth,
       },
-      body: JSON.stringify({
-        draftData: {
-          title: draftData.title || 'Grant application',
-          grantName: draftData.grantName,
-          projectBasics: draftData.projectBasics || {},
-          sections: draftData.sections || {},
-          sectionOrder: draftData.sectionOrder,
-        },
-        includeContactDetails: draftData.includeContactDetails === true,
-      }),
+      body: JSON.stringify(exportBody(draftData)),
     });
-
-    console.log('DOCX generation response status:', response.status);
-
-    if (response.status !== 200) {
-      const errorText = await response.text();
-      let errorMessage;
-      try {
-        const errorData = JSON.parse(errorText);
-        errorMessage = errorData.error || errorData.message || 'Failed to generate DOCX';
-      } catch {
-        errorMessage = errorText || `Failed to generate DOCX: HTTP ${response.status}`;
-      }
-      console.error('DOCX generation error:', errorMessage);
-      throw new Error(errorMessage);
-    }
-
-    const blob = await response.blob();
-    console.log('DOCX blob created, size:', blob.size, 'bytes');
-    return blob;
+    return exportFile(response, 'DOCX');
   }
 
   /** Async because Chromium PDF generation does not fit API Gateway's 30s ceiling. */
-  async startPdfExport(draftData: {
-    title?: string;
-    grantName?: string;
-    projectBasics?: ProjectBasicsData;
-    sections?: Record<string, string>;
-    sectionOrder?: SectionRef[];
-    includeContactDetails?: boolean;
-  }): Promise<string> {
+  async startPdfExport(draftData: DraftExport): Promise<string> {
     const auth = await Utils.authenticate();
     const response = await apiFetch(this.API + '/generate-pdf', {
       method: 'POST',
@@ -917,17 +803,7 @@ export class DraftsClient {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer ' + auth,
       },
-      body: JSON.stringify({
-        async: true,
-        draftData: {
-          title: draftData.title || 'Grant application',
-          grantName: draftData.grantName,
-          projectBasics: draftData.projectBasics || {},
-          sections: draftData.sections || {},
-          sectionOrder: draftData.sectionOrder,
-        },
-        includeContactDetails: draftData.includeContactDetails === true,
-      }),
+      body: JSON.stringify({ async: true, ...exportBody(draftData) }),
     });
 
     const data = await response.json().catch((): null => null);
@@ -938,55 +814,4 @@ export class DraftsClient {
     }
     return data.jobId as string;
   }
-
-  // Generates a tagged PDF from draft data
-  async generatePDF(draftData: {
-    title?: string;
-    grantName?: string;
-    projectBasics?: ProjectBasicsData;
-    sections?: Record<string, string>;
-    sectionOrder?: SectionRef[];
-    includeContactDetails?: boolean;
-  }): Promise<Blob> {
-    const auth = await Utils.authenticate();
-    const response = await apiFetch(this.API + '/generate-pdf', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + auth,
-      },
-      body: JSON.stringify({
-        draftData: {
-          title: draftData.title || 'Grant application',
-          grantName: draftData.grantName,
-          projectBasics: draftData.projectBasics || {},
-          sections: draftData.sections || {},
-          sectionOrder: draftData.sectionOrder,
-        },
-        includeContactDetails: draftData.includeContactDetails === true,
-      }),
-    });
-
-    console.log('PDF generation response status:', response.status);
-    console.log('PDF generation response headers:', Object.fromEntries(response.headers.entries()));
-    
-    if (response.status !== 200) {
-      const errorText = await response.text();
-      let errorMessage;
-      try {
-        const errorData = JSON.parse(errorText);
-        errorMessage = errorData.error || errorData.message || 'Failed to generate PDF';
-      } catch {
-        errorMessage = errorText || `Failed to generate PDF: HTTP ${response.status}`;
-      }
-      console.error('PDF generation error:', errorMessage);
-      throw new Error(errorMessage);
-    }
-
-    // The response is a PDF blob
-    // API Gateway HTTP API will decode the base64 body automatically
-    const blob = await response.blob();
-    console.log('PDF blob created, size:', blob.size, 'bytes');
-    return blob;
-  }
-} 
+}

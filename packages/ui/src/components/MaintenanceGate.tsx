@@ -1,6 +1,6 @@
 import { Spinner } from "react-bootstrap";
 import { useFeatureRolloutAccess } from "../hooks/use-feature-rollout-access";
-import { useAdminCheck } from "../hooks/use-admin-check";
+import { useIdentity } from "../hooks/use-identity";
 import MaintenancePage from "../pages/maintenance/MaintenancePage";
 
 interface MaintenanceGateProps {
@@ -9,7 +9,7 @@ interface MaintenanceGateProps {
 
 export default function MaintenanceGate({ children }: MaintenanceGateProps) {
   const { access, loading: featureLoading } = useFeatureRolloutAccess();
-  const { isDeveloper, loading: roleLoading } = useAdminCheck();
+  const { isDeveloper, loading: roleLoading } = useIdentity();
 
   if (featureLoading || roleLoading) {
     return (

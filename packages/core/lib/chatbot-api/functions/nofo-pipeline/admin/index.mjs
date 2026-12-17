@@ -15,14 +15,17 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { PutObjectCommand } from "@aws-sdk/client-s3";
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
-import { safeJsonParse, httpResponse } from "../shared/json.mjs";
+import { safeJsonParse } from "../shared/summary.mjs";
 import { readRawText } from "../shared/s3.mjs";
 import { documentSampleOf, generateQuestions, hasQuestions } from "../shared/questions.mjs";
 import { liveStatusOf } from "../shared/live.mjs";
+import { UNSCOPED_GRANT_MESSAGE, lacksScope, readMetadataRow, setProcessingStage } from "../shared/status.mjs";
+import { reviewsOf } from "../shared/reviews.mjs";
 import {
   requireAdmin,
-  assertCanEditNofoOr403,
-  canEditAnyNofo,
+  grantEditDenial,
+  canEditAnyGrant,
+  isAdminScope,
   resolveCallerScope,
   grantDeadline,
   compareByDeadline,
@@ -32,6 +35,7 @@ import {
   deleteArtifacts,
   deletePending,
   isPendingKey,
+  jsonResponse,
   pendingDir,
   stagesNewVersion,
 } from "grantwell-shared";
@@ -41,13 +45,17 @@ const dynamoClient = new DynamoDBClient();
 const lambdaClient = new LambdaClient();
 const s3Client = new S3Client({ requestChecksumCalculation: "WHEN_REQUIRED" });
 
-const scopeDeps = { client: dynamoClient, GetItemCommand, marshall, unmarshall };
-
 // A review-queue mutation (approve/reject/needs-reupload/reupload) acts on the NOFO's own
 // metadata row, written at presign time — so its scope is enforceable even while quarantined.
 // State admins may only act on their own state's NOFOs. Unknown scope fails closed.
 function guardNofoScope(event, nofoName) {
-  return assertCanEditNofoOr403(event, scopeDeps, process.env.NOFO_METADATA_TABLE_NAME, nofoName);
+  return grantEditDenial(event, process.env.NOFO_METADATA_TABLE_NAME, nofoName);
+}
+
+const REVIEWS_PATH = "/admin/processing-reviews/";
+
+function grantFromPath(path, action = "") {
+  return decodeURIComponent(path.slice(REVIEWS_PATH.length, path.length - action.length));
 }
 
 export const handler = async (event) => {
@@ -63,21 +71,16 @@ export const handler = async (event) => {
     }
     if (method === "GET" && path === "/admin/processing-metrics") {
       // Counts every grant and review on the site, so a multi-state site's state admins don't get them.
-      if (!canEditAnyNofo(resolveCallerScope(event))) {
-        return httpResponse(403, { message: "Not authorized to view processing metrics." });
+      if (!canEditAnyGrant(resolveCallerScope(event))) {
+        return jsonResponse(403, { message: "Not authorized to view processing metrics." });
       }
       return await getMetrics();
     }
     if (method === "POST" && path === "/admin/processing-reviews/close-expired") {
       return await closeExpiredReviews(event);
     }
-    if (method === "GET" && path.startsWith("/admin/processing-reviews/")) {
-      const suffix = path.slice("/admin/processing-reviews/".length);
-      const nofoName = decodeURIComponent(
-        suffix.endsWith("/approve") ? suffix.slice(0, -"/approve".length)
-        : suffix.endsWith("/reject") ? suffix.slice(0, -"/reject".length)
-        : suffix
-      );
+    if (method === "GET" && path.startsWith(REVIEWS_PATH)) {
+      const nofoName = grantFromPath(path);
       // Detail exposes the extracted summary + document text preview; gate it so a state
       // admin can't deep-link into another state's or a federal NOFO's review.
       const denied = await guardNofoScope(event, nofoName);
@@ -85,22 +88,19 @@ export const handler = async (event) => {
       return await getReviewDetail(nofoName);
     }
     if (method === "POST" && path.endsWith("/approve")) {
-      const suffix = path.slice("/admin/processing-reviews/".length);
-      const nofoName = decodeURIComponent(suffix.slice(0, -"/approve".length));
+      const nofoName = grantFromPath(path, "/approve");
       const denied = await guardNofoScope(event, nofoName);
       if (denied) return denied;
       return await approveReview(nofoName, event);
     }
     if (method === "POST" && path.endsWith("/reject")) {
-      const suffix = path.slice("/admin/processing-reviews/".length);
-      const nofoName = decodeURIComponent(suffix.slice(0, -"/reject".length));
+      const nofoName = grantFromPath(path, "/reject");
       const denied = await guardNofoScope(event, nofoName);
       if (denied) return denied;
       return await rejectReview(nofoName, event);
     }
     if (method === "POST" && path.endsWith("/needs-reupload")) {
-      const suffix = path.slice("/admin/processing-reviews/".length);
-      const nofoName = decodeURIComponent(suffix.slice(0, -"/needs-reupload".length));
+      const nofoName = grantFromPath(path, "/needs-reupload");
       const denied = await guardNofoScope(event, nofoName);
       if (denied) return denied;
       return await markNeedsReupload(nofoName, event);
@@ -114,10 +114,10 @@ export const handler = async (event) => {
       return await getReuploadUrl(event);
     }
 
-    return httpResponse(404, { error: "Route not found" });
+    return jsonResponse(404, { error: "Route not found" });
   } catch (error) {
     console.error("Admin API error:", error);
-    return httpResponse(500, { error: error.message });
+    return jsonResponse(500, { error: error.message });
   }
 };
 
@@ -162,7 +162,7 @@ function grantMetadata(reviews) {
 // A state admin only sees review rows for their own state's NOFOs — federal/other-state
 // rows are hidden entirely (matching retrieve-nofos), so no out-of-scope actions surface.
 function inCallerScope(callerScope, meta) {
-  if (callerScope.role !== "stateAdmin" || canEditAnyNofo(callerScope)) return true;
+  if (callerScope.role !== "stateAdmin" || canEditAnyGrant(callerScope)) return true;
   return meta?.scope === "state" && meta?.state === callerScope.state;
 }
 
@@ -196,7 +196,6 @@ async function listReviews(event) {
   const expiredOpenCount = scoped(open).filter((r) => r.urgency === "expired").length;
 
   const reviews = items.map((parsed) => {
-    // Don't send full summary/questions/validation in list view
     const guidance = safeJsonParse(parsed.adminGuidance);
     return {
       nofo_name: parsed.nofo_name,
@@ -219,7 +218,7 @@ async function listReviews(event) {
     };
   });
 
-  return httpResponse(200, { reviews, expiredOpenCount });
+  return jsonResponse(200, { reviews, expiredOpenCount });
 }
 
 function approverOf(event) {
@@ -233,8 +232,8 @@ function approverOf(event) {
  */
 async function closeExpiredReviews(event) {
   const callerScope = resolveCallerScope(event);
-  if (callerScope.role !== "developer" && callerScope.role !== "regularAdmin" && callerScope.role !== "stateAdmin") {
-    return httpResponse(403, { message: "Not authorized to modify NOFOs." });
+  if (!isAdminScope(callerScope)) {
+    return jsonResponse(403, { message: "Not authorized to change grants." });
   }
   const now = new Date();
   const open = [];
@@ -274,38 +273,21 @@ async function closeExpiredReviews(event) {
   }
 
   console.log(`Closed ${closed} review(s) for expired grants`, { by: closedBy });
-  return httpResponse(200, { closed });
+  return jsonResponse(200, { closed });
 }
 
-async function getLatestReview(tableName, nofoName) {
-  const items = [];
-  let lastKey;
-  do {
-    const result = await dynamoClient.send(
-      new QueryCommand({
-        TableName: tableName,
-        KeyConditionExpression: "nofo_name = :name",
-        ExpressionAttributeValues: marshall({ ":name": nofoName }),
-        ExclusiveStartKey: lastKey,
-      })
-    );
-    items.push(...(result.Items || []).map((i) => unmarshall(i)));
-    lastKey = result.LastEvaluatedKey;
-  } while (lastKey);
-
+async function getLatestReview(nofoName) {
+  const items = await reviewsOf(nofoName);
   if (!items.length) return null;
-
   items.sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
   return items[0];
 }
 
 async function getReviewDetail(nofoName) {
-  const tableName = process.env.REVIEW_TABLE_NAME;
-
-  const item = await getLatestReview(tableName, nofoName);
+  const item = await getLatestReview(nofoName);
 
   if (!item) {
-    return httpResponse(404, { error: "Review not found" });
+    return jsonResponse(404, { error: "Review not found" });
   }
 
   const detail = {
@@ -317,13 +299,13 @@ async function getReviewDetail(nofoName) {
     adminGuidance: safeJsonParse(item.adminGuidance),
   };
 
-  return httpResponse(200, { review: detail });
+  return jsonResponse(200, { review: detail });
 }
 
 const CLOSED_REVIEW = "This review is closed. A newer run of this grant may be in the review queue.";
 
 async function readReview(tableName, nofoName, reviewId) {
-  if (!reviewId) return getLatestReview(tableName, nofoName);
+  if (!reviewId) return getLatestReview(nofoName);
   const result = await dynamoClient.send(
     new GetItemCommand({ TableName: tableName, Key: marshall({ nofo_name: nofoName, review_id: reviewId }) })
   );
@@ -339,11 +321,11 @@ async function approveReview(nofoName, event) {
   const review = await readReview(tableName, nofoName, reviewId);
 
   if (!review) {
-    return httpResponse(404, { error: "Review not found" });
+    return jsonResponse(404, { error: "Review not found" });
   }
   // Publishing swaps in whatever is staged now, which a newer run may have replaced.
   if (isPendingKey(review.s3DocumentKey) && !OPEN_REVIEW_STATUSES.includes(review.status)) {
-    return httpResponse(409, { error: CLOSED_REVIEW });
+    return jsonResponse(409, { error: CLOSED_REVIEW });
   }
 
   const actualReviewId = review.review_id;
@@ -351,8 +333,8 @@ async function approveReview(nofoName, event) {
   const extractedQuestions = safeJsonParse(review.extractedQuestions);
 
   if (!extractedSummary) {
-    return httpResponse(400, {
-      error: `Review for "${nofoName}" has no extracted requirements (duplicate or failed extraction) — approving it would publish an empty grant. Reprocess it instead.`,
+    return jsonResponse(400, {
+      error: `Review for "${nofoName}" has no extracted requirements (failed extraction) — approving it would publish an empty grant. Reprocess it instead.`,
     });
   }
 
@@ -363,13 +345,12 @@ async function approveReview(nofoName, event) {
       review.s3RawTextKey
     );
     if (!hasQuestions(questionsData)) {
-      return httpResponse(500, {
+      return jsonResponse(500, {
         error: "Could not generate application questions for this grant. Try Reprocess.",
       });
     }
   }
 
-  // Invoke the publish Lambda with the (corrected) data
   const publishPayload = {
     nofoName,
     s3Bucket: process.env.BUCKET,
@@ -400,7 +381,6 @@ async function approveReview(nofoName, event) {
     throw new Error(`Publish failed: ${errorPayload.errorMessage || invokeResult.FunctionError}`);
   }
 
-  // Update review status and set TTL (30 days for approved)
   const ttlApproved = Math.floor(Date.now() / 1000) + 30 * 86400;
   await dynamoClient.send(
     new UpdateItemCommand({
@@ -422,7 +402,7 @@ async function approveReview(nofoName, event) {
     })
   );
 
-  return httpResponse(200, { message: `Review approved for "${nofoName}"` });
+  return jsonResponse(200, { message: `Review approved for "${nofoName}"` });
 }
 
 async function regenerateQuestions(summary, rawTextKey) {
@@ -444,21 +424,16 @@ async function rejectReview(nofoName, event) {
   const metadataTableName = process.env.NOFO_METADATA_TABLE_NAME;
   const bucket = process.env.BUCKET;
 
-  let actualReviewId = reviewId;
+  const review = await readReview(tableName, nofoName, reviewId);
+  const actualReviewId = review?.review_id;
   if (!actualReviewId) {
-    const review = await getLatestReview(tableName, nofoName);
-    actualReviewId = review?.review_id;
-  }
-
-  if (!actualReviewId) {
-    return httpResponse(404, { error: "Review not found" });
+    return jsonResponse(404, { error: "Review not found" });
   }
 
   const keepLive = await hasLiveVersion(metadataTableName, nofoName);
   if (keepLive) {
     // A closed review's staged files may belong to a newer run by now.
-    const review = await readReview(tableName, nofoName, actualReviewId);
-    if (review && !OPEN_REVIEW_STATUSES.includes(review.status)) return httpResponse(409, { error: CLOSED_REVIEW });
+    if (!OPEN_REVIEW_STATUSES.includes(review.status)) return jsonResponse(409, { error: CLOSED_REVIEW });
     // Before the review is marked rejected, so a failure leaves it open to retry.
     await discardNewVersion(nofoName);
   }
@@ -484,19 +459,11 @@ async function rejectReview(nofoName, event) {
   );
 
   if (keepLive) {
-    await dynamoClient.send(
-      new UpdateItemCommand({
-        TableName: metadataTableName,
-        Key: marshall({ nofo_name: nofoName }),
-        UpdateExpression: "REMOVE processing_status SET updated_at = :now",
-        ExpressionAttributeValues: marshall({ ":now": new Date().toISOString() }),
-      })
-    );
+    await setProcessingStage(nofoName, null);
     console.log(`Rejected the new version of live grant ${nofoName}; its published version stays`);
-    return httpResponse(200, { message: `Review rejected for "${nofoName}"`, keptLive: true });
+    return jsonResponse(200, { message: `Review rejected for "${nofoName}"`, keptLive: true });
   }
 
-  // Delete all S3 objects under the NOFO folder
   if (bucket) {
     try {
       const prefix = nofoName + "/";
@@ -522,7 +489,6 @@ async function rejectReview(nofoName, event) {
       }
     } catch (error) {
       console.error(`Failed to delete S3 objects for ${nofoName}:`, error);
-      // Continue - we still want to return success; the review is marked rejected
     }
   }
 
@@ -533,7 +499,6 @@ async function rejectReview(nofoName, event) {
     console.error(`Failed to delete derived files for ${nofoName}:`, error);
   }
 
-  // Delete metadata table entry if it exists
   if (metadataTableName) {
     try {
       await dynamoClient.send(
@@ -548,7 +513,7 @@ async function rejectReview(nofoName, event) {
     }
   }
 
-  return httpResponse(200, { message: `Review rejected for "${nofoName}"` });
+  return jsonResponse(200, { message: `Review rejected for "${nofoName}"` });
 }
 
 /**
@@ -571,15 +536,6 @@ async function hasLiveVersion(tableName, nofoName) {
   return Boolean(await liveStatusOf(nofoName, row, { unknownIsLive: true }));
 }
 
-async function readMetadataRow(nofoName) {
-  const tableName = process.env.NOFO_METADATA_TABLE_NAME;
-  if (!tableName) return null;
-  const result = await dynamoClient.send(
-    new GetItemCommand({ TableName: tableName, Key: marshall({ nofo_name: nofoName }) })
-  );
-  return result.Item ? unmarshall(result.Item) : null;
-}
-
 /**
  * Generate a presigned S3 PUT URL so the admin can upload a replacement NOFO
  * document directly from the review panel without leaving the page.
@@ -591,18 +547,19 @@ async function getReuploadUrl(event) {
   const { nofoName, fileType } = body;
 
   if (!nofoName || !fileType) {
-    return httpResponse(400, { error: "nofoName and fileType are required" });
+    return jsonResponse(400, { error: "nofoName and fileType are required" });
   }
 
   const bucket = process.env.BUCKET;
   if (!bucket) {
-    return httpResponse(500, { error: "BUCKET env var not set" });
+    return jsonResponse(500, { error: "BUCKET env var not set" });
   }
 
   const extension = fileType === "application/pdf" ? "PDF" : "TXT";
   const file = `NOFO-File-${extension}`;
   // A grant that may be live gets its replacement staged; the staged upload starts the pipeline.
   const row = await readMetadataRow(nofoName);
+  if (lacksScope(row)) return jsonResponse(409, { error: UNSCOPED_GRANT_MESSAGE });
   const staged = stagesNewVersion(row?.status);
   const objectKey = staged ? `${pendingDir(nofoName)}${file}` : `${nofoName}/${file}`;
 
@@ -615,14 +572,13 @@ async function getReuploadUrl(event) {
   const signedUrl = await getSignedUrl(s3Client, command, { expiresIn: 300 });
 
   console.log(`Generated re-upload URL for ${nofoName}: ${objectKey}`);
-  return httpResponse(200, { signedUrl, objectKey });
+  return jsonResponse(200, { signedUrl, objectKey });
 }
 
 async function getMetrics() {
   const tableName = process.env.REVIEW_TABLE_NAME;
   const metadataTable = process.env.NOFO_METADATA_TABLE_NAME;
 
-  // Count items by status in the review table
   const statuses = ["pending_review", "approved", "rejected", "failed", "needs_reupload", "superseded"];
   const counts = {};
 
@@ -653,7 +609,6 @@ async function getMetrics() {
     }
   }
 
-  // Count total NOFOs processed (from metadata table)
   let totalProcessed = 0;
   try {
     let lastKey;
@@ -672,14 +627,13 @@ async function getMetrics() {
     console.warn("Could not count processed NOFOs:", error.message);
   }
 
-  const totalReviewed = counts.approved + counts.rejected;
   const totalAttempted = totalProcessed + counts.pending_review + counts.failed;
   const successRate =
     totalAttempted > 0
       ? Math.round((totalProcessed / totalAttempted) * 100)
       : 0;
 
-  return httpResponse(200, {
+  return jsonResponse(200, {
     metrics: {
       totalProcessed,
       successRate,
@@ -698,14 +652,10 @@ async function markNeedsReupload(nofoName, event) {
   const { notes, reviewId } = body;
   const tableName = process.env.REVIEW_TABLE_NAME;
 
-  let actualReviewId = reviewId;
+  const review = await readReview(tableName, nofoName, reviewId);
+  const actualReviewId = review?.review_id;
   if (!actualReviewId) {
-    const review = await getLatestReview(tableName, nofoName);
-    actualReviewId = review?.review_id;
-  }
-
-  if (!actualReviewId) {
-    return httpResponse(404, { error: "Review not found" });
+    return jsonResponse(404, { error: "Review not found" });
   }
 
   await dynamoClient.send(
@@ -725,6 +675,6 @@ async function markNeedsReupload(nofoName, event) {
     })
   );
 
-  return httpResponse(200, { message: `Review marked as needs re-upload for "${nofoName}"` });
+  return jsonResponse(200, { message: `Review marked as needs re-upload for "${nofoName}"` });
 }
 

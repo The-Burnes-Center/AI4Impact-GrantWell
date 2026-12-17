@@ -18,10 +18,9 @@ import {
   weekdayFailures,
   meaningRequest,
   mentions,
-  problemsText,
-  removeUnits,
   splitSentences,
 } from "../../lib/chatbot-api/functions/websocket-chat/verify.mjs";
+import { stream } from "./chat-verify-fakes";
 
 const ws = mockClient(ApiGatewayManagementApiClient);
 const bedrock = mockClient(BedrockRuntimeClient);
@@ -49,13 +48,6 @@ beforeAll(async () => {
   ({ handler } = await import("../../lib/chatbot-api/functions/websocket-chat/index.mjs"));
 });
 
-function stream(events: object[]) {
-  return {
-    body: (async function* () {
-      for (const e of events) yield { chunk: { bytes: new TextEncoder().encode(JSON.stringify(e)) } };
-    })(),
-  } as any;
-}
 const cited = (parts: Array<string | [string, object]>, stopReason = "end_turn") =>
   stream([
     ...parts.flatMap((p) => {
@@ -144,31 +136,6 @@ describe("answer units", () => {
     for (const u of splitSentences(text)) expect(text.slice(u.start, u.end)).toBe(u.text);
   });
 
-  it("removes units without breaking paragraphs or list lines and shifts later citations", () => {
-    const text = "Due March 1. Late ones get 10% off.\n\n- Cities.\n- Towns.\n\nCall the officer.";
-    const units = splitSentences(text);
-    const at = (s: string) => text.indexOf(s) + s.length;
-    const found = [
-      { citation: { n: "due" }, from: 0, at: at("Due March 1.") },
-      { citation: { n: "late" }, from: 12, at: at("10% off.") },
-      { citation: { n: "towns" }, from: text.indexOf("- Towns"), at: at("- Towns.") },
-    ];
-
-    const out = removeUnits(text, units, [1, 2], found);
-
-    expect(out.text).toBe("Due March 1.\n\n- Towns.\n\nCall the officer.");
-    expect(out.found.map((f: any) => [f.citation.n, out.text.slice(0, f.at)])).toEqual([
-      ["due", "Due March 1."],
-      ["towns", "Due March 1.\n\n- Towns."],
-    ]);
-  });
-
-  it("removes a leading paragraph without leaving blank lines first", () => {
-    const text = "Wrong claim.\n\nKept claim.";
-    const out = removeUnits(text, splitSentences(text), [0], [{ citation: {}, from: 14, at: 25 }]);
-    expect(out).toEqual({ text: "Kept claim.", found: [{ citation: {}, from: 0, at: 11 }] });
-  });
-
   it("finds the topic of a 'the grant doesn't say' sentence and whether the grant mentions it", () => {
     expect(absenceTopic("The grant doesn't say whether a letter of intent is required.")).toBe("letter intent");
     expect(absenceTopic("The notice does not mention any cost share.")).toBe("cost share");
@@ -185,6 +152,7 @@ describe("answer units", () => {
       "The August 26, 2026 date has not passed. The March 1, 2027 deadline is still open. The May 15, 2026 date has already passed. Applications close March 1, 2027."
     );
     expect(dateStatusFailures(units, "November 4, 2026")).toEqual([0]);
+    expect(dateStatusFailures(splitSentences("- October 5, 2026 (passed)\n- November 5, 2026 (passed)"), "November 4, 2026")).toEqual([1]);
   });
 
   it("catches a weekday that doesn't match its date, and a future date said to be due in the past", () => {
@@ -194,31 +162,12 @@ describe("answer units", () => {
     expect(absenceTopic("The grant doesn't explain how the base and country deadlines fit together.")).toBe("base country deadlines fit");
   });
 
-  it("drops a heading whose every sentence was removed", () => {
-    const text = "### Eligibility\nCities may apply.\n\n### Budget\nThe cap is $9 billion.";
-    const units = splitSentences(text);
-    const failing = units.flatMap((u: { text: string }, i: number) => (u.text.includes("$9 billion") ? [i] : []));
-    expect(removeUnits(text, units, failing).text).toBe("### Eligibility\nCities may apply.");
-  });
-
   it("gives the meaning check the user's documents in summary mode", () => {
     const units = splitSentences("Your match is $415,000.");
     const prompt = meaningRequest({ units, summary: "{}", documentText: "The board approved a $415,000 match." }).messages[0].content.at(-1).text;
     expect(prompt).toContain("<supporting_documents>\nThe board approved a $415,000 match.\n</supporting_documents>");
   });
 
-  it("names why each statement failed when asking again", () => {
-    expect(problemsText([{ text: "- November 5, 2026 (passed)", reason: "it says a date has or hasn't passed wrongly for today (November 4, 2026); mark each date on its own" }])).toContain(
-      '- "November 5, 2026 (passed)" (it says a date has or hasn\'t passed wrongly for today (November 4, 2026); mark each date on its own)'
-    );
-    expect(dateStatusFailures(splitSentences("- October 5, 2026 (passed)\n- November 5, 2026 (passed)"), "November 4, 2026")).toEqual([1]);
-  });
-
-  it("asks for the answer again with the statements that failed", () => {
-    expect(problemsText(["- Cities get $5 million.", "It closes in 3 days."])).toBe(
-      'These statements could not be confirmed in the grant:\n- "Cities get $5 million."\n- "It closes in 3 days."\nAnswer again using only what the grant states; where the grant doesn\'t say, say so.'
-    );
-  });
 });
 
 describe("chat answers, checked after sending", () => {

@@ -10,9 +10,9 @@ import {
   type OutcomeStatus,
 } from "../../../common/application-outcomes";
 import { REGIONS } from "../../../common/instance";
-import { formatDeadline } from "../../../components/outcomes/format";
 import TableScrollRegion from "../../../components/ui/TableScrollRegion";
 import { outcomesCsv } from "./outcomes-csv";
+import { formatDate } from "../../../common/format-date";
 
 interface OutcomesSectionProps {
   apiClient: ApiClient;
@@ -194,7 +194,7 @@ export default function OutcomesSection({ apiClient, state, addNotification }: O
                     <td>{OUTCOME_LABELS[o.status] ?? o.status}</td>
                     <td className="analytics__num">{o.requestedAmount ? formatRequestedAmount(o.requestedAmount) : "—"}</td>
                     <td className="analytics__num">{o.amountAwarded === null ? "—" : formatDollars(o.amountAwarded)}</td>
-                    <td>{o.decisionDate ? formatDeadline(o.decisionDate) : "—"}</td>
+                    <td>{o.decisionDate ? formatDate(o.decisionDate) : "—"}</td>
                   </tr>
                 ))}
               </tbody>

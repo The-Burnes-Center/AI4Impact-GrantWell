@@ -74,7 +74,7 @@ const ReviewExpandedRow: React.FC<ReviewExpandedRowProps> = ({
   const loadDetail = useCallback(async () => {
     try {
       setLoading(true);
-      const result = await apiClient.landingPage.getReviewDetail(review.nofo_name);
+      const result = await apiClient.processingReviews.getReviewDetail(review.nofo_name);
       setDetail(result);
       if (result.extractedSummary) {
         setEditedSummary({ ...result.extractedSummary });
@@ -117,7 +117,7 @@ const ReviewExpandedRow: React.FC<ReviewExpandedRowProps> = ({
     setActionInProgress("approve");
     try {
       const corrections = getCorrections();
-      await apiClient.landingPage.approveReview(
+      await apiClient.processingReviews.approveReview(
         review.nofo_name,
         corrections,
         adminNotes || undefined,
@@ -151,7 +151,7 @@ const ReviewExpandedRow: React.FC<ReviewExpandedRowProps> = ({
     setRejectModalOpen(false);
     setActionInProgress("reject");
     try {
-      await apiClient.landingPage.rejectReview(review.nofo_name, adminNotes, review.review_id);
+      await apiClient.processingReviews.rejectReview(review.nofo_name, adminNotes, review.review_id);
       addNotification("info", `"${review.nofo_name}" rejected`);
       onActionComplete();
     } catch {
@@ -164,7 +164,7 @@ const ReviewExpandedRow: React.FC<ReviewExpandedRowProps> = ({
   const handleReprocess = async () => {
     setActionInProgress("reprocess");
     try {
-      await apiClient.landingPage.reprocessNofo(review.nofo_name);
+      await apiClient.processingReviews.reprocessNofo(review.nofo_name);
       addNotification("info", `Reprocessing triggered for "${review.nofo_name}"`);
       onActionComplete();
     } catch {
@@ -178,7 +178,7 @@ const ReviewExpandedRow: React.FC<ReviewExpandedRowProps> = ({
     if (!requireNotes("Please provide notes explaining why re-upload is needed.")) return;
     setActionInProgress("needs_reupload");
     try {
-      await apiClient.landingPage.markNeedsReupload(review.nofo_name, adminNotes, review.review_id);
+      await apiClient.processingReviews.markNeedsReupload(review.nofo_name, adminNotes, review.review_id);
       addNotification("info", `"${review.nofo_name}" marked as needs re-upload`);
       onActionComplete();
     } catch {
@@ -204,17 +204,8 @@ const ReviewExpandedRow: React.FC<ReviewExpandedRowProps> = ({
 
     setActionInProgress("reupload");
     try {
-      const { signedUrl } = await apiClient.landingPage.getReuploadUrl(review.nofo_name, file.type);
-
-      const uploadResponse = await fetch(signedUrl, {
-        method: "PUT",
-        body: file,
-        headers: { "Content-Type": file.type },
-      });
-
-      if (!uploadResponse.ok) {
-        throw new Error(`Upload failed: ${uploadResponse.status}`);
-      }
+      const { signedUrl } = await apiClient.processingReviews.getReuploadUrl(review.nofo_name, file.type);
+      await apiClient.grants.uploadFileToS3(signedUrl, file);
 
       addNotification("success", `New document uploaded for "${review.nofo_name}". The pipeline will reprocess it shortly.`);
       onActionComplete();

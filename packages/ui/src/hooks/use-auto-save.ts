@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { errorMessage } from "../common/error-message";
 
 export type SaveStatus = "idle" | "pending" | "saving" | "saved" | "error";
 
@@ -99,7 +100,7 @@ export function useAutoSave({
             );
           } else {
             console.error("Auto-save failed:", err);
-            setError(err instanceof Error ? err.message : "Save failed");
+            setError(errorMessage(err, "Save failed"));
             publishStatus("error");
           }
           throw err;
@@ -229,5 +230,3 @@ export function useAutoSave({
     isDirty: saveStatus === "pending" || saveStatus === "saving" || saveStatus === "error",
   };
 }
-
-export default useAutoSave;

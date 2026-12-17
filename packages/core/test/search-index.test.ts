@@ -2,14 +2,9 @@
 // longer touches OpenSearch or the Knowledge Base.
 import { describe, expect, it } from "vitest";
 import { ENVS, outDir } from "../scripts/synth-ci.mjs";
-import { resourcesIn, type Resource } from "./variant-synth";
+import { resourcesIn, roleStatements, type Resource } from "./variant-synth";
 
-const statementsOf = (all: Record<string, Resource>, fnId: string) => {
-  const roleRef = all[fnId].Properties.Role["Fn::GetAtt"][0];
-  return Object.values(all)
-    .filter((r) => r.Type === "AWS::IAM::Policy" && r.Properties.Roles.some((x: any) => x.Ref === roleRef))
-    .flatMap((p) => p.Properties.PolicyDocument.Statement);
-};
+const statementsOf = (all: Record<string, Resource>, fnId: string) => roleStatements(all, all[fnId]);
 const actionsOf = (statements: any[]) => statements.flatMap((s) => [s.Action].flat());
 const resourcesFor = (statements: any[], action: string) =>
   statements.filter((s) => [s.Action].flat().includes(action)).map((s) => JSON.stringify(s.Resource));

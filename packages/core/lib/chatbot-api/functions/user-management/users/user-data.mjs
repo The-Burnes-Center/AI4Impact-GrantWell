@@ -22,6 +22,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { DeleteObjectsCommand, ListObjectVersionsCommand, S3Client } from "@aws-sdk/client-s3";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
+import { DEIDENTIFIED_USER_PREFIX, httpError, profileKey } from "grantwell-shared";
 
 const region = process.env.AWS_REGION || "us-east-1";
 const dynamo = new DynamoDBClient({ region });
@@ -45,9 +46,7 @@ function config() {
   const missing = Object.entries(env).filter(([, value]) => !value);
   env.documentRecords = process.env.USER_DOCUMENT_TABLE_NAME;
   if (missing.length) {
-    const error = new Error("User data cleanup is not configured");
-    error.statusCode = 500;
-    throw error;
+    throw httpError(500, "User data cleanup is not configured");
   }
   return env;
 }
@@ -73,11 +72,7 @@ export async function deleteUserData({ sub, username }) {
   const failed = steps.filter((step) => step.status === "rejected");
   if (failed.length) {
     for (const step of failed) console.error("User data cleanup step failed:", step.reason);
-    const error = new Error(
-      "Some of this user's data could not be deleted, so the account was kept. Try again."
-    );
-    error.statusCode = 502;
-    throw error;
+    throw httpError(502, "Some of this user's data could not be deleted, so the account was kept. Try again.");
   }
 
   const [chats, applications, documents, profile, notificationPreferences, outcomesKept] = steps.map((s) => s.value);
@@ -107,7 +102,7 @@ async function deidentifyOutcomes(env, sub) {
       rows.filter((r) => !r.status).map(({ user_id, session_id }) => ({ user_id, session_id }))
     );
     for (const { title, next_reminder_at, ...row } of rows.filter((r) => r.status)) {
-      const moved = { ...row, user_id: `deleted#${randomUUID()}`, deidentified_at: new Date().toISOString() };
+      const moved = { ...row, user_id: `${DEIDENTIFIED_USER_PREFIX}${randomUUID()}`, deidentified_at: new Date().toISOString() };
       await dynamo.send(
         new TransactWriteItemsCommand({
           TransactItems: [
@@ -229,7 +224,7 @@ async function deleteDocuments(env, username) {
 // DynamoDB rejects a FilterExpression that names a key attribute, so the PROFILE row
 // can't share the search query's filter and is deleted by its key instead.
 async function deleteProfile(env, sub) {
-  const pk = `USER#${sub}`;
+  const { pk } = profileKey(sub);
   let searchTextsErased = 0;
   for await (const searches of queryPages({
     TableName: env.analytics,
@@ -246,7 +241,7 @@ async function deleteProfile(env, sub) {
   const result = await dynamo.send(
     new DeleteItemCommand({
       TableName: env.analytics,
-      Key: marshall({ pk, sk: "PROFILE" }),
+      Key: marshall(profileKey(sub)),
       ReturnValues: "ALL_OLD",
     })
   );

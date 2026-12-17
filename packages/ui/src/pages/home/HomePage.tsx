@@ -1,8 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { useNavigate, useSearchParams } from "react-router";
+import { useNavigate } from "react-router";
 import { useBranding } from "../../common/branding";
 import { v4 as uuidv4 } from "uuid";
-import { LuX } from "react-icons/lu";
 import { useApiClient } from "../../hooks/use-api-client";
 import { useAIGrantSearch } from "../../hooks/use-ai-grant-search";
 import { useFeatureRolloutAccess } from "../../hooks/use-feature-rollout-access";
@@ -20,18 +19,11 @@ import HistoryPanel from "./components/HistoryPanel";
 import AboutPanel from "./components/AboutPanel";
 import ResourcesPanel from "./components/ResourcesPanel";
 import FeedbackForm from "./components/FeedbackForm";
-import type { NOFO } from "../../common/types/nofo";
-import type { RawNOFOData } from "../../common/types/document";
-import type { RecentlyViewedNOFO } from "../../common/helpers/recently-viewed-nofos";
+import type { GrantOption, NOFO } from "../../common/types/nofo";
+import type { RecentlyViewedItem } from "../../common/api-client/user-profile-client";
 import "../../styles/base-page.css";
 import "../../styles/landing-page.css";
 import { BrandLogo } from "../../components/common/BrandLogo";
-
-interface SelectableDocument {
-  label: string;
-  value: string;
-  status?: "active" | "archived";
-}
 
 // Where the full placeholder no longer fits the search box.
 const NARROW_SEARCH_QUERY = "(max-width: 575px)";
@@ -40,22 +32,20 @@ export default function HomePage() {
   const branding = useBranding();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [selectedDocument, setSelectedDocument] = useState<SelectableDocument | null>(null);
-  const [documents, setDocuments] = useState<SelectableDocument[]>([]);
-  const [recentlyViewedNOFOs, setRecentlyViewedNOFOs] = useState<RecentlyViewedNOFO[]>([]);
+  const [selectedDocument, setSelectedDocument] = useState<GrantOption | null>(null);
+  const [recentlyViewedNOFOs, setRecentlyViewedNOFOs] = useState<RecentlyViewedItem[]>([]);
   const [recentlyViewedLoaded, setRecentlyViewedLoaded] = useState(false);
   const [tableNofos, setTableNofos] = useState<NOFO[]>([]);
   const [searchTerm, setSearchTerm] = useState("");
   const [isSearchPending, setIsSearchPending] = useState(false);
   const [highlightCTAButtons, setHighlightCTAButtons] = useState(false);
   const [srAnnouncement, setSrAnnouncement] = useState("");
-  const [redirectMessage, setRedirectMessage] = useState<string | null>(null);
-  const prevSelectedDocRef = useRef<SelectableDocument | null>(null);
+  const prevSelectedDocRef = useRef<GrantOption | null>(null);
   const firstCTAButtonRef = useRef<HTMLButtonElement>(null);
 
   const apiClient = useApiClient();
+  const profile = apiClient.userProfile;
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
   const aiSearch = useAIGrantSearch();
   const { access: featureAccess, loading: featureAccessLoading } = useFeatureRolloutAccess();
   const canUseAIGrantSearch = featureAccess?.features.aiGrantSearch.canUse ?? false;
@@ -84,11 +74,10 @@ export default function HomePage() {
     }
   }, [aiSearch.clearResults, canUseAIGrantSearch]);
 
-  // Load recently viewed NOFOs
   useEffect(() => {
     setRecentlyViewedNOFOs(getRecentlyViewed());
     let active = true;
-    fetchRecentlyViewed().then((items) => {
+    fetchRecentlyViewed(profile).then((items) => {
       if (!active) return;
       setRecentlyViewedNOFOs(items);
       setRecentlyViewedLoaded(true);
@@ -96,82 +85,28 @@ export default function HomePage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [profile]);
 
-  // Filter out archived NOFOs from history when documents change
   useEffect(() => {
-    if (!recentlyViewedLoaded || documents.length === 0) return;
-    const activeNames = documents.map((doc) => doc.label);
-    setRecentlyViewedNOFOs(cleanupRecentlyViewed(activeNames));
-  }, [documents, recentlyViewedLoaded]);
+    if (!recentlyViewedLoaded || tableNofos.length === 0) return;
+    setRecentlyViewedNOFOs(cleanupRecentlyViewed(profile, tableNofos.map((nofo) => nofo.name)));
+  }, [tableNofos, recentlyViewedLoaded, profile]);
 
-  // Fetch NOFO documents
   useEffect(() => {
     const fetchDocuments = async () => {
       setLoading(true);
       setError(null);
       try {
-        const result = await apiClient.landingPage.getNOFOs();
-        const folders = result.folders || [];
-
-        if (result.nofoData) {
-          // A live grant stays listed while a new version of it is processed.
-          const readyNofos = result.nofoData.filter(
-            (nofo: RawNOFOData) => nofo.status === "active" || nofo.status === "archived"
-          );
-
-          const sortedNofos = [...readyNofos].sort(
-            (a: RawNOFOData, b: RawNOFOData) => {
-              if (a.status === "active" && b.status !== "active") return -1;
-              if (a.status !== "active" && b.status === "active") return 1;
-              return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
-            }
-          );
-
-          setDocuments(
-            sortedNofos.map((nofo: RawNOFOData) => ({
-              label: nofo.name,
-              value: nofo.name + "/",
-              status: nofo.status as "active" | "archived",
-            }))
-          );
-
-          setTableNofos(
-            sortedNofos.map((nofo: RawNOFOData, index: number) => ({
-              id: index,
-              name: nofo.name,
-              status: nofo.status as "active" | "archived",
-              isPinned: nofo.isPinned || false,
-              isRolling: nofo.is_rolling || false,
-              expirationDate: nofo.expiration_date || null,
-              grantType: (nofo.grant_type as NOFO["grantType"]) || null,
-              agency: nofo.agency || null,
-              category: nofo.category || null,
-              createdAt: nofo.created_at || null,
-              scope: (nofo.scope as NOFO["scope"]) || null,
-              state: nofo.state || null,
-              promotedFrom: nofo.promoted_from || null,
-            }))
-          );
-        } else {
-          const sortedFolders = [...folders].sort((a: string, b: string) =>
-            a.localeCompare(b, undefined, { sensitivity: "base" })
-          );
-          setDocuments(
-            sortedFolders.map((doc: string) => ({
-              label: doc,
-              value: doc + "/",
-              status: "active" as const,
-            }))
-          );
-          setTableNofos(
-            sortedFolders.map((folder: string, index: number): NOFO => ({
-              id: index, name: folder, status: "active" as const,
-              isPinned: false, expirationDate: null, grantType: null,
-              agency: null, category: null,
-            }))
-          );
-        }
+        // A live grant stays listed while a new version of it is processed.
+        const ready = (await apiClient.grants.getGrants()).filter(
+          (nofo) => nofo.status === "active" || nofo.status === "archived"
+        );
+        ready.sort((a, b) => {
+          if (a.status === "active" && b.status !== "active") return -1;
+          if (a.status !== "active" && b.status === "active") return 1;
+          return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+        });
+        setTableNofos(ready.map((nofo, index) => ({ ...nofo, id: index })));
       } catch (err) {
         console.error("Error retrieving NOFOs:", err);
         setError("Failed to load grants. Please try refreshing the page.");
@@ -181,17 +116,6 @@ export default function HomePage() {
     fetchDocuments();
   }, [apiClient]);
 
-  // Check for redirect message from URL
-  useEffect(() => {
-    const message = searchParams.get("message");
-    if (message) {
-      setRedirectMessage(message);
-      searchParams.delete("message");
-      setSearchParams(searchParams, { replace: true });
-    }
-  }, [searchParams, setSearchParams]);
-
-  // Highlight CTA buttons on new selection
   useEffect(() => {
     if (
       selectedDocument &&
@@ -215,16 +139,21 @@ export default function HomePage() {
     prevSelectedDocRef.current = selectedDocument;
   }, [selectedDocument]);
 
-  const handleSelectDocument = useCallback((doc: SelectableDocument | null) => {
+  const handleSelectDocument = useCallback((doc: GrantOption) => {
     setSelectedDocument(doc);
   }, []);
 
+  const handleClearSearchAndSelection = useCallback(() => {
+    setSelectedDocument(null);
+    aiSearch.clearResults();
+  }, [aiSearch.clearResults]);
+
   const handleNOFOSelect = useCallback(
-    (href: string, selectedNOFO: { label: string; value: string }) => {
-      setRecentlyViewedNOFOs(addToRecentlyViewed(selectedNOFO));
+    (href: string, selectedNOFO: GrantOption) => {
+      setRecentlyViewedNOFOs(addToRecentlyViewed(profile, selectedNOFO));
       navigate(href);
     },
-    [navigate]
+    [navigate, profile]
   );
 
   const handleViewRequirements = useCallback(() => {
@@ -235,24 +164,23 @@ export default function HomePage() {
     );
   }, [selectedDocument, handleNOFOSelect]);
 
-  const handleWriteNarrative = useCallback(() => {
+  const handleWriteApplication = useCallback(() => {
     if (!selectedDocument) return;
-    addToRecentlyViewed(selectedDocument);
+    addToRecentlyViewed(profile, selectedDocument);
     navigate(`/document-editor?grant=${encodeURIComponent(selectedDocument.value)}`);
-  }, [selectedDocument, navigate]);
+  }, [selectedDocument, navigate, profile]);
 
-  const handleGetHelp = useCallback(() => {
+  const handleOpenChat = useCallback(() => {
     if (!selectedDocument) return;
-    addToRecentlyViewed(selectedDocument);
+    addToRecentlyViewed(profile, selectedDocument);
     const newSessionId = uuidv4();
     navigate(`/chat/${newSessionId}?grant=${encodeURIComponent(selectedDocument.value)}`);
-  }, [selectedDocument, navigate]);
+  }, [selectedDocument, navigate, profile]);
 
   return (
     <>
       <div className="landing-page">
         <h1 className="visually-hidden">GrantWell — AI powered tool for finding grants and writing applications</h1>
-        {/* Header */}
         <div className="landing-header">
           <BrandLogo
             className="landing-header__wordmark"
@@ -262,23 +190,6 @@ export default function HomePage() {
           <p className="landing-header__subtitle">
             AI powered tool designed for finding grants and writing applications
           </p>
-        </div>
-
-        {/* Redirect message */}
-        {/* Pre-mounted so the message is announced; the close button stays outside the region. */}
-        <div className={redirectMessage ? "gw-alert gw-alert--info redirect-banner" : undefined}>
-          <div style={{ flex: 1 }} role="status" aria-live="polite">
-            {redirectMessage && <p className="redirect-banner__text">{redirectMessage}</p>}
-          </div>
-          {redirectMessage && (
-            <button
-              onClick={() => setRedirectMessage(null)}
-              className="gw-btn gw-btn--icon redirect-banner__close"
-              aria-label="Close message"
-            >
-              <LuX size={20} aria-hidden="true" />
-            </button>
-          )}
         </div>
 
         {/* Error state */}
@@ -324,13 +235,12 @@ export default function HomePage() {
 
         {/* Search bar */}
         <IntegratedSearchBar
-          onSelectDocument={handleSelectDocument}
+          onClear={handleClearSearchAndSelection}
           isLoading={loading}
           searchTerm={searchTerm}
           onSearchTermChange={setSearchTerm}
           onSearch={canUseAIGrantSearch ? handleSearch : undefined}
           isSearching={canUseAIGrantSearch ? aiSearch.isSearching : false}
-          onClearSearch={handleClearSearch}
           onSearchPendingChange={canUseAIGrantSearch ? setIsSearchPending : undefined}
           searchPlaceholder={searchPlaceholder}
         />
@@ -354,10 +264,10 @@ export default function HomePage() {
               <button ref={firstCTAButtonRef} className="gw-btn gw-btn--primary cta-btn" onClick={handleViewRequirements}>
                 Requirements
               </button>
-              <button className="gw-btn gw-btn--primary cta-btn" onClick={handleWriteNarrative}>
+              <button className="gw-btn gw-btn--primary cta-btn" onClick={handleWriteApplication}>
                 Write application
               </button>
-              <button className="gw-btn gw-btn--primary cta-btn" onClick={handleGetHelp}>
+              <button className="gw-btn gw-btn--primary cta-btn" onClick={handleOpenChat}>
                 Chat with AI
               </button>
             </div>

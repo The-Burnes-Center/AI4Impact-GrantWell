@@ -10,7 +10,7 @@ import {
   deleteSession,
   listDocuments,
   listDraftIds,
-  listNofos,
+  listGrants,
   listSessionIds,
   nofoSummary,
 } from "../helpers/api";
@@ -29,7 +29,7 @@ setup("signs in with email, password and TOTP past the dev Turnstile bypass", as
   await page.context().storageState({ path: AUTH_FILE });
 });
 
-setup("clears the test account's leftovers and picks a NOFO", async () => {
+setup("clears the test account's leftovers and picks a grant", async () => {
   // Earlier runs that crashed can leave sessions and drafts behind; the account is the suite's alone.
   for (const id of await listSessionIds()) await deleteSession(id);
   for (const id of await listDraftIds()) await deleteDraft(id);
@@ -42,25 +42,26 @@ setup("clears the test account's leftovers and picks a NOFO", async () => {
   expect(await leftover()).toEqual([]);
 
   const cutoff = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
-  const eligible = (await listNofos()).filter(
+  const eligible = (await listGrants()).filter(
     (n) =>
       n.status === "active" &&
       !n.processing_status &&
       n.scope === "federal" &&
       (!n.expiration_date || n.expiration_date >= cutoff)
   );
-  const forced = process.env.E2E_NOFO_NAME;
+  // E2E_NOFO_NAME is the old name; CI secrets may still set it.
+  const forced = process.env.E2E_GRANT_NAME || process.env.E2E_NOFO_NAME;
   if (forced && !eligible.some((n) => n.name === forced)) {
-    throw new Error(`E2E_NOFO_NAME "${forced}" isn't an active federal NOFO open past ${cutoff}.`);
+    throw new Error(`E2E_GRANT_NAME "${forced}" isn't an active federal grant open past ${cutoff}.`);
   }
   const order = forced ? [forced] : eligible.map((n) => n.name).sort(() => Math.random() - 0.5);
 
-  for (const nofoName of order) {
-    const sections = (await nofoSummary(nofoName)).ProjectNarrativeSections ?? [];
+  for (const grantName of order) {
+    const sections = (await nofoSummary(grantName)).ProjectNarrativeSections ?? [];
     if (sections.length === 0) continue;
-    writeRunInfo({ nofoName, narrativeSections: sections.map((s) => s.item) });
-    console.log(`[e2e] NOFO: "${nofoName}" (${sections.length} narrative sections; ${eligible.length} eligible)`);
+    writeRunInfo({ grantName, narrativeSections: sections.map((s) => s.item) });
+    console.log(`[e2e] Grant: "${grantName}" (${sections.length} narrative sections; ${eligible.length} eligible)`);
     return;
   }
-  throw new Error(`None of the ${eligible.length} eligible NOFOs has narrative sections.`);
+  throw new Error(`None of the ${eligible.length} eligible grants has narrative sections.`);
 });

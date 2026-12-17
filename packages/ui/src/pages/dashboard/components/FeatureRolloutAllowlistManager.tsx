@@ -83,7 +83,7 @@ const FeatureRolloutAllowlistManager: React.FC<FeatureRolloutAllowlistManagerPro
       <section className="feature-rollouts-section">
         <div className="feature-rollouts-section-header">
           <h4>Search users</h4>
-          <p>Search Cognito users by email before allowlisting them.</p>
+          <p>Search users by email before allowlisting them.</p>
         </div>
 
         <div className="feature-rollouts-search">

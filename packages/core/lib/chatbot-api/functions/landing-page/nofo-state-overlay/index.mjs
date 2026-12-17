@@ -3,16 +3,16 @@
  * independent pieces of overlay data:
  *
  *   note            — guidance shown to that state's users on a *federal* NOFO's public page
- *                     (merged in by retrieveNOFOSummary); the shared federal record is never mutated.
+ *                     (merged in by retrieve-nofo-summary); the shared federal record is never mutated.
  *   customQuestions — admin-authored questionnaire questions layered onto a *state* NOFO's writer
- *                     (merged in by retrieveNOFOQuestions). Used when the NOFO document doesn't spell
+ *                     (merged in by retrieve-nofo-questions). Used when the NOFO document doesn't spell
  *                     out the questions the agency wants applicants to answer.
  *
  * Auth differs by field because the two serve opposite scopes:
  *   - note: overlays a federal NOFO. `state` is stamped from the caller's JWT (state admins write
- *     only their own); developers/stateless admins may target any state via `?state=`.
+ *     only their own); developers and moderators may target any state via `?state=`.
  *   - customQuestions: overlays a *state* NOFO, so `state` is derived from the NOFO itself and edit
- *     authority is enforced with assertCanEditNofo — dev/regularAdmin edit any, a state admin only
+ *     authority is enforced with assertCanEditGrant — dev/moderator edit any, a state admin only
  *     its own state's NOFO.
  *
  *   GET    /nofo-overlay?nofoName=...                    -> the relevant overlay row
@@ -27,12 +27,11 @@ import {
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { randomUUID } from "node:crypto";
 import {
-  requireAdmin, resolveCallerScope, readNofoScope, assertCanEditNofo,
-  jsonResponse, sanitizeContentHtml,
+  requireAdmin, resolveCallerScope, readGrantScope, assertCanEditGrant,
+  jsonResponse, sanitizeContentHtml, supportedStateCode,
 } from "grantwell-shared";
 
 const dynamoClient = new DynamoDBClient();
-const scopeDeps = { client: dynamoClient, GetItemCommand, marshall, unmarshall };
 
 const TABLE_NAME = process.env.NOFO_STATE_OVERLAY_TABLE_NAME;
 const METADATA_TABLE = process.env.NOFO_METADATA_TABLE_NAME;
@@ -59,10 +58,8 @@ export const handler = async (event) => {
     const nofoName = readNofoName(event, method);
     if (!nofoName) return jsonResponse(400, { message: "Missing 'nofoName'" });
 
-    const { scope, state: nofoState } = await readNofoScope(scopeDeps, METADATA_TABLE, nofoName);
+    const { scope, state: nofoState } = await readGrantScope(METADATA_TABLE, nofoName);
 
-    // A PUT carrying customQuestions targets a *state* NOFO's row: the state is the NOFO's own, and
-    // edit authority is enforced with assertCanEditNofo (dev/regularAdmin any; state admin own only).
     const body = method === "PUT" ? parseBody(event.body) : {};
     if (method === "PUT" && Array.isArray(body.customQuestions)) {
       return await handleCustomQuestionsPut(nofoName, scope, nofoState, callerScope, body);
@@ -70,14 +67,12 @@ export const handler = async (event) => {
 
     // A GET on a state NOFO is the authoring UI loading its custom questions. Its row is keyed by
     // the NOFO's own state (not the caller's), so resolve the target from the NOFO and authorize
-    // with assertCanEditNofo — otherwise the note path below would 400 (federal-only / no ?state=).
+    // with assertCanEditGrant — otherwise the note path below would 400 (federal-only / no ?state=).
     if (method === "GET" && scope === "state" && nofoState) {
-      assertCanEditNofo(callerScope, "state", nofoState);
+      assertCanEditGrant(callerScope, "state", nofoState);
       return jsonResponse(200, await getOverlay(nofoName, nofoState));
     }
 
-    // note-overlay path: applies only to federal NOFOs. `state` is the caller's (or ?state= for
-    // developers/stateless admins), never the NOFO's.
     const targetState = resolveTargetState(event, callerScope);
     if (!targetState) {
       return jsonResponse(400, {
@@ -100,7 +95,7 @@ export const handler = async (event) => {
         await clearNote(nofoName, targetState);
         return jsonResponse(200, await getOverlay(nofoName, targetState));
       }
-      await putNote(nofoName, targetState, note, callerScope);
+      await updateOverlayField(nofoName, targetState, "note", note, callerScope);
       return jsonResponse(200, await getOverlay(nofoName, targetState));
     }
     if (method === "DELETE") {
@@ -120,13 +115,13 @@ async function handleCustomQuestionsPut(nofoName, scope, nofoState, callerScope,
     return jsonResponse(400, { message: "Custom questions apply only to state grants." });
   }
   // Throws a 403-bearing error (caught by the handler) when the caller can't edit this state's NOFO.
-  assertCanEditNofo(callerScope, "state", nofoState);
+  assertCanEditGrant(callerScope, "state", nofoState);
 
   const customQuestions = normalizeCustomQuestions(body.customQuestions);
   if (customQuestions.length > MAX_CUSTOM_QUESTIONS) {
     return jsonResponse(400, { message: `At most ${MAX_CUSTOM_QUESTIONS} custom questions are allowed.` });
   }
-  await putCustomQuestions(nofoName, nofoState, customQuestions, callerScope);
+  await updateOverlayField(nofoName, nofoState, "customQuestions", customQuestions, callerScope);
   return jsonResponse(200, await getOverlay(nofoName, nofoState));
 }
 
@@ -160,9 +155,7 @@ function readNofoName(event, method) {
 
 function resolveTargetState(event, callerScope) {
   if (callerScope.role === "stateAdmin") return callerScope.state;
-  // developer / regularAdmin may target any state explicitly.
-  const requested = String(event.queryStringParameters?.state || "").trim().toUpperCase();
-  return requested || "";
+  return supportedStateCode(event.queryStringParameters?.state);
 }
 
 function parseBody(body) {
@@ -187,14 +180,6 @@ async function getOverlay(nofoName, state) {
 
 // note and customQuestions are written independently (SET only the one field this request owns) so
 // the guidance-note editor and the custom-questions editor never clobber each other's data.
-async function putNote(nofoName, state, note, callerScope) {
-  await updateOverlayField(nofoName, state, "note", note, callerScope);
-}
-
-async function putCustomQuestions(nofoName, state, customQuestions, callerScope) {
-  await updateOverlayField(nofoName, state, "customQuestions", customQuestions, callerScope);
-}
-
 async function updateOverlayField(nofoName, state, field, value, callerScope) {
   await dynamoClient.send(
     new UpdateItemCommand({

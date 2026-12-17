@@ -1,5 +1,6 @@
 import type { DraftJobStatus, DraftStatus } from "../api-client/drafts-client";
 import type { NumberedQuestion, QuestionnaireAnswer } from "../types/document";
+import { LEGACY_DRAFT_CACHE_KEYS, STORAGE_PREFIXES } from "../storage-keys";
 
 /**
  * Maps a UI step ID to the backend draft status string.
@@ -60,9 +61,7 @@ export type DraftCachePart =
   | "sectionsViewed"
   | "openSection";
 
-const DRAFT_CACHE_PREFIX = "gw:draft";
-
-const LEGACY_DRAFT_CACHE_KEYS = ["projectBasics", "questionnaire", "sectionAnswers"];
+const DRAFT_CACHE_PREFIX = STORAGE_PREFIXES.draftCache;
 
 export const draftCacheKey = (sessionId: string, part: DraftCachePart): string =>
   `${DRAFT_CACHE_PREFIX}:${sessionId}:${part}`;
@@ -143,14 +142,6 @@ export function questionnaireAnswers(
     if (typeof answer === "string" && answer.trim()) paired.push({ question: "", answer });
   }
   return paired;
-}
-
-/** Fetches the grant's questions to label the answers; a failed fetch still sends the answers. */
-export async function resolveQuestionnaireAnswers(
-  fetchQuestions: () => Promise<unknown>,
-  questionnaire: Record<string, string> | null | undefined,
-): Promise<QuestionnaireAnswer[]> {
-  return (await resolveQuestionnaire(fetchQuestions, questionnaire)).answers;
 }
 
 /** The answers with their questions, and every question numbered as the questionnaire lists it. */

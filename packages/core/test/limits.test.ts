@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { ENVS, appDir, outDir } from "../scripts/synth-ci.mjs";
 import { DEFAULT_LIMITS, limits, validateInstanceConfig, type InstanceConfig } from "../lib/config/instance-config";
-import { resourcesIn, synthVariant, type Resource } from "./variant-synth";
+import { ofType, resourcesIn, synthVariant, type Resource } from "./variant-synth";
 
 let dev: InstanceConfig;
 let variantOut: string;
@@ -15,8 +15,6 @@ beforeAll(async () => {
     `({ ...i, limits: { chatMessagesPerDay: 40, applicationsPerDay: 3, chatConcurrency: 12, httpApiThrottle: { rateLimit: 20, burstLimit: 30 }, websocketThrottle: { rateLimit: 5, burstLimit: 8 } } })`
   );
 }, 300_000);
-
-const ofType = (all: Record<string, Resource>, type: string) => Object.entries(all).filter(([, r]) => r.Type === type);
 
 const chatFunction = (all: Record<string, Resource>) =>
   ofType(all, "AWS::Lambda::Function").find(([id]) => id.startsWith("ChatbotAPIChatHandlerFunction"))![1];

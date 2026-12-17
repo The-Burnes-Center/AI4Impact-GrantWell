@@ -3,38 +3,37 @@ import { Upload } from "@aws-sdk/lib-storage";
 import { DynamoDBClient, UpdateItemCommand, GetItemCommand } from "@aws-sdk/client-dynamodb";
 import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
-import { updateProcessingStatus } from "../shared/status.mjs";
+import { setProcessingStage } from "../shared/status.mjs";
 import { hasQuestions } from "../shared/questions.mjs";
 import { artifactsBucket, grantDeadline, isMissingObject, isPendingKey, putArtifact, readArtifactText, withSectionIds } from "grantwell-shared";
 import { CITATIONS_FILE, itemsHash, requirementItems } from "../shared/cite.mjs";
 import { finishSwap, rollBack, swapIn } from "../shared/swap.mjs";
 
-// scope/state are written by upload-nofos / scraper; publish reads them so
-// the late-stage sidecar overwrite doesn't drop these fields.
-async function readScopeFromMetadataTable(nofoName) {
+// scope/state/status as upload or the scraper recorded them.
+async function readPublishRow(nofoName) {
   const tableName = process.env.NOFO_METADATA_TABLE_NAME;
   if (!tableName || !nofoName) return { scope: null, state: null, status: null, previousStatus: null };
+  let result;
   try {
-    const result = await dynamoClient.send(
+    result = await dynamoClient.send(
       new GetItemCommand({
         TableName: tableName,
         Key: marshall({ nofo_name: nofoName }),
       })
     );
-    if (!result.Item) return { scope: null, state: null, status: null, previousStatus: null };
-    const row = unmarshall(result.Item);
-    return {
-      scope: typeof row.scope === "string" ? row.scope : null,
-      state: typeof row.state === "string" ? row.state : null,
-      status: typeof row.status === "string" ? row.status : null,
-      previousStatus: typeof row.previous_status === "string" ? row.previous_status : null,
-      isRolling: row.is_rolling,
-      expirationDate: typeof row.expiration_date === "string" ? row.expiration_date : null,
-    };
   } catch (err) {
-    console.warn(`Could not read scope/state for ${nofoName}:`, err.message);
-    return { scope: null, state: null, status: null, previousStatus: null };
+    throw new Error(`Couldn't read the grant row of "${nofoName}": ${err.message}`, { cause: err });
   }
+  if (!result.Item) return { scope: null, state: null, status: null, previousStatus: null };
+  const row = unmarshall(result.Item);
+  return {
+    scope: typeof row.scope === "string" ? row.scope : null,
+    state: typeof row.state === "string" ? row.state : null,
+    status: typeof row.status === "string" ? row.status : null,
+    previousStatus: typeof row.previous_status === "string" ? row.previous_status : null,
+    isRolling: row.is_rolling,
+    expirationDate: typeof row.expiration_date === "string" ? row.expiration_date : null,
+  };
 }
 
 /**
@@ -67,7 +66,6 @@ export const handler = async (event) => {
     category,
     existingExpirationDate,
     corrections,
-    contentHash,
     adminGuidance,
     reviewApproval,
     publishStatus,
@@ -75,7 +73,7 @@ export const handler = async (event) => {
 
   if (!mergedSummary || typeof mergedSummary !== "object") {
     throw new Error(
-      `Refusing to publish "${nofoName}": extracted requirements are empty. Duplicate/failed reviews have no extracted data — reprocess the grant instead.`
+      `Refusing to publish "${nofoName}": extracted requirements are empty. Failed reviews have no extracted data — reprocess the grant instead.`
     );
   }
 
@@ -85,10 +83,13 @@ export const handler = async (event) => {
     );
   }
 
+  if (process.env.NOFO_METADATA_TABLE_NAME && !(await readPublishRow(nofoName)).scope) {
+    throw new Error(`Refusing to publish "${nofoName}": its grant row records no scope, so it would show as federal.`);
+  }
+
   const bucket = s3Bucket || process.env.BUCKET;
   const folderPath = nofoName + "/";
 
-  // Apply any admin corrections to the summary
   let finalSummary = mergedSummary;
   if (corrections) {
     finalSummary = { ...mergedSummary, ...corrections };
@@ -112,7 +113,7 @@ export const handler = async (event) => {
 
     if (reviewApproval) await recordApproval(nofoName, finalSummary, reviewApproval);
 
-    const metadataRow = await readScopeFromMetadataTable(nofoName);
+    const metadataRow = await readPublishRow(nofoName);
     const { scope: ddbScope, state: ddbState } = metadataRow;
 
     const metadata = {
@@ -133,21 +134,17 @@ export const handler = async (event) => {
 
     await uploadJson(grantBucket, `${docKey}.metadata.json`, metadata);
 
-    // Write to DynamoDB — use UpdateItem to preserve admin-edited fields
-    // (grant_type, isPinned, created_at). Errors propagate so Step Functions
-    // can retry instead of silently claiming success.
+    // Errors propagate so Step Functions retries.
     const tableName = process.env.NOFO_METADATA_TABLE_NAME;
     if (tableName) {
       const now = new Date().toISOString();
       const finalExpDate = existingExpirationDate || corrections?.application_deadline || applicationDeadline || null;
 
-      // Build SET expressions: always update these fields
       const setExprs = [
         "#status = :status",
         "updated_at = :now",
-        // Terminal stamp so the Processing tab can keep showing this grant as "Published" for a
-        // window after it finishes (see retrieve-nofos), instead of it vanishing the instant
-        // processing_status clears. `published` here means it went live (possibly review-flagged).
+        // Lets the Processing tab show the grant as "Published" for a while after processing_status
+        // clears (see retrieve-nofos). `published` means it went live, possibly review-flagged.
         "processing_completed_at = :now",
         "processing_outcome = :outcome",
       ];
@@ -158,8 +155,7 @@ export const handler = async (event) => {
         ":outcome": "published",
       };
 
-      // Conditionally set fields only if they have values
-      // (avoids overwriting admin-set values with null)
+      // Unset values would overwrite admin-set ones with null.
       if (agency) {
         setExprs.push("agency = :agency");
         exprValues[":agency"] = agency;
@@ -172,16 +168,11 @@ export const handler = async (event) => {
         setExprs.push("expiration_date = :expDate");
         exprValues[":expDate"] = finalExpDate;
       }
-      if (contentHash) {
-        setExprs.push("content_hash = :hash");
-        exprValues[":hash"] = contentHash;
-      }
 
-      // Use if_not_exists for fields that should only be set on first write
       setExprs.push("created_at = if_not_exists(created_at, :now)");
       setExprs.push("grant_type = if_not_exists(grant_type, :defaultGrantType)");
       setExprs.push("isPinned = if_not_exists(isPinned, :defaultPinned)");
-      exprValues[":defaultGrantType"] = "federal";
+      exprValues[":defaultGrantType"] = ddbScope === "state" ? "state" : "federal";
       exprValues[":defaultPinned"] = "false";
 
       const removeFields = ["pipeline_claim_at", "pipeline_claim_execution", "pipeline_claim_document", "previous_status"];
@@ -203,13 +194,14 @@ export const handler = async (event) => {
           TableName: tableName,
           Key: marshall({ nofo_name: nofoName }),
           UpdateExpression: `SET ${setExprs.join(", ")}${removeExpr}`,
-          ExpressionAttributeNames: exprNames,
+          ConditionExpression: "attribute_exists(#scope)",
+          ExpressionAttributeNames: { ...exprNames, "#scope": "scope" },
           ExpressionAttributeValues: marshall(exprValues),
         })
       );
 
       console.log(`Published NOFO metadata to DynamoDB for ${nofoName}`);
-      await updateProcessingStatus(nofoName, null);
+      await setProcessingStage(nofoName, null);
     }
   } catch (error) {
     if (staged) {

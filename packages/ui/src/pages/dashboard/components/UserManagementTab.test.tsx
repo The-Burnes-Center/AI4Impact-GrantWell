@@ -1,4 +1,5 @@
 import { screen, waitFor, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { ManagedUser } from "../../../common/types/user-management";
 import { json, stubFetch } from "../../../test/fetch-routes";
@@ -20,7 +21,7 @@ const user = (n: number): ManagedUser => ({
 const member = (n: number): ManagedUser => ({ ...user(n), email: `p${String(n).padStart(3, "0")}@example.org` });
 const members = (count: number) => Array.from({ length: count }, (_, i) => member(i + 1));
 const listed = (users: ManagedUser[], extra: Record<string, unknown> = {}) =>
-  json({ users, nextPaginationToken: null, pageSize: users.length, ...extra });
+  json({ users, ...extra });
 
 function renderTab({ canAssignDeveloper = false, stateAdmin = "" } = {}) {
   const addNotification = vi.fn();
@@ -38,6 +39,12 @@ function renderTab({ canAssignDeveloper = false, stateAdmin = "" } = {}) {
 }
 
 const rows = () => within(screen.getByRole("table")).getAllByRole("row").slice(1);
+const optionNames = (select: HTMLElement) => within(select).getAllByRole("option").map((o) => o.textContent);
+
+async function openInvite(ui: UserEvent) {
+  await ui.click(screen.getByRole("button", { name: "Invite user" }));
+  return screen.findByRole("dialog", { name: "Invite a user" });
+}
 
 describe("UserManagementTab", () => {
   it("shows the server's reason when users fail to load", async () => {
@@ -147,9 +154,9 @@ describe("UserManagementTab", () => {
     const { user: ui } = renderTab();
     await screen.findByText("p001@example.org");
 
-    await ui.click(screen.getByRole("button", { name: "Invite user" }));
-    const dialog = await screen.findByRole("dialog", { name: "Invite a user" });
+    const dialog = await openInvite(ui);
     await ui.type(within(dialog).getByLabelText("Email address"), "P0275@example.org");
+    await ui.selectOptions(within(dialog).getByLabelText("State"), "MA");
     await ui.click(within(dialog).getByRole("button", { name: "Invite user" }));
 
     expect(await screen.findByText("p0275@example.org")).toBeInTheDocument();
@@ -161,18 +168,15 @@ describe("UserManagementTab", () => {
     stubFetch({ [USERS]: listed([member(1)]) });
     const view = renderTab();
     await screen.findByText("p001@example.org");
-    await view.user.click(screen.getByRole("button", { name: "Invite user" }));
-    let dialog = await screen.findByRole("dialog", { name: "Invite a user" });
-    const options = (d: HTMLElement) => within(within(d).getByLabelText("Role")).getAllByRole("option").map((o) => o.textContent);
-    expect(options(dialog)).toEqual(["User", "Admin"]);
+    let dialog = await openInvite(view.user);
+    expect(optionNames(within(dialog).getByLabelText("Role"))).toEqual(["User", "Admin"]);
     view.unmount();
 
     stubFetch({ [USERS]: listed([member(1)]) });
     const dev = renderTab({ canAssignDeveloper: true });
     await screen.findByText("p001@example.org");
-    await dev.user.click(screen.getByRole("button", { name: "Invite user" }));
-    dialog = await screen.findByRole("dialog", { name: "Invite a user" });
-    expect(options(dialog)).toEqual(["User", "Admin", "Platform admin", "Developer"]);
+    dialog = await openInvite(dev.user);
+    expect(optionNames(within(dialog).getByLabelText("Role"))).toEqual(["User", "Admin", "Moderator", "Developer"]);
   });
 
   it("needs a state for an invited admin, says so at the field, and sends the role", async () => {
@@ -182,8 +186,7 @@ describe("UserManagementTab", () => {
     });
     const { user: ui, addNotification } = renderTab();
     await screen.findByText("p001@example.org");
-    await ui.click(screen.getByRole("button", { name: "Invite user" }));
-    const dialog = await screen.findByRole("dialog", { name: "Invite a user" });
+    const dialog = await openInvite(ui);
     await ui.type(within(dialog).getByLabelText("Email address"), "new@example.org");
     await ui.selectOptions(within(dialog).getByLabelText("Role"), "admin");
     const state = within(dialog).getByLabelText("State");
@@ -191,7 +194,7 @@ describe("UserManagementTab", () => {
 
     await ui.click(within(dialog).getByRole("button", { name: "Invite user" }));
     expect(state).toHaveAttribute("aria-invalid", "true");
-    expect(state).toHaveAccessibleDescription(/^Choose a state for an admin\. An admin with no state has platform access/);
+    expect(state).toHaveAccessibleDescription("Choose a state for an admin.");
     expect(state).toHaveFocus();
     expect(net.to("POST /user-management/users")).toHaveLength(0);
 
@@ -202,25 +205,24 @@ describe("UserManagementTab", () => {
     expect(net.last("POST /user-management/users").body).toEqual({ email: "new@example.org", state: "MA", rolePreset: "admin" });
   });
 
-  it("invites a platform admin with no state", async () => {
+  it("invites a moderator with no state", async () => {
     const net = stubFetch({
       [USERS]: listed([member(1)]),
       "POST /user-management/users": json({ username: "u9" }, 201),
     });
     const { user: ui } = renderTab({ canAssignDeveloper: true });
     await screen.findByText("p001@example.org");
-    await ui.click(screen.getByRole("button", { name: "Invite user" }));
-    const dialog = await screen.findByRole("dialog", { name: "Invite a user" });
-    await ui.type(within(dialog).getByLabelText("Email address"), "pa@example.org");
-    await ui.selectOptions(within(dialog).getByLabelText("State (optional)"), "MA");
-    await ui.selectOptions(within(dialog).getByLabelText("Role"), "platformadmin");
+    const dialog = await openInvite(ui);
+    await ui.type(within(dialog).getByLabelText("Email address"), "mod@example.org");
+    await ui.selectOptions(within(dialog).getByLabelText("State"), "MA");
+    await ui.selectOptions(within(dialog).getByLabelText("Role"), "moderator");
     const state = within(dialog).getByLabelText("State (optional)");
     expect(state).toBeDisabled();
     expect(state).toHaveValue("");
-    expect(state).toHaveAccessibleDescription("Platform admins aren't tied to a state.");
+    expect(state).toHaveAccessibleDescription("Moderators aren't tied to a state.");
     await ui.click(within(dialog).getByRole("button", { name: "Invite user" }));
     await waitFor(() => expect(net.to("POST /user-management/users")).toHaveLength(1));
-    expect(net.last("POST /user-management/users").body).toEqual({ email: "pa@example.org", rolePreset: "platformadmin" });
+    expect(net.last("POST /user-management/users").body).toEqual({ email: "mod@example.org", rolePreset: "moderator" });
   });
 
   it("lets a state admin invite an admin into their own state", async () => {
@@ -230,9 +232,8 @@ describe("UserManagementTab", () => {
     });
     const { user: ui } = renderTab({ stateAdmin: "MA" });
     await screen.findByText("p001@example.org");
-    await ui.click(screen.getByRole("button", { name: "Invite user" }));
-    const dialog = await screen.findByRole("dialog", { name: "Invite a user" });
-    expect(within(within(dialog).getByLabelText("Role")).getAllByRole("option").map((o) => o.textContent)).toEqual(["User", "Admin"]);
+    const dialog = await openInvite(ui);
+    expect(optionNames(within(dialog).getByLabelText("Role"))).toEqual(["User", "Admin"]);
     expect(within(dialog).getByLabelText("State")).toHaveAccessibleDescription(/added to your state \(MA\)/);
     await ui.type(within(dialog).getByLabelText("Email address"), "ma@example.org");
     await ui.selectOptions(within(dialog).getByLabelText("Role"), "admin");
@@ -274,25 +275,30 @@ describe("UserManagementTab", () => {
     expect(screen.getByRole("button", { name: "More actions for ext-2" })).toBeInTheDocument();
   });
 
-  it("locks developer, platform admin and stateless admin rows for an admin who isn't a developer", async () => {
+  it("locks developer and moderator rows for an admin who isn't a developer, and flags a stateless admin", async () => {
     const accounts = [
       { ...member(1), roles: ["Developer"], state: "" },
-      { ...member(2), roles: ["PlatformAdmin"], state: "" },
+      { ...member(2), roles: ["Moderator"], state: "" },
       { ...member(3), roles: ["Admin"], state: "" },
       { ...member(4), roles: ["Admin"], state: "MA" },
+      { ...member(5), roles: ["Admin"], state: "TX" },
     ];
     stubFetch({ [USERS]: listed(accounts) });
     const view = renderTab();
     await screen.findByText("p001@example.org");
 
-    for (const n of ["001", "002", "003"]) {
+    for (const n of ["001", "002"]) {
       expect(screen.getByLabelText(`Role for p${n}@example.org`)).toBeDisabled();
       expect(screen.getByLabelText(`State for p${n}@example.org`)).toBeDisabled();
+      expect(screen.getByLabelText(`Role for p${n}@example.org`)).toHaveAccessibleDescription("Only a developer can change this account.");
       expect(screen.queryByRole("button", { name: `More actions for p${n}@example.org` })).not.toBeInTheDocument();
     }
-    expect(screen.getByLabelText("Role for p001@example.org")).toHaveAccessibleDescription("Only a developer can change this account.");
+    expect(screen.getByLabelText("Role for p003@example.org")).toBeEnabled();
     expect(screen.getByLabelText("Role for p003@example.org")).toHaveAccessibleDescription(
-      "No state, so this admin has platform admin access. Only a developer can change it."
+      "No state, so this admin has no admin access. Choose a state."
+    );
+    expect(screen.getByLabelText("Role for p005@example.org")).toHaveAccessibleDescription(
+      "No state, so this admin has no admin access. Choose a state."
     );
     expect(screen.getByLabelText("Role for p004@example.org")).toBeEnabled();
     expect(screen.getByLabelText("Role for p004@example.org")).not.toHaveAccessibleDescription();
@@ -303,15 +309,63 @@ describe("UserManagementTab", () => {
     renderTab({ canAssignDeveloper: true });
     await screen.findByText("p001@example.org");
     expect(screen.getByLabelText("Role for p001@example.org")).toBeEnabled();
-    expect(screen.getByLabelText("Role for p003@example.org")).toBeEnabled();
-    expect(screen.getByLabelText("Role for p003@example.org")).toHaveAccessibleDescription(
-      "No state, so this admin has platform admin access."
-    );
+    expect(screen.getByLabelText("Role for p002@example.org")).toBeEnabled();
     expect(screen.getByRole("button", { name: "More actions for p002@example.org" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "More actions for p003@example.org" })).toBeInTheDocument();
   });
 
-  it("won't let an admin who isn't a developer make a stateless admin", async () => {
+  it("keeps an unconfirmed account's role and state until they confirm", async () => {
+    stubFetch({ [USERS]: listed([{ ...member(1), status: "UNCONFIRMED" }, member(2)]) });
+    renderTab({ canAssignDeveloper: true });
+    await screen.findByText("p001@example.org");
+    expect(screen.getByLabelText("Role for p001@example.org")).toBeDisabled();
+    expect(screen.getByLabelText("State for p001@example.org")).toBeDisabled();
+    expect(screen.getByLabelText("Role for p001@example.org")).toHaveAccessibleDescription(
+      "Role and state can be changed once they confirm their email."
+    );
+    expect(screen.getByRole("button", { name: "More actions for p001@example.org" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Role for p002@example.org")).toBeEnabled();
+  });
+
+  it("needs a state for every user and admin, from every US state for a user and this deployment's for an admin", async () => {
+    const net = stubFetch({
+      [USERS]: listed([{ ...member(1), state: "TX" }, { ...member(2), state: "" }]),
+      "POST /user-management/users": json({ username: "u9" }, 201),
+    });
+    const { user: ui } = renderTab({ canAssignDeveloper: true });
+    await screen.findByText("p001@example.org");
+
+    expect(screen.getByLabelText("State for p001@example.org")).toHaveValue("TX");
+    expect(optionNames(screen.getByLabelText("State for p001@example.org"))).toContain("Texas");
+    expect(screen.getByLabelText("Role for p002@example.org")).toHaveAccessibleDescription("No state. Choose a state.");
+    await ui.selectOptions(screen.getByLabelText("Role for p001@example.org"), "admin");
+    expect(screen.getByLabelText("State for p001@example.org")).toHaveValue("");
+    expect(optionNames(screen.getByLabelText("State for p001@example.org"))).toEqual(["Choose a state", "Massachusetts", "New York"]);
+
+    const dialog = await openInvite(ui);
+    await ui.type(within(dialog).getByLabelText("Email address"), "new@example.org");
+    await ui.click(within(dialog).getByRole("button", { name: "Invite user" }));
+    expect(within(dialog).getByText("Choose a state for this user.")).toBeInTheDocument();
+    expect(net.to("POST /user-management/users")).toHaveLength(0);
+
+    await ui.selectOptions(within(dialog).getByLabelText("Role"), "developer");
+    expect(within(dialog).getByLabelText("State (optional)")).toHaveValue("");
+    await ui.click(within(dialog).getByRole("button", { name: "Invite user" }));
+    await waitFor(() => expect(net.to("POST /user-management/users")).toHaveLength(1));
+    expect(net.last("POST /user-management/users").body).toEqual({ email: "new@example.org", rolePreset: "developer" });
+  });
+
+  it("clears a row's state when its role changes to Moderator", async () => {
+    stubFetch({ [USERS]: listed([member(1)]) });
+    const { user: ui } = renderTab({ canAssignDeveloper: true });
+    await screen.findByText("p001@example.org");
+    expect(screen.getByLabelText("State for p001@example.org")).toHaveValue("MA");
+
+    await ui.selectOptions(screen.getByLabelText("Role for p001@example.org"), "moderator");
+    expect(screen.getByLabelText("State for p001@example.org")).toHaveValue("");
+    expect(screen.getByLabelText("State for p001@example.org")).toBeDisabled();
+  });
+
+  it("won't let anyone make a stateless admin", async () => {
     const net = stubFetch({
       [USERS]: listed([{ ...member(1), state: "" }, member(2)]),
       "PATCH /user-management/users/u1/roles": json({ username: "u1", roles: ["Admin"], state: "NY" }),
@@ -320,7 +374,7 @@ describe("UserManagementTab", () => {
     await screen.findByText("p001@example.org");
 
     await ui.selectOptions(screen.getByLabelText("Role for p002@example.org"), "admin");
-    expect(within(screen.getByLabelText("State for p002@example.org")).getByRole("option", { name: "Not assigned" })).toBeDisabled();
+    expect(within(screen.getByLabelText("State for p002@example.org")).getByRole("option", { name: "Choose a state" })).toBeDisabled();
 
     await ui.selectOptions(screen.getByLabelText("Role for p001@example.org"), "admin");
     await ui.click(screen.getByRole("button", { name: /^Save ?changes for p001@example\.org$/ }));
@@ -337,22 +391,18 @@ describe("UserManagementTab", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("lets a developer invite an admin with no state, and says what that means", async () => {
-    const net = stubFetch({
-      [USERS]: listed([member(1)]),
-      "POST /user-management/users": json({ username: "u9" }, 201),
-    });
+  it("needs a state when a developer invites an admin too", async () => {
+    const net = stubFetch({ [USERS]: listed([member(1)]) });
     const { user: ui } = renderTab({ canAssignDeveloper: true });
     await screen.findByText("p001@example.org");
-    await ui.click(screen.getByRole("button", { name: "Invite user" }));
-    const dialog = await screen.findByRole("dialog", { name: "Invite a user" });
+    const dialog = await openInvite(ui);
     await ui.type(within(dialog).getByLabelText("Email address"), "lead@example.org");
     await ui.selectOptions(within(dialog).getByLabelText("Role"), "admin");
-    const state = within(dialog).getByLabelText("State (optional)");
-    expect(state).toHaveAccessibleDescription("With no state, this admin has platform admin access.");
+    const state = within(dialog).getByLabelText("State");
+    expect(state).toHaveAttribute("aria-required", "true");
     await ui.click(within(dialog).getByRole("button", { name: "Invite user" }));
-    await waitFor(() => expect(net.to("POST /user-management/users")).toHaveLength(1));
-    expect(net.last("POST /user-management/users").body).toEqual({ email: "lead@example.org", rolePreset: "admin" });
+    expect(state).toHaveAccessibleDescription("Choose a state for an admin.");
+    expect(net.to("POST /user-management/users")).toHaveLength(0);
   });
 
   it("keeps unsaved changes in other rows when an invite reloads the list", async () => {
@@ -369,9 +419,9 @@ describe("UserManagementTab", () => {
     await ui.selectOptions(screen.getByLabelText("Role for p002@example.org"), "admin");
     await ui.selectOptions(screen.getByLabelText("State for p003@example.org"), "NY");
 
-    await ui.click(screen.getByRole("button", { name: "Invite user" }));
-    const dialog = await screen.findByRole("dialog", { name: "Invite a user" });
+    const dialog = await openInvite(ui);
     await ui.type(within(dialog).getByLabelText("Email address"), "p0025@example.org");
+    await ui.selectOptions(within(dialog).getByLabelText("State"), "MA");
     await ui.click(within(dialog).getByRole("button", { name: "Invite user" }));
     expect(await screen.findByText("p0025@example.org")).toBeInTheDocument();
 
@@ -387,12 +437,12 @@ describe("UserManagementTab", () => {
     renderTab();
     await screen.findByText("p001@example.org");
     const legend = screen.getByLabelText("Role definitions");
-    expect(within(legend).getAllByRole("term").map((t) => t.textContent)).toEqual(["User", "Admin", "Platform admin", "Developer"]);
-    expect(within(screen.getByLabelText("Role for p001@example.org")).getByRole("option", { name: "Platform admin" })).toBeInTheDocument();
+    expect(within(legend).getAllByRole("term").map((t) => t.textContent)).toEqual(["User", "Admin", "Moderator", "Developer"]);
+    expect(within(screen.getByLabelText("Role for p001@example.org")).getByRole("option", { name: "Moderator" })).toBeInTheDocument();
   });
 
   it("shows Save only on a row you've changed, and no menu on your own row", async () => {
-    stubFetch({ [USERS]: json({ users: [user(0), user(1)], nextPaginationToken: null, pageSize: 25 }) });
+    stubFetch({ [USERS]: json({ users: [user(0), user(1)] }) });
     const { user: ui } = renderTab();
     await screen.findByText("person1@example.org");
 
@@ -407,7 +457,7 @@ describe("UserManagementTab", () => {
 
   it("moves focus to the role select once a save removes the Save button", async () => {
     stubFetch({
-      [USERS]: json({ users: [user(0), user(1)], nextPaginationToken: null, pageSize: 25 }),
+      [USERS]: json({ users: [user(0), user(1)] }),
       "PATCH /user-management/users/u1/roles": json({ username: "u1", roles: ["Admin"] }),
     });
     const { user: ui } = renderTab();
@@ -420,7 +470,7 @@ describe("UserManagementTab", () => {
   });
 
   it("closes a row menu on Tab and returns focus to its button", async () => {
-    stubFetch({ [USERS]: json({ users: [user(0), user(1)], nextPaginationToken: null, pageSize: 25 }) });
+    stubFetch({ [USERS]: json({ users: [user(0), user(1)] }) });
     const { user: ui } = renderTab();
     await screen.findByText("person1@example.org");
     const trigger = screen.getByRole("button", { name: "More actions for person1@example.org" });
@@ -436,7 +486,7 @@ describe("UserManagementTab", () => {
   });
 
   it("keeps Reset two-step verification and Delete in the row's menu, each behind its confirmation", async () => {
-    stubFetch({ [USERS]: json({ users: [user(0), user(1)], nextPaginationToken: null, pageSize: 25 }) });
+    stubFetch({ [USERS]: json({ users: [user(0), user(1)] }) });
     const { user: ui } = renderTab();
     await screen.findByText("person1@example.org");
 
@@ -454,11 +504,10 @@ describe("UserManagementTab", () => {
   });
 
   it("names a bad email in text tied to the field, and says so when Add user is pressed empty", async () => {
-    const net = stubFetch({ [USERS]: json({ users: [user(1)], nextPaginationToken: null, pageSize: 25 }) });
+    const net = stubFetch({ [USERS]: json({ users: [user(1)] }) });
     const { user: ui } = renderTab();
     await screen.findByText("person1@example.org");
-    await ui.click(screen.getByRole("button", { name: "Invite user" }));
-    const dialog = await screen.findByRole("dialog", { name: "Invite a user" });
+    const dialog = await openInvite(ui);
     const email = within(dialog).getByLabelText("Email address");
 
     expect(email).not.toHaveAttribute("aria-invalid", "true");
@@ -482,7 +531,7 @@ describe("UserManagementTab", () => {
     let release!: () => void;
     stubFetch({
       [USERS]: () => new Promise<Response>((resolve) => {
-        release = () => resolve(json({ users: [user(1)], nextPaginationToken: null, pageSize: 25 }));
+        release = () => resolve(json({ users: [user(1)] }));
       }),
     });
     renderTab();
@@ -499,7 +548,7 @@ describe("UserManagementTab", () => {
     const later = (body: unknown) => () =>
       new Promise<Response>((resolve) => replies.push(() => resolve(json(body))));
     stubFetch({
-      [USERS]: json({ users: [user(0), user(1)], nextPaginationToken: null, pageSize: 25 }),
+      [USERS]: json({ users: [user(0), user(1)] }),
       "PATCH /user-management/users/u1/roles": later({ username: "u1", roles: ["Admin"] }),
       "POST /user-management/users": later({}),
     });
@@ -513,9 +562,9 @@ describe("UserManagementTab", () => {
     replies.shift()!();
     await waitFor(() => expect(statuses()).not.toContain("Saving changes for person1@example.org"));
 
-    await ui.click(screen.getByRole("button", { name: "Invite user" }));
-    const dialog = await screen.findByRole("dialog", { name: "Invite a user" });
+    const dialog = await openInvite(ui);
     await ui.type(within(dialog).getByLabelText("Email address"), "new@example.org");
+    await ui.selectOptions(within(dialog).getByLabelText("State"), "MA");
     const status = within(dialog).getByRole("status");
     expect(status).toBeEmptyDOMElement();
     await ui.click(within(dialog).getByRole("button", { name: "Invite user" }));
@@ -526,7 +575,7 @@ describe("UserManagementTab", () => {
   });
 
   it("puts the users table in a named scroll region the keyboard can reach", async () => {
-    stubFetch({ [USERS]: json({ users: [user(1)], nextPaginationToken: null, pageSize: 25 }) });
+    stubFetch({ [USERS]: json({ users: [user(1)] }) });
     renderTab();
     await screen.findByText("person1@example.org");
     const region = screen.getByRole("region", { name: /^Users table/ });

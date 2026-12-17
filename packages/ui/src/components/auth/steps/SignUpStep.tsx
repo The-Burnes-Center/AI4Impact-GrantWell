@@ -1,9 +1,11 @@
 import type { FormEvent, ReactNode } from "react";
-import { Button, Form, Spinner } from "react-bootstrap";
+import { Button, Form } from "react-bootstrap";
 import PasswordRequirementsList from "../PasswordRequirementsList";
 import { PasswordRequirements } from "../auth-types";
-import { SINGLE_STATE, SUPPORTED_STATES, stateNameFromCode } from "../../../common/states";
-import { signUpHandoffUrl, stateSiteFor } from "../../../common/state-sites";
+import { SINGLE_STATE } from "../../../common/states";
+import StateField from "./StateField";
+import { signUpHandoffUrl, stateSiteFor, stateSiteName } from "../../../common/state-sites";
+import AuthSubmitButton from "./AuthSubmitButton";
 
 interface SignUpStepProps {
   email: string;
@@ -23,6 +25,7 @@ interface SignUpStepProps {
   emailErrorId?: string;
   passwordErrorId?: string;
   confirmPasswordErrorId?: string;
+  stateErrorId?: string;
   turnstile?: ReactNode;
 }
 
@@ -44,6 +47,7 @@ export default function SignUpStep({
   emailErrorId,
   passwordErrorId,
   confirmPasswordErrorId,
+  stateErrorId,
   turnstile,
 }: SignUpStepProps) {
   const stateSite = stateSiteFor(stateCode);
@@ -56,6 +60,28 @@ export default function SignUpStep({
   return (
     <div className="login-form" role="region" aria-labelledby="auth-card-title">
       <Form onSubmit={handoffUrl ? goToStateSite : onSubmit} aria-label="Create account form" noValidate>
+        {!SINGLE_STATE && (
+          <StateField
+            id="signup-state-select"
+            value={stateCode}
+            disabled={loading}
+            onChange={onStateChange}
+            errorId={stateErrorId}
+            showHelp={!stateSite}
+          >
+            <div aria-live="polite">
+              {stateSite && (
+                <div className="auth-state-site-note" id="signup-state-site-note">
+                  {stateSite.logo && <img src={stateSite.logo} alt="" className="auth-state-site-note__mark" />}
+                  <p>
+                    <strong>{stateSiteName(stateSite)} has its own GrantWell.</strong> We’ll take you there to create your
+                    account.
+                  </p>
+                </div>
+              )}
+            </div>
+          </StateField>
+        )}
         <Form.Group className="mb-3">
           <Form.Label className="form-label" htmlFor="signup-email-input">
             Email address <span aria-hidden="true">*</span>
@@ -75,115 +101,74 @@ export default function SignUpStep({
             aria-describedby={emailErrorId}
           />
         </Form.Group>
-        <Form.Group className="mb-3">
-          <Form.Label className="form-label" htmlFor="signup-password-input">
-            Password <span aria-hidden="true">*</span>
-          </Form.Label>
-          <Form.Control
-            id="signup-password-input"
-            type={showPassword ? "text" : "password"}
-            placeholder="Enter password"
-            value={password}
-            onChange={(event) => onPasswordChange(event.target.value)}
-            readOnly={loading}
-            autoComplete="new-password"
-            required
-            className="gw-input form-input"
-            aria-required="true"
-            aria-invalid={passwordErrorId ? true : undefined}
-            aria-describedby={
-              passwordErrorId
-                ? `${passwordErrorId} password-requirements`
-                : "password-requirements"
-            }
-          />
-          <PasswordRequirementsList
-            id="password-requirements"
-            requirements={passwordRequirements}
-          />
-        </Form.Group>
-        <Form.Group className="mb-3">
-          <Form.Label className="form-label" htmlFor="confirm-password-input">
-            Confirm password <span aria-hidden="true">*</span>
-          </Form.Label>
-          <Form.Control
-            id="confirm-password-input"
-            type={showPassword ? "text" : "password"}
-            placeholder="Re-enter password"
-            value={confirmPassword}
-            onChange={(event) => onConfirmPasswordChange(event.target.value)}
-            readOnly={loading}
-            autoComplete="new-password"
-            required
-            className="gw-input form-input"
-            aria-required="true"
-            aria-invalid={confirmPasswordErrorId ? true : undefined}
-            aria-describedby={confirmPasswordErrorId}
-          />
-        </Form.Group>
-        {!SINGLE_STATE && (
-        <Form.Group className="mb-3">
-          <Form.Label className="form-label" htmlFor="signup-state-select">
-            State <span className="text-muted">(optional)</span>
-          </Form.Label>
-          <Form.Select
-            id="signup-state-select"
-            value={stateCode}
-            onChange={(event) => onStateChange(event.target.value)}
-            disabled={loading}
-            autoComplete="address-level1"
-            className="gw-input form-input"
-            aria-describedby="signup-state-help"
-          >
-            <option value="">Other</option>
-            {SUPPORTED_STATES.map((s) => (
-              <option key={s.code} value={s.code}>{s.name}</option>
-            ))}
-          </Form.Select>
-          <Form.Text id="signup-state-help" muted>
-            Pick your state to see federal grants plus state-specific grants for that state.
-          </Form.Text>
-          <div aria-live="polite">
-            {stateSite && (
-              <p className="auth-state-site-note" id="signup-state-site-note">
-                {stateNameFromCode(stateSite.state)} has its own GrantWell site. Create your account there.
-              </p>
-            )}
+        {!stateSite && (
+          <>
+          <Form.Group className="mb-3">
+            <Form.Label className="form-label" htmlFor="signup-password-input">
+              Password <span aria-hidden="true">*</span>
+            </Form.Label>
+            <Form.Control
+              id="signup-password-input"
+              type={showPassword ? "text" : "password"}
+              placeholder="Enter password"
+              value={password}
+              onChange={(event) => onPasswordChange(event.target.value)}
+              readOnly={loading}
+              autoComplete="new-password"
+              required
+              className="gw-input form-input"
+              aria-required="true"
+              aria-invalid={passwordErrorId ? true : undefined}
+              aria-describedby={
+                passwordErrorId
+                  ? `${passwordErrorId} password-requirements`
+                  : "password-requirements"
+              }
+            />
+            <PasswordRequirementsList
+              id="password-requirements"
+              requirements={passwordRequirements}
+            />
+          </Form.Group>
+          <Form.Group className="mb-3">
+            <Form.Label className="form-label" htmlFor="confirm-password-input">
+              Confirm password <span aria-hidden="true">*</span>
+            </Form.Label>
+            <Form.Control
+              id="confirm-password-input"
+              type={showPassword ? "text" : "password"}
+              placeholder="Re-enter password"
+              value={confirmPassword}
+              onChange={(event) => onConfirmPasswordChange(event.target.value)}
+              readOnly={loading}
+              autoComplete="new-password"
+              required
+              className="gw-input form-input"
+              aria-required="true"
+              aria-invalid={confirmPasswordErrorId ? true : undefined}
+              aria-describedby={confirmPasswordErrorId}
+            />
+          </Form.Group>
+          <div className="login-form-options">
+            <Form.Check
+              type="checkbox"
+              id="signup-show-password-checkbox"
+              label="Show password"
+              checked={showPassword}
+              onChange={(event) => onShowPasswordChange(event.target.checked)}
+              className="show-password-checkbox"
+            />
           </div>
-        </Form.Group>
+          </>
         )}
-        <div className="login-form-options">
-          <Form.Check
-            type="checkbox"
-            id="signup-show-password-checkbox"
-            label="Show password"
-            checked={showPassword}
-            onChange={(event) => onShowPasswordChange(event.target.checked)}
-            className="show-password-checkbox"
-          />
-        </div>
         {!handoffUrl && turnstile}
         <div className="login-form-actions">
           {handoffUrl ? (
             <a href={handoffUrl} className="gw-btn gw-btn--primary btn btn-primary login-submit-button" aria-describedby="signup-state-site-note">
-              Go to GrantWell {stateNameFromCode(stateSite.state)}
+              Continue to GrantWell {stateSiteName(stateSite)}
             </a>
           ) : (
-          <Button
-            variant="primary"
-            type="submit"
-            aria-disabled={loading || undefined}
-            className="gw-btn gw-btn--primary login-submit-button"
-          >
-            {loading ? (
-              <>
-                <Spinner animation="border" size="sm" aria-hidden="true" className="me-2" />
-                Creating account...
-              </>
-            ) : (
-              "Create account"
-            )}
-          </Button>
+          <AuthSubmitButton loading={loading} label="Create account" busyLabel="Creating account..." />
           )}
         </div>
       </Form>
@@ -194,7 +179,7 @@ export default function SignUpStep({
           type="button"
           onClick={onSwitchToSignIn}
           disabled={loading}
-          className="create-account-link create-account-link--inline"
+          className="create-account-link create-account-link--inline auth-link"
         >
           Sign in
         </Button>

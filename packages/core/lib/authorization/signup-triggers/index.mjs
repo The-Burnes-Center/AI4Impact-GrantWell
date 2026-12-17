@@ -14,9 +14,12 @@ const cognitoClient = new CognitoIdentityProviderClient({
 });
 
 const SUPPORTED_STATES = JSON.parse(process.env.SUPPORTED_STATES || "[]");
-const SUPPORTED_STATE_CODES = new Set(SUPPORTED_STATES.map((s) => String(s.code).toUpperCase()));
+// Same as usStateCode in grantwell-shared; this stack doesn't attach the layer.
+const US_STATE_CODES = new Set(
+  [...JSON.parse(process.env.US_STATES || "[]"), ...SUPPORTED_STATES].map((s) => String(s.code).toUpperCase())
+);
 
-// States with their own GrantWell site: sign-up for them happens there, not here.
+// States with their own GrantWell: sign-up for them happens there, not here.
 const STATE_SITES = new Map(
   JSON.parse(process.env.STATE_SITES || "[]").map((s) => [
     String(s.state).toUpperCase(),
@@ -29,18 +32,14 @@ const BOT_CHECK_OFF = process.env.TURNSTILE_DISABLED === "true";
 // A single-state deployment's code: every user belongs to it, whatever the client sends.
 const SINGLE_STATE = String(process.env.SINGLE_STATE || "").toUpperCase();
 
+/** Pinned by LOG_MARKERS.accountSetupFailed. */
+const ACCOUNT_SETUP_FAILED = "Failed to set custom:state at confirmation";
+
 function normalizeState(clientMetadata) {
   const raw = clientMetadata?.state;
   if (typeof raw !== "string") return "";
   const upper = raw.trim().toUpperCase();
-  return SUPPORTED_STATE_CODES.has(upper) ? upper : "";
-}
-
-function rejectsUnsupportedState(clientMetadata) {
-  const raw = clientMetadata?.state;
-  if (typeof raw !== "string") return false;
-  const trimmed = raw.trim();
-  return trimmed !== "" && !SUPPORTED_STATE_CODES.has(trimmed.toUpperCase());
+  return US_STATE_CODES.has(upper) ? upper : "";
 }
 
 export const handler = async (event) => {
@@ -52,11 +51,16 @@ export const handler = async (event) => {
       );
     }
 
-    if (rejectsUnsupportedState(event.request.clientMetadata)) {
-      throw new Error("Select a supported state.");
+    const requested = normalizeState(event.request.clientMetadata);
+    if (SINGLE_STATE) {
+      if (String(event.request.clientMetadata?.state ?? "").trim() && requested !== SINGLE_STATE) {
+        throw new Error("Choose a supported state.");
+      }
+    } else if (!requested) {
+      throw new Error("Choose your state.");
     }
-    const site = STATE_SITES.get(normalizeState(event.request.clientMetadata));
-    if (site) throw new Error(`${site.name} has its own GrantWell site. Create your account at ${site.url}.`);
+    const site = STATE_SITES.get(requested);
+    if (site) throw new Error(`${site.name} has its own GrantWell. Create your account on GrantWell ${site.name} at ${new URL(site.url).host}.`);
     return event;
   }
 
@@ -72,21 +76,24 @@ export const handler = async (event) => {
   }
 
   if (event.triggerSource === "PostConfirmation_ConfirmSignUp") {
-    // ConfirmSignUp's client metadata is the client's to choose, not what PreSignUp checked.
+    // An account that was given a state or role before confirming keeps it: the client picks
+    // ConfirmSignUp's metadata, so taking it then would let an admin choose their own state.
+    const attributes = event.request.userAttributes || {};
+    if (String(attributes["custom:state"] || "").trim() || String(attributes["custom:role"] || "").trim()) {
+      return event;
+    }
     const requested = normalizeState(event.request.clientMetadata);
     const state = SINGLE_STATE || (STATE_SITES.has(requested) ? "" : requested);
-    if (!state) return event;
+    if (!state) {
+      // Logged as a failure on purpose: it trips LOG_MARKERS.accountSetupFailed, so an account left without a state alarms.
+      console.error(ACCOUNT_SETUP_FAILED, { username: event.userName, error: "no usable state was sent" });
+      return event;
+    }
 
     try {
-      await cognitoClient.send(
-        new AdminUpdateUserAttributesCommand({
-          UserPoolId: event.userPoolId,
-          Username: event.userName,
-          UserAttributes: [{ Name: "custom:state", Value: state }],
-        })
-      );
+      await setAccountState(event, state);
     } catch (error) {
-      console.error("Failed to set custom:state at confirmation", {
+      console.error(ACCOUNT_SETUP_FAILED, {
         username: event.userName,
         state,
         error: error?.message,
@@ -116,24 +123,28 @@ export const handler = async (event) => {
   return event;
 };
 
-// Users from before a deployment became single-state, or made in the console, get the state on
-// their next sign-in. Fails open: the backfill script covers anyone this misses.
+// Keeps the stored state tidy for users from before a deployment became single-state; access
+// never depends on it, since every handler reads the deployment's state there.
 async function fillInSingleState(event) {
   if (!SINGLE_STATE) return;
   const current = String(event.request.userAttributes?.["custom:state"] || "").trim().toUpperCase();
   if (current === SINGLE_STATE) return;
   try {
-    await cognitoClient.send(
-      new AdminUpdateUserAttributesCommand({
-        UserPoolId: event.userPoolId,
-        Username: event.userName,
-        UserAttributes: [{ Name: "custom:state", Value: SINGLE_STATE }],
-      })
-    );
+    await setAccountState(event, SINGLE_STATE);
   } catch (error) {
     console.error("Could not fill in custom:state at sign-in", {
       username: event.userName,
       error: error?.message,
     });
   }
+}
+
+function setAccountState(event, state) {
+  return cognitoClient.send(
+    new AdminUpdateUserAttributesCommand({
+      UserPoolId: event.userPoolId,
+      Username: event.userName,
+      UserAttributes: [{ Name: "custom:state", Value: state }],
+    })
+  );
 }

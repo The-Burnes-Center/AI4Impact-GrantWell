@@ -8,6 +8,13 @@
 
 export const INDEX_FORMAT = 1;
 export const EMBEDDING_DIM = 1024;
+
+/** The Titan text-embedding InvokeModel input for `text`, less the model id. */
+export const embeddingRequest = (text) => ({
+  contentType: "application/json",
+  accept: "application/json",
+  body: JSON.stringify({ inputText: text, dimensions: EMBEDDING_DIM, normalize: true }),
+});
 export const SEARCH_PREFIX = "_search/";
 export const POINTER_KEY = `${SEARCH_PREFIX}current.json`;
 export const BUILDS_PREFIX = `${SEARCH_PREFIX}builds/`;
@@ -105,8 +112,6 @@ export function fieldTermFrequencies(fields) {
   return { tf, length };
 }
 
-// ── int8 vectors ──
-
 export function quantize(vector) {
   let maxAbs = 0;
   for (const v of vector) maxAbs = Math.max(maxAbs, Math.abs(v));
@@ -119,8 +124,6 @@ export function quantize(vector) {
   }
   return { q, factor: norm > 0 ? 1 / Math.sqrt(norm) : 0 };
 }
-
-// ── file encode / decode ──
 
 const align8 = (n) => (n + 7) & ~7;
 
@@ -267,8 +270,6 @@ export function docVectors(index, d) {
   }
   return out;
 }
-
-// ── scoring ──
 
 export function editDistance(a, b, max = 2) {
   if (Math.abs(a.length - b.length) > max) return max + 1;

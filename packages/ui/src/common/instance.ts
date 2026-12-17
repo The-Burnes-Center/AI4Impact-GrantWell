@@ -1,5 +1,6 @@
 import { Branding, defaultBranding } from "./branding";
 import { resolveHome, type ResolvedHome } from "./home-copy";
+import { noteConditions } from "./release-notes-parse";
 
 export interface UsState {
   code: string;
@@ -18,6 +19,8 @@ export interface Seo {
 export interface StateSite {
   state: string;
   url: string;
+  /** Site-root path of the state's mark; decorative. */
+  logo?: string;
 }
 
 /** Core's ProfileForm, staged as is. */
@@ -42,6 +45,7 @@ interface StagedInstance {
   seo: Seo;
   branding: Branding;
   states: UsState[];
+  usStates?: UsState[];
   mfaDeadline?: string;
   mfaRequired?: true;
   emailDigest?: false;
@@ -63,6 +67,8 @@ const staged = Object.values(
 
 export const activeBranding: Branding = staged?.branding ?? defaultBranding;
 export const SUPPORTED_STATES: readonly UsState[] = staged?.states ?? [];
+/** Every state, DC and territory: what a user's state may be (core's lib/config/us-states.ts). */
+export const US_STATES: readonly UsState[] = staged?.usStates ?? SUPPORTED_STATES;
 /** Analytics runs on prod deployments only. */
 export const IS_PROD: boolean = staged?.stage === "prod";
 export const SEO_TITLE: string = staged?.seo?.title ?? activeBranding.appName;
@@ -86,4 +92,6 @@ export const REGIONS: readonly string[] = staged?.regions ?? [];
 export const PROFILE_FORM: ProfileForm | null = staged?.profileForm ?? null;
 /** States whose sign-up happens on their own site; empty unless the deployment lists some. */
 export const STATE_SITES: readonly StateSite[] = staged?.stateSites ?? [];
+/** What this deployment has switched on, for the conditions in RELEASE_NOTES.md. */
+export const RELEASE_NOTE_CONDITIONS = noteConditions(staged);
 export const MFA_DEADLINE: number | null = MFA_DEADLINE_ISO ? Date.parse(MFA_DEADLINE_ISO) : null;

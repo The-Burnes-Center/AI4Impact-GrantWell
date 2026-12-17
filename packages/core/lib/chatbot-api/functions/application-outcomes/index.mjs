@@ -7,7 +7,6 @@
  */
 
 import {
-  BatchGetItemCommand,
   DynamoDBClient,
   GetItemCommand,
   PutItemCommand,
@@ -15,14 +14,22 @@ import {
   ScanCommand,
   UpdateItemCommand,
 } from "@aws-sdk/client-dynamodb";
-import { CognitoIdentityProviderClient, ListUsersCommand } from "@aws-sdk/client-cognito-identity-provider";
+import { CognitoIdentityProviderClient } from "@aws-sdk/client-cognito-identity-provider";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import {
+  DEIDENTIFIED_USER_PREFIX,
   getAuthenticatedUserId,
-  getSupportedStateCodes,
+  grantDeadline,
+  httpError,
   jsonResponse,
+  listCognitoUsers,
+  parseJsonBody,
+  profileKey,
+  readGrantMetadata,
   requireAdmin,
   resolveCallerScope,
+  effectiveStateCode,
+  supportedStateCode,
 } from "grantwell-shared";
 
 const region = process.env.AWS_REGION || "us-east-1";
@@ -35,12 +42,12 @@ const NOFO_TABLE = process.env.NOFO_METADATA_TABLE_NAME;
 const ANALYTICS_TABLE = process.env.ANALYTICS_TABLE_NAME;
 const USER_POOL_ID = process.env.USER_POOL_ID;
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 export const REMIND_EVERY_MS = 60 * DAY_MS;
 export const ROLLING_FIRST_REMINDER_MS = 90 * DAY_MS;
 const MAX_AMOUNT = 1_000_000_000_000;
 const MAX_SNOOZE_IDS = 100;
-const BATCH_GET_SIZE = 100;
 const MAX_LIST_PAGES = 50;
 /** Holds when this deployment started reminding; applications last edited before then never prompt. */
 export const REMINDERS_FROM_KEY = { user_id: "#meta", session_id: "reminders_from" };
@@ -55,7 +62,6 @@ export const STATUS_FIELDS = {
 };
 
 export const handler = async (event) => {
-  if (event.requestContext?.http?.method === "OPTIONS") return jsonResponse(200, {});
   try {
     const route = event.routeKey || "";
     if (route === "GET /admin/application-outcomes") return await adminList(event);
@@ -70,11 +76,12 @@ export const handler = async (event) => {
       return jsonResponse(200, { due: await dueApplications(userId, Date.now()) });
     }
     if (route === "POST /application-outcomes/snooze") {
-      return await snooze(userId, parseBody(event.body));
+      return await snooze(userId, parseJsonBody(event.body, { strict: true }));
     }
     if (route === "PUT /application-outcomes/{sessionId}") {
       const sessionId = decodeURIComponent(event.pathParameters?.sessionId || "");
-      return await recordOutcome(userId, callerState(event), sessionId, parseBody(event.body));
+      const state = effectiveStateCode(event.requestContext?.authorizer?.jwt?.claims?.["custom:state"]);
+      return await recordOutcome(userId, state, sessionId, parseJsonBody(event.body, { strict: true }));
     }
     return jsonResponse(404, { message: "Not found" });
   } catch (error) {
@@ -85,27 +92,6 @@ export const handler = async (event) => {
 
 /** Grant folder names end in "/", and application titles made from them inherit it. */
 const displayName = (text) => String(text || "").replace(/\/+$/, "");
-
-function badRequest(message) {
-  const error = new Error(message);
-  error.statusCode = 400;
-  return error;
-}
-
-function parseBody(body) {
-  if (!body) return {};
-  try {
-    return JSON.parse(body);
-  } catch {
-    throw badRequest("Body is not JSON");
-  }
-}
-
-// Single-state deployments give every user the state at sign-in, so the claim is enough there too.
-function callerState(event) {
-  const state = String(event.requestContext?.authorizer?.jwt?.claims?.["custom:state"] || "").trim().toUpperCase();
-  return getSupportedStateCodes().has(state) ? state : "";
-}
 
 async function queryAll(input) {
   const items = [];
@@ -137,8 +123,6 @@ function toClient(row) {
   };
 }
 
-// --- Recording an outcome -------------------------------------------------------------------
-
 function isPastOrToday(isoDate, now) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return false;
   const t = Date.parse(`${isoDate}T00:00:00Z`);
@@ -149,18 +133,18 @@ function isPastOrToday(isoDate, now) {
 export function validateOutcome(body, now = Date.now()) {
   const status = String(body.status || "");
   const needed = STATUS_FIELDS[status];
-  if (!needed) throw badRequest(`status must be one of ${Object.keys(STATUS_FIELDS).join(", ")}`);
+  if (!needed) throw httpError(400, `status must be one of ${Object.keys(STATUS_FIELDS).join(", ")}`);
   const outcome = { status };
   for (const [field, label] of [["submittedDate", "Date submitted"], ["decisionDate", "Decision date"]]) {
     if (!needed.includes(field)) continue;
     const value = String(body[field] || "");
-    if (!isPastOrToday(value, now)) throw badRequest(`${label} must be a date (YYYY-MM-DD) no later than today`);
+    if (!isPastOrToday(value, now)) throw httpError(400, `${label} must be a date (YYYY-MM-DD) no later than today`);
     outcome[field] = value;
   }
   if (needed.includes("amountAwarded")) {
     const amount = body.amountAwarded;
     if (!Number.isInteger(amount) || amount < 0 || amount > MAX_AMOUNT) {
-      throw badRequest("Amount awarded must be a whole number of dollars");
+      throw httpError(400, "Amount awarded must be a whole number of dollars");
     }
     outcome.amountAwarded = amount;
   }
@@ -175,7 +159,7 @@ async function getItem(TableName, key, ProjectionExpression, ExpressionAttribute
 }
 
 async function recordOutcome(userId, state, sessionId, body) {
-  if (!sessionId) throw badRequest("sessionId is required");
+  if (!sessionId) throw httpError(400, "sessionId is required");
   const outcome = validateOutcome(body);
   const draft = await getItem(
     DRAFT_TABLE,
@@ -185,7 +169,7 @@ async function recordOutcome(userId, state, sessionId, body) {
   if (!draft) return jsonResponse(404, { message: "Application not found" });
   const [existing, profile] = await Promise.all([
     getItem(OUTCOME_TABLE, { user_id: userId, session_id: sessionId }, "created_at"),
-    getItem(ANALYTICS_TABLE, { pk: `USER#${userId}`, sk: "PROFILE" }, "organization, #rg", { "#rg": "region" }),
+    getItem(ANALYTICS_TABLE, profileKey(userId), "organization, #rg", { "#rg": "region" }),
   ]);
   const now = new Date();
   const row = {
@@ -212,7 +196,7 @@ async function recordOutcome(userId, state, sessionId, body) {
 
 async function snooze(userId, body) {
   const ids = Array.isArray(body.sessionIds) ? [...new Set(body.sessionIds.map(String).filter(Boolean))] : [];
-  if (ids.length === 0 || ids.length > MAX_SNOOZE_IDS) throw badRequest(`sessionIds must list 1 to ${MAX_SNOOZE_IDS} applications`);
+  if (ids.length === 0 || ids.length > MAX_SNOOZE_IDS) throw httpError(400, `sessionIds must list 1 to ${MAX_SNOOZE_IDS} applications`);
   const until = new Date(Date.now() + REMIND_EVERY_MS).toISOString();
   for (const sessionId of ids) {
     await dynamo.send(
@@ -226,8 +210,6 @@ async function snooze(userId, body) {
   }
   return jsonResponse(200, { snoozedUntil: until });
 }
-
-// --- Reminders ------------------------------------------------------------------------------
 
 let remindersFrom;
 
@@ -257,47 +239,38 @@ function hasProjectBasics(draft) {
   return Boolean(basics && typeof basics === "object" && Object.values(basics).some((v) => String(v ?? "").trim()));
 }
 
-/** End of the deadline day in UTC, as the auto-archiver reads it; null for rolling or unknown deadlines. */
-export function deadlineMs(nofo) {
-  if (!nofo || String(nofo.is_rolling) === "true" || !nofo.expiration_date) return null;
-  const raw = String(nofo.expiration_date);
-  const t = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? Date.parse(`${raw}T23:59:59Z`) : Date.parse(raw);
-  return Number.isFinite(t) ? t : null;
+const easternDate = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/New_York",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+/** Midnight Eastern after the grant's deadline day; null for rolling or unknown deadlines. */
+export function deadlinePassedMs(nofo) {
+  const { deadline } = grantDeadline(nofo);
+  if (!deadline) return null;
+  const [y, m, d] = deadline.split("-").map(Number);
+  for (const utcHour of [4, 5]) {
+    const t = Date.UTC(y, m - 1, d + 1, utcHour);
+    if (easternDate.format(t) !== deadline && easternDate.format(t - HOUR_MS) === deadline) return t;
+  }
+  return null;
 }
 
 /**
  * When an application is next due for the reminder, or null when it never is again: the deadline
- * has to pass first (rolling grants: 90 days after the last edit), and a snooze or a "submitted"
- * answer pushes it out. Any other outcome is final.
+ * has to pass first (rolling or undated grants: 90 days after the last edit), and a snooze or a
+ * "submitted" answer pushes it out. Any other outcome is final. A grant without a metadata row
+ * (deleted, or its read failed) is never due: that is not the same as rolling.
  */
 export function dueAtMs(draft, nofo, outcome) {
+  if (!nofo) return null;
   if (outcome?.status && outcome.status !== "submitted") return null;
-  const first = deadlineMs(nofo) ?? Date.parse(draft.last_modified) + ROLLING_FIRST_REMINDER_MS;
+  const first = deadlinePassedMs(nofo) ?? Date.parse(draft.last_modified) + ROLLING_FIRST_REMINDER_MS;
   if (!Number.isFinite(first)) return null;
   const next = outcome?.next_reminder_at ? Date.parse(outcome.next_reminder_at) : NaN;
   return Number.isFinite(next) ? Math.max(first, next) : first;
-}
-
-async function batchGetNofos(names) {
-  const byName = new Map();
-  for (let i = 0; i < names.length; i += BATCH_GET_SIZE) {
-    let keys = names.slice(i, i + BATCH_GET_SIZE).map((n) => marshall({ nofo_name: n }));
-    for (let attempt = 0; keys.length && attempt < 5; attempt += 1) {
-      const res = await dynamo.send(
-        new BatchGetItemCommand({
-          RequestItems: {
-            [NOFO_TABLE]: { Keys: keys, ProjectionExpression: "nofo_name, expiration_date, is_rolling" },
-          },
-        })
-      );
-      for (const raw of res.Responses?.[NOFO_TABLE] || []) {
-        const item = unmarshall(raw);
-        byName.set(item.nofo_name, item);
-      }
-      keys = res.UnprocessedKeys?.[NOFO_TABLE]?.Keys || [];
-    }
-  }
-  return byName;
 }
 
 async function dueApplications(userId, now) {
@@ -313,7 +286,7 @@ async function dueApplications(userId, now) {
   const from = await remindersFromMs();
   const withBasics = drafts.filter((d) => hasProjectBasics(d) && Date.parse(d.last_modified) >= from);
   const outcomeBySession = new Map(outcomes.map((o) => [o.session_id, o]));
-  const nofos = await batchGetNofos([...new Set(withBasics.map((d) => d.document_identifier).filter(Boolean))]);
+  const nofos = await readGrantMetadata(dynamo, NOFO_TABLE, withBasics.map((d) => d.document_identifier));
   return withBasics
     .map((draft) => {
       const nofo = nofos.get(draft.document_identifier);
@@ -326,13 +299,11 @@ async function dueApplications(userId, now) {
       sessionId: draft.session_id,
       title: displayName(draft.title),
       grant: displayName(draft.document_identifier),
-      deadline: deadlineMs(nofo) === null ? null : String(nofo.expiration_date),
+      deadline: grantDeadline(nofo).deadline,
       status: outcome?.status ?? null,
       submittedDate: outcome?.submitted_date ?? null,
     }));
 }
-
-// --- Admin ----------------------------------------------------------------------------------
 
 async function scanOutcomes() {
   const rows = [];
@@ -347,18 +318,12 @@ async function scanOutcomes() {
 
 async function emailsBySub() {
   const emails = new Map();
-  let PaginationToken;
-  let pages = 0;
-  do {
-    const page = await cognito.send(new ListUsersCommand({ UserPoolId: USER_POOL_ID, Limit: 60, PaginationToken }));
-    for (const user of page.Users || []) {
-      const attrs = Object.fromEntries((user.Attributes || []).map((a) => [a.Name, a.Value || ""]));
-      if (attrs.sub) emails.set(attrs.sub, String(attrs.email || "").toLowerCase());
-    }
-    PaginationToken = page.PaginationToken;
-    pages += 1;
-  } while (PaginationToken && pages < MAX_LIST_PAGES);
-  if (PaginationToken) console.warn(`ListUsers hit the ${MAX_LIST_PAGES}-page cap; some emails are blank.`);
+  const { users, truncated } = await listCognitoUsers(cognito, USER_POOL_ID, { maxPages: MAX_LIST_PAGES });
+  for (const user of users) {
+    const attrs = Object.fromEntries((user.Attributes || []).map((a) => [a.Name, a.Value || ""]));
+    if (attrs.sub) emails.set(attrs.sub, String(attrs.email || "").toLowerCase());
+  }
+  if (truncated) console.warn(`ListUsers hit the ${MAX_LIST_PAGES}-page cap; some emails are blank.`);
   return emails;
 }
 
@@ -366,17 +331,15 @@ async function adminList(event) {
   const forbidden = requireAdmin(event);
   if (forbidden) return forbidden;
   const scope = resolveCallerScope(event);
-  if (scope.role === "unscopedAdmin") return jsonResponse(403, { error: "Forbidden: no state assigned" });
-  const requested = String(event.queryStringParameters?.state || "").trim().toUpperCase();
   const stateFilter =
-    scope.role === "stateAdmin" ? scope.state : getSupportedStateCodes().has(requested) ? requested : null;
+    scope.role === "stateAdmin" ? scope.state : supportedStateCode(event.queryStringParameters?.state) || null;
 
   const [rows, emails] = await Promise.all([scanOutcomes(), emailsBySub()]);
   const outcomes = rows
     .filter((r) => !stateFilter || r.state === stateFilter)
     .map((r) => ({
-      email: r.user_id.startsWith("deleted#") ? "" : emails.get(r.user_id) || "",
-      deleted: r.user_id.startsWith("deleted#"),
+      email: r.user_id.startsWith(DEIDENTIFIED_USER_PREFIX) ? "" : emails.get(r.user_id) || "",
+      deleted: r.user_id.startsWith(DEIDENTIFIED_USER_PREFIX),
       organization: r.organization || "",
       region: r.region || "",
       state: r.state || "",

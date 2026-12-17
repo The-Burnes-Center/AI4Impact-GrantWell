@@ -110,19 +110,32 @@ describe("validateOutcome", () => {
 describe("dueAtMs", () => {
   const draft = { last_modified: "2026-06-01T00:00:00Z" };
 
-  it("waits for the end of the deadline day, then every snooze or 'submitted' answer", async () => {
+  it("waits for the end of the deadline day in Eastern time, then every snooze or 'submitted' answer", async () => {
     const { dueAtMs } = await load();
     const nofo = { expiration_date: "2026-09-30", is_rolling: "false" };
-    expect(dueAtMs(draft, nofo, undefined)).toBe(Date.parse("2026-09-30T23:59:59Z"));
+    expect(dueAtMs(draft, nofo, undefined)).toBe(Date.parse("2026-10-01T04:00:00Z"));
     expect(dueAtMs(draft, nofo, { status: "submitted", next_reminder_at: "2026-12-01T00:00:00Z" })).toBe(Date.parse("2026-12-01T00:00:00Z"));
-    expect(dueAtMs(draft, nofo, { next_reminder_at: "2026-08-01T00:00:00Z" })).toBe(Date.parse("2026-09-30T23:59:59Z"));
+    expect(dueAtMs(draft, nofo, { next_reminder_at: "2026-08-01T00:00:00Z" })).toBe(Date.parse("2026-10-01T04:00:00Z"));
   });
 
-  it("uses 90 days after the last edit for rolling grants and grants no longer listed", async () => {
+  it("ends the deadline day at Eastern midnight in standard time too, ignoring a stored time part", async () => {
+    const { dueAtMs } = await load();
+    expect(dueAtMs(draft, { expiration_date: "2026-12-15" }, undefined)).toBe(Date.parse("2026-12-16T05:00:00Z"));
+    expect(dueAtMs(draft, { expiration_date: "2026-12-15T23:59:59Z" }, undefined)).toBe(Date.parse("2026-12-16T05:00:00Z"));
+  });
+
+  it("uses 90 days after the last edit for rolling grants and grants with no usable deadline", async () => {
     const { dueAtMs } = await load();
     const expected = Date.parse(draft.last_modified) + 90 * DAY;
     expect(dueAtMs(draft, { expiration_date: "2026-09-30", is_rolling: "true" }, undefined)).toBe(expected);
-    expect(dueAtMs(draft, undefined, undefined)).toBe(expected);
+    expect(dueAtMs(draft, { expiration_date: "2026-09-30", is_rolling: true }, undefined)).toBe(expected);
+    expect(dueAtMs(draft, { expiration_date: "" }, undefined)).toBe(expected);
+  });
+
+  it("never reminds for a grant with no metadata row", async () => {
+    const { dueAtMs } = await load();
+    expect(dueAtMs(draft, undefined, undefined)).toBeNull();
+    expect(dueAtMs(draft, undefined, { status: "submitted", next_reminder_at: "2026-08-01T00:00:00Z" })).toBeNull();
   });
 
   it("never reminds again after a final outcome", async () => {
@@ -180,6 +193,43 @@ describe("user routes", () => {
     const { body } = await call(handler, event("GET /application-outcomes/due"));
     expect(body.due.map((d: any) => d.sessionId)).toEqual(["b", "a"]);
     expect(body.due[0]).toEqual({ sessionId: "b", title: "B", grant: "Early grant", deadline: "2026-08-01", status: null, submittedDate: null });
+  });
+
+  it("skips applications whose grant has no metadata row or couldn't be read", async () => {
+    const drafts = [
+      { user_id: "sub-1", session_id: "gone", title: "Gone", document_identifier: "Deleted grant", project_basics: basics, last_modified: "2026-06-20T00:00:00Z" },
+      { user_id: "sub-1", session_id: "roll", title: "Roll", document_identifier: "Rolling grant", project_basics: basics, last_modified: "2026-06-20T00:00:00Z" },
+    ];
+    const tables = () => ({
+      drafts,
+      nofos: [{ nofo_name: "Rolling grant", is_rolling: "true" }],
+      outcomes: [{ user_id: "#meta", session_id: "reminders_from", started_at: "2026-06-01T00:00:00Z" }],
+    });
+    const first = await load();
+    serve(tables());
+    expect((await call(first.handler, event("GET /application-outcomes/due"))).body.due.map((d: any) => d.sessionId)).toEqual(["roll"]);
+
+    const failing = await load();
+    serve(tables());
+    ddb.on(BatchGetItemCommand).rejects(new Error("throttled"));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect((await call(failing.handler, event("GET /application-outcomes/due"))).body.due).toEqual([]);
+  });
+
+  it("reminds the morning after the deadline day ends in Eastern time, not at UTC midnight", async () => {
+    const tables = {
+      drafts: [{ user_id: "sub-1", session_id: "a", title: "A", document_identifier: "Grant", project_basics: basics, last_modified: "2026-10-20T00:00:00Z" }],
+      nofos: [{ nofo_name: "Grant", expiration_date: "2026-10-26" }],
+      outcomes: [{ user_id: "#meta", session_id: "reminders_from", started_at: "2026-10-01T00:00:00Z" }],
+    };
+    vi.setSystemTime(Date.parse("2026-10-27T03:30:00Z"));
+    const before = await load();
+    serve(tables);
+    expect((await call(before.handler, event("GET /application-outcomes/due"))).body.due).toEqual([]);
+    vi.setSystemTime(Date.parse("2026-10-27T04:00:00Z"));
+    const after = await load();
+    serve(tables);
+    expect((await call(after.handler, event("GET /application-outcomes/due"))).body.due.map((d: any) => d.sessionId)).toEqual(["a"]);
   });
 
   it("records an outcome with snapshots of the application and profile", async () => {
@@ -274,7 +324,7 @@ describe("GET /admin/application-outcomes", () => {
     serve({ outcomes });
     const stateAdmin = await call(handler, event("GET /admin/application-outcomes", { ...admin("Admin", "CO"), query: { state: "MA" } }));
     expect(stateAdmin.body.outcomes.map((o: any) => o.grant)).toEqual(["G1", "G3"]);
-    const platform = await call(handler, event("GET /admin/application-outcomes", { ...admin("PlatformAdmin"), query: { state: "MA" } }));
-    expect(platform.body.outcomes.map((o: any) => o.grant)).toEqual(["G2"]);
+    const moderator = await call(handler, event("GET /admin/application-outcomes", { ...admin("Moderator"), query: { state: "MA" } }));
+    expect(moderator.body.outcomes.map((o: any) => o.grant)).toEqual(["G2"]);
   });
 });

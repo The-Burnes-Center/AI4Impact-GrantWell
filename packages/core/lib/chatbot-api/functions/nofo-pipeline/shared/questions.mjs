@@ -1,8 +1,8 @@
-import { invokeStructuredOutput } from "./bedrock.mjs";
-import { validateQuestions, SUMMARY_ARRAY_FIELDS } from "./json.mjs";
+import { invokeStructuredOutput } from "grantwell-shared";
+import { validateQuestions, SUMMARY_ARRAY_FIELDS } from "./summary.mjs";
 import { QUESTIONS_SCHEMA } from "./schemas.mjs";
 
-export const QUESTION_GENERATION_PROMPT = `<role>
+const QUESTION_GENERATION_PROMPT = `<role>
 You are a grant proposal strategist. Analyze the NOFO summary and generate 5-15 strategic questions (ideally 8-10) to guide an applicant through developing a competitive grant proposal.
 </role>
 
@@ -20,7 +20,7 @@ You are a grant proposal strategist. Analyze the NOFO summary and generate 5-15 
 Number the questions from 1, in the order an applicant should answer them.
 </output>`;
 
-export const DOCUMENT_SAMPLE_CHARS = 30000;
+const DOCUMENT_SAMPLE_CHARS = 30000;
 
 export function hasQuestions(questionsData) {
   return Array.isArray(questionsData?.questions) && questionsData.questions.length > 0;

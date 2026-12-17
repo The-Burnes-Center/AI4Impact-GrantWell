@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { useApiClient } from "./use-api-client";
 import type { CurrentFeatureRolloutAccess } from "../common/types/feature-rollout";
+import { STORAGE_KEYS } from "../common/storage-keys";
 
-const CACHE_KEY = "featureRolloutAccess";
+const CACHE_KEY = STORAGE_KEYS.featureRolloutAccess;
 
 function readCache(): CurrentFeatureRolloutAccess | null {
   try {
@@ -22,6 +23,7 @@ function writeCache(access: CurrentFeatureRolloutAccess | null): void {
       sessionStorage.removeItem(CACHE_KEY);
     }
   } catch {
+    /* storage unavailable */
   }
 }
 
@@ -58,5 +60,3 @@ export function useFeatureRolloutAccess(): {
 
   return { access, loading, refresh };
 }
-
-export default useFeatureRolloutAccess;

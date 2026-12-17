@@ -1,20 +1,3 @@
-/**
- * LoadingSpinner Component
- * 
- * A reusable loading spinner with size variants.
- * Includes proper accessibility attributes for screen readers.
- * 
- * @example
- * // Default medium spinner
- * <LoadingSpinner />
- * 
- * // Small spinner with custom message
- * <LoadingSpinner size="sm" message="Loading data..." />
- * 
- * // Large spinner
- * <LoadingSpinner size="lg" />
- */
-
 import React from "react";
 import { LiveStatus } from "../common/LiveStatus";
 import { colors } from "./styles";
@@ -70,28 +53,20 @@ const LoadingSpinner: React.FC<LoadingSpinnerProps> = ({
     border: `${border}px solid ${colors.borderLight}`,
     borderTopColor: color,
     borderRadius: "50%",
-    animation: "spin 0.8s linear infinite",
+    animation: "gw-spin 0.8s linear infinite",
   };
 
   return (
-    <>
-      {/* Outside the live region: CSS text inside one gets read out with the message. */}
-      <style>{`
-        @keyframes spin {
-          to { transform: rotate(360deg); }
-        }
-      `}</style>
-      <div style={containerStyle}>
-        <div style={spinnerStyle} aria-hidden="true" />
-        {/* The visible copy is hidden from screen readers; the status below reads it once, after it mounts. */}
-        {showMessage && (
-          <span aria-hidden="true" style={{ fontSize: size === "sm" ? "12px" : "14px", color: colors.textSecondary }}>
-            {message}
-          </span>
-        )}
-        <LiveStatus className="visually-hidden">{message}</LiveStatus>
-      </div>
-    </>
+    <div style={containerStyle}>
+      <div style={spinnerStyle} aria-hidden="true" />
+      {/* The visible copy is hidden from screen readers; the status below reads it once, after it mounts. */}
+      {showMessage && (
+        <span aria-hidden="true" style={{ fontSize: size === "sm" ? "12px" : "14px", color: colors.textSecondary }}>
+          {message}
+        </span>
+      )}
+      <LiveStatus className="visually-hidden">{message}</LiveStatus>
+    </div>
   );
 };
 

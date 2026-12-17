@@ -9,9 +9,9 @@
 import { ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { DynamoDBClient, QueryCommand } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { extractUserId } from '../shared/auth.mjs';
-import { success, unauthorized, serverError } from '../shared/response.mjs';
-import { getS3Client, getBucketName } from '../shared/s3.mjs';
+import { jsonResponse } from 'grantwell-shared';
+import { documentOwnerId } from '../shared/auth.mjs';
+import { getS3Client, userDocumentsBucket } from '../shared/s3.mjs';
 
 // A library this large is far past anything the UI can show; stop rather than run the Lambda long.
 const MAX_OBJECTS = 5000;
@@ -63,8 +63,8 @@ async function documentTypes(userId) {
 
 export const handler = async (event) => {
   try {
-    const userId = extractUserId(event);
-    if (!userId) return unauthorized();
+    const userId = documentOwnerId(event);
+    if (!userId) return jsonResponse(401, { message: 'User not authenticated' });
 
     const prefix = `${userId}/`;
     const typesRead = documentTypes(userId);
@@ -72,7 +72,7 @@ export const handler = async (event) => {
     let ContinuationToken;
     do {
       const page = await getS3Client().send(
-        new ListObjectsV2Command({ Bucket: getBucketName(), Prefix: prefix, ContinuationToken })
+        new ListObjectsV2Command({ Bucket: userDocumentsBucket(), Prefix: prefix, ContinuationToken })
       );
       for (const object of page.Contents || []) {
         if (object.Key.endsWith('/') || object.Key.endsWith('.metadata.json')) continue;
@@ -83,11 +83,11 @@ export const handler = async (event) => {
 
     const types = await typesRead;
     const documents = objects.map((object) => describeDocument(userId, object, types));
-    console.log('Listed documents', { bucket: getBucketName(), prefix, count: documents.length });
+    console.log('Listed documents', { bucket: userDocumentsBucket(), prefix, count: documents.length });
 
-    return success({ documents });
+    return jsonResponse(200, { documents });
   } catch (e) {
     console.error('Error listing documents:', e.message);
-    return serverError('Unable to list documents');
+    return jsonResponse(500, { message: 'Unable to list documents' });
   }
 };

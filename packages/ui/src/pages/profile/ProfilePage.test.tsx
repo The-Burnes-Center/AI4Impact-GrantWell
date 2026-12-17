@@ -9,7 +9,6 @@ import { NavigationProvider } from "../../components/navigation/NavigationProvid
 import { useNavigationChrome } from "../../components/navigation/navigation-context";
 import { GRANT_CATEGORIES } from "../../common/types/nofo";
 
-vi.mock("../../components/navigation/UnifiedNavigation", () => ({ default: (): null => null }));
 
 const PREFS = "GET /notification-prefs";
 const SAVE_PREFS = "PUT /notification-prefs";

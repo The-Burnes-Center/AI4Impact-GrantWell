@@ -5,8 +5,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { requirementKey, REQUIREMENT_CITATIONS_FILE } from "grantwell-shared";
-import { invokeBedrockWithRetry } from "./bedrock.mjs";
+import { invokeModelJson, requirementKey, REQUIREMENT_CITATIONS_FILE } from "grantwell-shared";
 import { pageAt } from "../extract-text/page-map.mjs";
 
 export const CITATIONS_FILE = REQUIREMENT_CITATIONS_FILE;
@@ -42,7 +41,7 @@ export function requirementItems(summary) {
 
 export const itemsHash = (items) => sha(items.map((i) => i.key).join(","));
 
-const oneLine = (s) => s.replace(/\s+/g, " ").trim();
+export const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 
 export function citationPrompt(items) {
   const list = items.map((i) => `[${i.id}] ${oneLine(i.item)}: ${oneLine(i.description)}`).join("\n");
@@ -153,13 +152,7 @@ async function citeBatch(nofoName, rawText, items, modelId) {
       },
     ],
   };
-  const response = await invokeBedrockWithRetry({
-    modelId,
-    contentType: "application/json",
-    accept: "application/json",
-    body: JSON.stringify(body),
-  });
-  const parsed = JSON.parse(new TextDecoder().decode(response.body));
+  const parsed = await invokeModelJson(modelId, body);
   if (parsed.stop_reason === "refusal") throw new Error(`Haiku declined to cite ${nofoName} (${parsed.stop_details?.category ?? "no category"})`);
   if (parsed.stop_reason === "max_tokens") console.warn(`Citations for ${nofoName} were cut off; keeping the items cited so far`);
   return citationsById(parsed.content);

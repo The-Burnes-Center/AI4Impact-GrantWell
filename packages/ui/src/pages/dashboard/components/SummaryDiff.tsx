@@ -1,24 +1,11 @@
 import React from "react";
-
-interface SummaryField {
-  item: string;
-  description: string;
-  confidence?: string;
-  removed?: boolean;
-}
+import { SUMMARY_SECTIONS, type SummaryField } from "./section-labels";
 
 interface SummaryDiffProps {
   original: Record<string, unknown>;
   edited: Record<string, unknown>;
   headingLevel?: 3 | 4;
 }
-
-const ARRAY_FIELDS = [
-  { key: "EligibilityCriteria", label: "Eligibility criteria" },
-  { key: "RequiredDocuments", label: "Required documents" },
-  { key: "ProjectNarrativeSections", label: "Project narrative sections" },
-  { key: "KeyDeadlines", label: "Key deadlines" },
-] as const;
 
 const SummaryDiff: React.FC<SummaryDiffProps> = ({ original, edited, headingLevel = 3 }) => {
   const Heading = `h${headingLevel}` as const;
@@ -114,7 +101,7 @@ const SummaryDiff: React.FC<SummaryDiffProps> = ({ original, edited, headingLeve
       {renderScalarDiff("Grant name", "GrantName")}
       {renderScalarDiff("Agency", "Agency")}
       {renderScalarDiff("Category", "Category")}
-      {ARRAY_FIELDS.map(({ key, label }) => renderArrayDiff(label, key))}
+      {SUMMARY_SECTIONS.map(({ key, label }) => renderArrayDiff(label, key))}
     </div>
   );
 };

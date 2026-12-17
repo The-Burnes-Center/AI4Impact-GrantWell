@@ -1,17 +1,3 @@
-export interface ChatBotConfiguration {
-  conversationStyle: string;
-  model: string;
-  temperature: number;
-  maxTokens: number;
-  topP: number;
-  stopSequences?: string[];
-  anthropicVersion?: string;
-}
-
-export interface ChatInputState {
-  value: string;
-}
-
 export enum ChatBotMessageType {
   Human = "Human",
   AI = "AI",

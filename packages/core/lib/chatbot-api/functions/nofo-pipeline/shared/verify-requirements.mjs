@@ -5,9 +5,8 @@
  * checks. Nothing is ever dropped: an item the rewrite says to remove stays, and stays failing.
  */
 
-import { sourceKeys, unsupportedFacts } from "grantwell-shared";
-import { invokeBedrockWithRetry, toStrictSchema } from "./bedrock.mjs";
-import { citeItems, citationsFile, quotesOf, requirementItems, MAX_TEXT_CHARS } from "./cite.mjs";
+import { invokeModelJson, sourceKeys, toStrictSchema, unsupportedFacts } from "grantwell-shared";
+import { citeItems, citationsFile, oneLine, quotesOf, requirementItems, MAX_TEXT_CHARS } from "./cite.mjs";
 
 const MEANING_BATCH = 40;
 const ITEM_MAX_CHARS = 200;
@@ -36,7 +35,6 @@ const clip = (s, n) => {
   const text = String(s ?? "").replace(/\s+/g, " ").trim();
   return text.length > n ? `${text.slice(0, n - 1).trimEnd()}…` : text;
 };
-const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 const listOf = (values) => (values.length === 1 ? values[0] : `${values.slice(0, -1).join(", ")} or ${values.at(-1)}`);
 
 export function meaningPrompt(batch) {
@@ -55,27 +53,21 @@ ${blocks}`;
 // thinking "between_tools" here, which invokeStructuredOutput doesn't send.
 async function judgeMeaning(batch, rawText) {
   const maxTokens = Math.min(32000, 4000 + batch.length * 400);
-  const response = await invokeBedrockWithRetry({
-    modelId: process.env.SONNET_MODEL_ID,
-    contentType: "application/json",
-    accept: "application/json",
-    body: JSON.stringify({
-      anthropic_version: "bedrock-2023-05-31",
-      max_tokens: maxTokens,
-      thinking: { type: "between_tools" },
-      output_config: { effort: "medium", format: { type: "json_schema", schema: toStrictSchema(MEANING_SCHEMA) } },
-      messages: [
-        {
-          role: "user",
-          content: [
-            { type: "text", text: `<grant_text>\n${rawText}\n</grant_text>`, cache_control: { type: "ephemeral" } },
-            { type: "text", text: meaningPrompt(batch) },
-          ],
-        },
-      ],
-    }),
+  const parsed = await invokeModelJson(process.env.SONNET_MODEL_ID, {
+    anthropic_version: "bedrock-2023-05-31",
+    max_tokens: maxTokens,
+    thinking: { type: "between_tools" },
+    output_config: { effort: "medium", format: { type: "json_schema", schema: toStrictSchema(MEANING_SCHEMA) } },
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: `<grant_text>\n${rawText}\n</grant_text>`, cache_control: { type: "ephemeral" } },
+          { type: "text", text: meaningPrompt(batch) },
+        ],
+      },
+    ],
   });
-  const parsed = JSON.parse(new TextDecoder().decode(response.body));
   if (parsed.stop_reason === "refusal") throw new Error(`The meaning check was declined (${parsed.stop_details?.category ?? "no category"})`);
   if (parsed.stop_reason === "max_tokens") throw new Error(`Meaning check was cut off at max_tokens=${maxTokens}`);
   const text = parsed.content?.find((b) => b.type === "text")?.text;
@@ -179,13 +171,7 @@ async function rewriteItems(nofoName, rawText, failing, deadline, effort = "medi
       },
     ],
   };
-  const response = await invokeBedrockWithRetry({
-    modelId: process.env.SONNET_MODEL_ID,
-    contentType: "application/json",
-    accept: "application/json",
-    body: JSON.stringify(body),
-  });
-  const parsed = JSON.parse(new TextDecoder().decode(response.body));
+  const parsed = await invokeModelJson(process.env.SONNET_MODEL_ID, body);
   if (parsed.stop_reason === "refusal") {
     console.warn(`Sonnet declined to rewrite items for ${nofoName} (${parsed.stop_details?.category ?? "no category"}); they stay as they are`);
     return new Map();

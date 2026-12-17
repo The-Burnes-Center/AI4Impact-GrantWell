@@ -350,50 +350,6 @@
   text-align: center;
 }
 
-/* Info Banner */
-.info-banner {
-  padding: 20px;
-  margin-block-end: 0;
-  width: 100vw;
-  position: relative;
-  left: 50%;
-  right: 50%;
-  margin-left: -50vw;
-  margin-right: -50vw;
-  margin-top: 0;
-  margin-bottom: 0;
-}
-
-.info-banner__content {
-  display: flex;
-  justify-content: space-between;
-  max-width: 900px;
-  align-items: center;
-  margin: 0 auto;
-  flex-direction: row;
-  gap: 30px;
-  margin-top: 15px;
-}
-
-.info-banner__text-container {
-  display: flex;
-  justify-content: center;
-  flex-direction: column;
-}
-
-.info-banner__learn-more {
-  text-decoration: underline;
-  font-size: 14px;
-  margin-top: 8px;
-  display: inline-block;
-  cursor: pointer;
-}
-
-.info-banner__learn-more:focus-visible {
-  outline: var(--gw-focus-width) solid var(--gw-color-focus);
-  outline-offset: var(--gw-focus-offset);
-}
-
 /* Feedback Form */
 .feedback-form-container {
   background-color: var(--mk-white);

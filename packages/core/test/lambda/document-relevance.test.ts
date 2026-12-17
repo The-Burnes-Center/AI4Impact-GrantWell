@@ -12,14 +12,14 @@ import { GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, S3Client } f
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { LOG_MARKERS } from "../../lib/monitoring/monitoring-stack";
-import { loadSupportingDocuments } from "../../lib/chatbot-api/functions/websocket-chat/supporting-documents.mjs";
 import {
   RELEVANCE_SYSTEM,
   docSortKey,
+  loadSupportingDocuments,
   relevanceGate,
   relevanceRequest,
   relevanceSortKey,
-} from "../../lib/chatbot-api/functions/websocket-chat/document-relevance.mjs";
+} from "grantwell-shared";
 
 const s3 = mockClient(S3Client);
 const ddb = mockClient(DynamoDBClient);
@@ -308,6 +308,7 @@ describe("the document safeguards API", () => {
     vi.stubEnv("DOC_CHECK_MODEL_ID", "haiku-profile");
     vi.stubEnv("ARTIFACTS_BUCKET", "grant-artifacts");
     vi.stubEnv("SUPPORTED_STATES", JSON.stringify([{ code: "MA", name: "Massachusetts" }, { code: "CO", name: "Colorado" }]));
+    vi.resetModules();
     ({ handler } = await import("../../lib/chatbot-api/functions/knowledge-management/document-safeguards/index.mjs"));
   });
 

@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { ReviewDetail, ReviewItem } from "../../../common/types/processing-review";
 import { json, stubFetch, type RouteRequest } from "../../../test/fetch-routes";
 import { renderApp, testApiClient } from "../../../test/render";
+import { stubMatchMedia } from "../../../test/stub-match-media";
+import { CARD_LIST_QUERY } from "../../../hooks/use-media-query";
 import ProcessingReviewTab from "./ProcessingReviewTab";
 
 const REVIEWS = "GET /admin/processing-reviews";
@@ -101,6 +103,15 @@ describe("ProcessingReviewTab", () => {
     expect(await screen.findByText("Missing: funding restrictions, SAM registration")).toBeInTheDocument();
   });
 
+  it.each([
+    ["html-conversion", "HTML conversion failed"],
+    ["scraper-dlq", "Scraper failure"],
+  ] as const)("labels a %s review %s", async (source, label) => {
+    renderTab(json({ reviews: [review("Converted Grant", "failed", { source })], expiredOpenCount: 0 }));
+    const row = (await screen.findByText("Converted Grant")).closest("tr") as HTMLElement;
+    expect(within(row).getByText(label)).toBeInTheDocument();
+  });
+
   it("raises an error notification when the queue fails to load", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { addNotification } = renderTab(json({ message: "boom" }, 500));
@@ -116,7 +127,7 @@ describe("ProcessingReviewTab", () => {
     expect(within(deadlineCell("Soon Grant")).getByText("Due in 3 days")).toHaveClass("review-deadline-badge--soon");
     expect(within(deadlineCell("Month Grant")).getByText("Due in 21 days")).toHaveClass("review-deadline-badge--upcoming");
     expect(within(deadlineCell("Expired Grant")).getByText("Expired")).toHaveClass("review-deadline-badge--expired");
-    expect(deadlineCell("Far Grant")).toHaveTextContent(/^1\/1\/2027$/);
+    expect(deadlineCell("Far Grant")).toHaveTextContent(/^Jan 1, 2027$/);
     expect(deadlineCell("Unknown Grant")).toHaveTextContent("No deadline");
     expect(screen.getByRole("columnheader", { name: /Deadline/ })).toHaveAttribute("aria-sort", "ascending");
   });
@@ -421,7 +432,7 @@ describe("requirements the grant doesn't support", () => {
 
 describe("ProcessingReviewTab on a phone", () => {
   it("lists reviews as cards whose details open inside the card", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 767px)" }));
+    stubMatchMedia((query) => query === CARD_LIST_QUERY);
     try {
       const { user } = renderTab(json({ reviews: QUEUE, expiredOpenCount: 0 }));
       const list = await screen.findByRole("list", { name: "Processing reviews" });

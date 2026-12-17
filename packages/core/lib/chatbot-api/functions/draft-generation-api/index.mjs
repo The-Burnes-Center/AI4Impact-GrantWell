@@ -1,0 +1,332 @@
+/**
+ * REST API handler for draft generation
+ *
+ * This module processes POST requests to the /draft-generation endpoint
+ * and starts a Step Functions execution to generate draft sections in parallel.
+ * Returns a jobId immediately for polling.
+ */
+
+import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
+import { DynamoDBClient, PutItemCommand } from "@aws-sdk/client-dynamodb";
+import { marshall } from "@aws-sdk/util-dynamodb";
+import { randomUUID } from "crypto";
+import {
+  canViewGrant,
+  effectiveGrantScope,
+  GRANT_IN_REVIEW_MESSAGE,
+  grantAccessDeniedBody,
+  grantHeldFrom,
+  isAdminScope,
+  jsonResponse,
+  NO_MATERIAL_MESSAGE,
+  readGrantRow,
+  resolveCallerScope,
+  takeDailyUsage,
+} from "grantwell-shared";
+
+const SENSITIVE_HEADERS = new Set(['authorization', 'cookie', 'x-amz-security-token']);
+
+function redactEvent(event) {
+  const e = { ...event };
+  if (e.headers) {
+    e.headers = Object.fromEntries(
+      Object.entries(e.headers).map(([k, v]) =>
+        SENSITIVE_HEADERS.has(k.toLowerCase()) ? [k, '[REDACTED]'] : [k, v]
+      )
+    );
+  }
+  if (typeof e.body === 'string') e.body = `[${e.body.length} chars omitted]`;
+  else if (e.body) e.body = '[omitted]';
+  const claims = e.requestContext?.authorizer?.jwt?.claims;
+  if (claims) {
+    e.requestContext = {
+      ...e.requestContext,
+      authorizer: { jwt: { claims: { ...claims, email: '[REDACTED]' } } },
+    };
+  }
+  return e;
+}
+
+
+const sfnClient = new SFNClient({ region: process.env.AWS_REGION || 'us-east-1' });
+const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1' });
+
+const APPLICATIONS_PER_DAY = Number(process.env.APPLICATIONS_PER_DAY) || 10;
+
+const MAX_INPUT_CHARS = 10000;
+
+/** Pinned by LOG_MARKERS.applicationCapReached. */
+const APPLICATION_CAP_MARKER = "Daily application limit reached";
+
+/**
+ * Counts one generated application against the user's cap for the current UTC day. False once the
+ * cap is reached; the condition makes concurrent starts unable to pass it. Fails open on any other error.
+ * A counted application returns its usage key, so the pipeline can give it back.
+ */
+async function takeDailyApplication(userId) {
+  const tableName = process.env.DAILY_USAGE_TABLE_NAME;
+  if (!tableName) return true;
+  try {
+    return await takeDailyUsage(dynamoClient, tableName, userId, "applications", APPLICATIONS_PER_DAY);
+  } catch (err) {
+    console.warn(`Could not count the application for ${userId}:`, err.message);
+    return true;
+  }
+}
+
+/** The plain message for the first field over MAX_INPUT_CHARS, or null. */
+function inputTooLongMessage(additionalInfo, questionnaire, questionnaireAnswers) {
+  if (additionalInfo.length > MAX_INPUT_CHARS) return "Additional information can be up to 10,000 characters.";
+  const answers = [
+    ...questionnaireAnswers.map((a) => a.answer),
+    ...(questionnaire && typeof questionnaire === "object" ? Object.values(questionnaire) : []),
+  ];
+  if (answers.some((a) => typeof a === "string" && a.length > MAX_INPUT_CHARS)) {
+    return "Each answer can be up to 10,000 characters.";
+  }
+  return null;
+}
+
+/** A retry names the sections to rewrite; anything else means the whole application. */
+function requestedSectionIds(raw) {
+  if (!Array.isArray(raw)) return undefined;
+  const ids = raw.filter((id) => typeof id === "string" && id.trim() !== "").slice(0, 200);
+  return ids.length > 0 ? ids : undefined;
+}
+
+/**
+ * The application's selected library documents, limited to the caller's own folder. null (not
+ * an array) means the application never stored a selection, which reads its grant's old folder.
+ */
+export function ownDocumentKeys(raw, owner) {
+  if (!Array.isArray(raw)) return null;
+  return [...new Set(raw)]
+    .filter((key) => typeof key === "string" && key.startsWith(`${owner}/`)
+      && !key.split("/").some((segment) => segment === "." || segment === ".."))
+    .slice(0, 100);
+}
+
+/** The grant's questions as the applicant sees them numbered, so a skipped section can name the ones to answer. */
+function normalizeQuestions(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((q) => q && Number.isInteger(q.number) && q.number > 0 && typeof q.question === "string" && q.question.trim())
+    .slice(0, 60)
+    .map((q) => ({ number: q.number, question: q.question.slice(0, 500) }));
+}
+
+const hasText = (value) => typeof value === "string" && value.trim() !== "";
+
+/** Whether the applicant gave anything at all to write from; a stored selection of no documents is nothing. */
+function hasAnyMaterial({ projectBasics, questionnaire, questionnaireAnswers, additionalInfo, documentKeys }) {
+  if (projectBasics && typeof projectBasics === "object" && Object.values(projectBasics).some(hasText)) return true;
+  if (questionnaireAnswers.length > 0) return true;
+  if (questionnaire && typeof questionnaire === "object" && Object.values(questionnaire).some(hasText)) return true;
+  if (hasText(additionalInfo)) return true;
+  // null: an application from before the library reads its grant's old folder, which only the pipeline sees.
+  return documentKeys === null || documentKeys.length > 0;
+}
+
+/** Keeps only {question, answer} pairs of strings with a non-empty answer. */
+function normalizeQuestionnaireAnswers(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((a) => a && typeof a.answer === "string" && a.answer.trim() !== "")
+    .map((a) => ({ question: typeof a.question === "string" ? a.question : "", answer: a.answer }));
+}
+
+/**
+ * Handler for the draft generation API
+ *
+ * @param {object} event - API Gateway event object
+ * @returns {object} - API Gateway response
+ */
+export const handler = async (event) => {
+  try {
+    console.log('Event received:', JSON.stringify(redactEvent(event)));
+
+    // Parse request body
+    let body = {};
+    try {
+      body = JSON.parse(event.body || '{}');
+    } catch (error) {
+      console.error('Error parsing request body:', error);
+      return jsonResponse(400, { error: 'Invalid request body' });
+    }
+
+    const { query, documentIdentifier, projectBasics, questionnaire, sessionId } = body;
+    const additionalInfo = typeof body.additionalInfo === "string" ? body.additionalInfo : "";
+    const questionnaireAnswers = normalizeQuestionnaireAnswers(body.questionnaireAnswers);
+
+    // Validate required parameters
+    if (!query || !documentIdentifier || !sessionId) {
+      return jsonResponse(400, { error: 'Query, documentIdentifier, and sessionId are required' });
+    }
+
+    const tooLong = inputTooLongMessage(additionalInfo, questionnaire, questionnaireAnswers);
+    if (tooLong) {
+      return jsonResponse(400, { error: "INPUT_TOO_LONG", message: tooLong });
+    }
+
+    const jwtClaims = event.requestContext?.authorizer?.jwt?.claims || {};
+    const userId = jwtClaims.sub || event.requestContext?.authorizer?.claims?.sub;
+    // Library keys start with the Cognito username, which can differ from sub.
+    const documentOwner = jwtClaims['cognito:username'] || jwtClaims.username || userId;
+    const documentKeys = ownDocumentKeys(body.documentKeys, documentOwner);
+
+    if (!hasAnyMaterial({ projectBasics, questionnaire, questionnaireAnswers, additionalInfo, documentKeys })) {
+      return jsonResponse(400, { error: "NO_MATERIAL", message: NO_MATERIAL_MESSAGE });
+    }
+
+    // Generate a unique job ID for this draft generation
+    const jobId = randomUUID();
+    console.log(`[Job ${jobId}] Starting draft generation for query: "${query}"`);
+
+    if (!userId) {
+      return jsonResponse(401, { error: 'Unauthorized: missing JWT claims' });
+    }
+
+    const callerScope = resolveCallerScope(event);
+    const nofoScopeRow = await readGrantRow(process.env.NOFO_METADATA_TABLE_NAME, String(documentIdentifier).replace(/\/+$/, ""));
+    if (!canViewGrant(callerScope, nofoScopeRow)) {
+      return jsonResponse(403, grantAccessDeniedBody(callerScope, nofoScopeRow));
+    }
+
+    // The applicant can still edit their application, but the AI writer waits until the review ends.
+    if (grantHeldFrom(callerScope, nofoScopeRow)) {
+      return jsonResponse(409, { error: "GRANT_IN_REVIEW", message: GRANT_IN_REVIEW_MESSAGE });
+    }
+
+    const userState = callerScope.state || "";
+
+    const credit = isAdminScope(callerScope) ? true : await takeDailyApplication(userId);
+    if (!credit) {
+      console.warn(`${APPLICATION_CAP_MARKER} for ${userId}`);
+      return jsonResponse(429, {
+        error: "DAILY_LIMIT_REACHED",
+        message: `You've reached today's limit of ${APPLICATIONS_PER_DAY} generated applications. You can generate more tomorrow.`,
+      });
+    }
+
+    // Store initial job status in DynamoDB
+    const tableName = process.env.DRAFT_GENERATION_JOBS_TABLE_NAME;
+    if (tableName) {
+      await saveJobStatus(jobId, {
+        jobId,
+        userId,
+        status: 'in_progress',
+        query,
+        documentIdentifier,
+        projectBasics: projectBasics || {},
+        questionnaire: questionnaire || {},
+        sessionId,
+        sections: {},
+        createdAt: new Date().toISOString(),
+        ttl: Math.floor(Date.now() / 1000) + 3600 // 1 hour TTL
+      });
+    }
+
+    // Start the Step Functions execution. Pass userId as the trailing arg so
+    // the error-path saveJobStatus preserves ownership for the status endpoint.
+    await startDraftGenerationExecution(jobId, {
+      jobId,
+      query,
+      documentIdentifier,
+      projectBasics: projectBasics || {},
+      questionnaire: questionnaire || {},
+      questionnaireAnswers,
+      additionalInfo,
+      sessionId,
+      userId,
+      documentOwner,
+      documentKeys,
+      questions: normalizeQuestions(body.questions),
+      ...(typeof credit === "string" ? { dailyCredit: credit } : {}),
+      userState,
+      nofoScope: effectiveGrantScope(nofoScopeRow),
+      nofoState: nofoScopeRow?.state || null,
+      sectionIds: requestedSectionIds(body.sectionIds),
+    }, userId);
+
+    // Return the jobId immediately for polling
+    return jsonResponse(200, {
+      jobId,
+      status: 'in_progress',
+      message: 'Draft generation started. Poll /draft-generation-jobs/{jobId} for results.'
+    });
+  } catch (error) {
+    console.error('Error processing draft generation:', error);
+
+    // Return error response
+    return jsonResponse(500, {
+      error: 'Failed to generate draft sections',
+      message: error.message
+    });
+  }
+};
+
+/**
+ * Save job status to DynamoDB
+ */
+async function saveJobStatus(jobId, jobData) {
+  try {
+    const tableName = process.env.DRAFT_GENERATION_JOBS_TABLE_NAME;
+    if (!tableName) {
+      console.warn('DRAFT_GENERATION_JOBS_TABLE_NAME not configured');
+      return;
+    }
+
+    const command = new PutItemCommand({
+      TableName: tableName,
+      Item: marshall(jobData)
+    });
+
+    await dynamoClient.send(command);
+    console.log(`[Job ${jobId}] Saved job status to DynamoDB`);
+  } catch (error) {
+    console.error(`[Job ${jobId}] Error saving job status:`, error);
+    // Don't throw - job can still proceed
+  }
+}
+
+/**
+ * Start the draft generation Step Functions execution
+ */
+async function startDraftGenerationExecution(jobId, input, userId) {
+  const stateMachineArn = process.env.DRAFT_GENERATION_STATE_MACHINE_ARN;
+  if (!stateMachineArn) {
+    throw new Error('DRAFT_GENERATION_STATE_MACHINE_ARN not configured');
+  }
+
+  // Sanitize jobId for the execution name (alphanumeric, hyphens, underscores only)
+  const sanitizedJobId = jobId.replace(/[^a-zA-Z0-9_-]/g, '').substring(0, 40);
+  const executionName = `draft-${Date.now()}-${sanitizedJobId}`;
+
+  try {
+    const command = new StartExecutionCommand({
+      stateMachineArn,
+      name: executionName,
+      input: JSON.stringify(input),
+    });
+    await sfnClient.send(command);
+    console.log(`[Job ${jobId}] Started Step Functions execution: ${executionName}`);
+  } catch (error) {
+    console.error(`[Job ${jobId}] Error starting Step Functions execution:`, error);
+
+    // Update job status to error. Preserve userId so the owner can still
+    // poll the failed job, and so the status endpoint's ownership check
+    // continues to work.
+    const tableName = process.env.DRAFT_GENERATION_JOBS_TABLE_NAME;
+    if (tableName) {
+      await saveJobStatus(jobId, {
+        jobId,
+        userId,
+        status: 'error',
+        error: error.message,
+        completedAt: new Date().toISOString()
+      });
+    }
+
+    throw error;
+  }
+}

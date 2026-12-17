@@ -15,6 +15,7 @@ import { BrandLogo } from "../../components/common/BrandLogo";
 import { PublicSiteHeader, SiteBanner, SiteFooter } from "../../components/common/ChromeSlots";
 import { HAS_CHROME_HEADER } from "../../common/chrome";
 import { MARKETING_TAGLINE } from "./marketing-copy";
+import StateSitesSignpost from "./StateSitesSignpost";
 
 const ArrowRight = ({ className = "mk-btn__arrow" }: { className?: string }) => (
   <svg
@@ -92,6 +93,8 @@ export default function LandingPage() {
           <div className="marketing__hero-spacer" aria-hidden="true" />
         </div>
       </section>
+
+      <StateSitesSignpost onGetStarted={goToLogin} />
 
       <section id="features" className="marketing__features">
         <article className="marketing__feature">

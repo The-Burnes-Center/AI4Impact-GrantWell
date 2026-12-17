@@ -30,8 +30,11 @@ import * as sqs from "aws-cdk-lib/aws-sqs";
 import * as apigwv2 from "aws-cdk-lib/aws-apigatewayv2";
 import * as cf from "aws-cdk-lib/aws-cloudfront";
 import * as cr from "aws-cdk-lib/custom-resources";
-import { InstanceConfig, monitoringPrefix, sesEmail, turnstileEnabled } from "../config/instance-config";
+import * as cognito from "aws-cdk-lib/aws-cognito";
+import { InstanceConfig, resourcePrefix, sesConfigurationSetName, sesEmail, stateEnv, turnstileEnabled } from "../config/instance-config";
+import { usStatesEnv } from "../config/us-states";
 import type { BedrockModelUse } from "../chatbot-api/functions/functions";
+import { SCHEDULES, timeLabel } from "../chatbot-api/functions/schedules";
 
 /**
  * - `critical`: users can't use GrantWell right now. Red (prod only).
@@ -42,7 +45,7 @@ import type { BedrockModelUse } from "../chatbot-api/functions/functions";
  */
 export type Severity = "critical" | "medium" | "low";
 
-/** Log lines the handlers already emit. Rewording one disarms its alarm; 16a's unit tests pin them. */
+/** Log lines the handlers already emit. Rewording one disarms its alarm; test/lambda/*.test.ts pin them. */
 export const LOG_MARKERS = {
   turnstileUnavailable: ["Turnstile siteverify returned a non-OK status", "Turnstile siteverify call failed"],
   turnstileNotConfigured: ["TURNSTILE_SECRET_KEY is not set"],
@@ -53,6 +56,7 @@ export const LOG_MARKERS = {
   searchIndexBuildFailed: ["Search index build failed:"],
   draftVersionWriteFailed: ["draft-version-writer failed on"],
   pipelineDispatchFailed: ["Error dispatching SQS record:"],
+  pipelineRunRefused: ["Refused a pipeline run for a grant with no scope:"],
   scraperFatal: ["Fatal coordinator error:"],
   digestSendFailed: ["Digest send failed for", "Digest failed for user"],
   modelCanaryFailed: ["Model canary failed for"],
@@ -60,6 +64,7 @@ export const LOG_MARKERS = {
   chatCapReached: ["Daily chat message limit reached"],
   applicationCapReached: ["Daily application limit reached"],
   docRelevance: ["DOC_RELEVANCE"],
+  accountStateBroken: ["Account state check failed for"],
 } as const;
 
 /** Cognito's fixed, non-adjustable budget for a synchronous trigger. */
@@ -101,6 +106,9 @@ export interface MonitoringStackProps extends cdk.NestedStackProps {
   readonly processingQueueEmailFunction?: lambda.IFunction;
   readonly autoArchiveFunction: lambda.IFunction;
   readonly bedrockModels: readonly BedrockModelUse[];
+  readonly userPool: cognito.IUserPool;
+  /** The account state check runs the users API's own rule from it. */
+  readonly jsSharedLayer: lambda.ILayerVersion;
 }
 
 interface BriefComponent {
@@ -127,7 +135,7 @@ export class MonitoringStack extends cdk.NestedStack {
   constructor(scope: Construct, id: string, props: MonitoringStackProps) {
     super(scope, id, props);
     const { config } = props;
-    this.prefix = monitoringPrefix(config);
+    this.prefix = resourcePrefix(config);
     this.stage = config.stage;
     this.logGroupPolicy = cr.AwsCustomResourcePolicy.fromSdkCalls({
       resources: [
@@ -179,6 +187,7 @@ export class MonitoringStack extends cdk.NestedStack {
     this.addScheduledJobAlarms(props, config);
     this.addInitErrorScan(config.aws.stackName);
     this.modelCanaryFunctionName = this.addModelCanary(props.bedrockModels);
+    this.addAccountStateCheck(props);
 
     if (config.monitoring.dailyBrief) {
       this.addDailyBrief(props.chatFunction, [
@@ -187,7 +196,7 @@ export class MonitoringStack extends cdk.NestedStack {
         { label: "sign-up / sign-in trigger", fn: props.signupTriggerFunction, purpose: "runs on every sign-up and sign-in; errors include bot rejections" },
         { label: "draft history", fn: props.draftVersionWriterFunction, purpose: "saves a version each time a draft changes" },
         { label: "AI grant search", fn: props.aiGrantSearchFunction, purpose: "runs on every grant search" },
-        { label: "AI search index", fn: props.searchIndexBuilderFunction, purpose: "rebuilds the search index after grant changes, and nightly at 06:30 UTC" },
+        { label: "AI search index", fn: props.searchIndexBuilderFunction, purpose: `rebuilds the search index after grant changes, and nightly at ${timeLabel(SCHEDULES.searchIndexRebuild)}` },
         { label: "PDF export", fn: props.applicationPdfGeneratorFunction, purpose: "runs when a user exports a PDF" },
         { label: "NOFO upload dispatch", fn: props.nofoPipeline.dispatcher, purpose: "starts processing for each uploaded NOFO" },
         { label: "NOFO text extraction", fn: props.nofoPipeline.extractText, purpose: "first step of NOFO processing" },
@@ -196,11 +205,11 @@ export class MonitoringStack extends cdk.NestedStack {
         { label: "NOFO content check", fn: props.nofoPipeline.contentCheck, purpose: "decides publish or admin review" },
         { label: "failed-NOFO sweep", fn: props.nofoPipeline.dlqProcessor, purpose: "every 15 min, moves failed NOFOs into admin review" },
         { label: "draft section writer", fn: props.draftGeneration.generateSection, purpose: "writes each section of a generated draft" },
-        { label: "grants.gov scrape", fn: props.scraperCoordinatorFunction, purpose: config.scraper.dailySchedule ? "runs daily at 09:00 UTC" : "runs only when started by hand" },
+        { label: "grants.gov scrape", fn: props.scraperCoordinatorFunction, purpose: config.scraper.dailySchedule ? `runs daily at ${timeLabel(SCHEDULES.grantsGovScrape)}` : "runs only when started by hand" },
         ...(sesEmail(config)
-          ? [{ label: "notification digest", fn: props.notificationDigestFunction, purpose: "daily and weekly NOFO emails at 14:00 Eastern" }]
+          ? [{ label: "notification digest", fn: props.notificationDigestFunction, purpose: `daily and weekly NOFO emails at ${timeLabel(SCHEDULES.notificationDigest)}` }]
           : []),
-        { label: "expired-NOFO archiving", fn: props.autoArchiveFunction, purpose: "runs daily at 02:00 UTC" },
+        { label: "expired-NOFO archiving", fn: props.autoArchiveFunction, purpose: `runs daily at ${timeLabel(SCHEDULES.expiredGrantArchive)}` },
       ]);
     }
 
@@ -379,7 +388,7 @@ export class MonitoringStack extends cdk.NestedStack {
   private addEmailAlarms(config: InstanceConfig): void {
     const ses = sesEmail(config);
     if (!ses) return;
-    const configurationSet = `${config.aws.environment}-auth`;
+    const configurationSet = sesConfigurationSetName(config, "auth");
     const sesMetric = (metricName: string) =>
       new cloudwatch.Metric({
         namespace: "AWS/SES",
@@ -535,6 +544,15 @@ export class MonitoringStack extends cdk.NestedStack {
       metric: this.markerMetric("PipelineDispatchFailed", pipeline.dispatcher, LOG_MARKERS.pipelineDispatchFailed, cdk.Duration.minutes(15)),
       threshold: 5,
     });
+
+    this.alarm("PipelineRunRefusedAlarm", {
+      severity: "medium",
+      name: "grant document refused",
+      description:
+        "A document landed for a grant whose row records no scope, so it wasn't processed. Either an upload path skipped writing the row, or someone uploaded around the admin checks.",
+      metric: this.markerMetric("PipelineRunRefused", pipeline.dispatcher, LOG_MARKERS.pipelineRunRefused, cdk.Duration.minutes(15)),
+      threshold: 1,
+    });
   }
 
   private addDraftAlarms(props: MonitoringStackProps): void {
@@ -621,7 +639,7 @@ export class MonitoringStack extends cdk.NestedStack {
     });
 
     if (sesEmail(config)) {
-      // Scheduled at 14:00 America/New_York, so the November clock change leaves one 25-hour gap.
+      // Scheduled in Eastern time (SCHEDULES.notificationDigest), so the November clock change leaves one 25-hour gap.
       this.alarm("DigestStoppedAlarm", {
         severity: "medium",
         name: "notification digest has stopped",
@@ -814,6 +832,57 @@ export class MonitoringStack extends cdk.NestedStack {
       ...this.dailyHeartbeat(),
     });
     return functionName;
+  }
+
+  private addAccountStateCheck(props: MonitoringStackProps): void {
+    const check = new lambda.Function(this, "AccountStateCheckFunction", {
+      runtime: lambda.Runtime.NODEJS_24_X,
+      handler: "index.handler",
+      code: lambda.Code.fromAsset(path.join(__dirname, "functions/account-state-check")),
+      layers: [props.jsSharedLayer],
+      timeout: cdk.Duration.minutes(2),
+      retryAttempts: 0,
+      environment: {
+        USER_POOL_ID: props.userPool.userPoolId,
+        ...stateEnv(props.config),
+        US_STATES: usStatesEnv(),
+      },
+      description: "Checks every account has the state its role needs",
+    });
+    check.addToRolePolicy(new iam.PolicyStatement({ actions: ["cognito-idp:ListUsers"], resources: [props.userPool.userPoolArn] }));
+
+    // Before the 13:00 UTC daily brief, so the brief shows the result.
+    new events.Rule(this, "AccountStateCheckSchedule", {
+      schedule: events.Schedule.cron({ minute: "35", hour: "12" }),
+      description: "Triggers the daily GrantWell account state check",
+      targets: [new targets.LambdaFunction(check)],
+    });
+
+    // IGNORE holds the state between runs: the next run is what clears it.
+    this.alarm("AccountStateBrokenAlarm", {
+      severity: "medium",
+      name: "accounts without the state their role needs",
+      description: "An admin has no state of this deployment's, a user has no US state, or a moderator has a state. Usually an edit in the AWS console or a state removed from the config. The check's log names each account by its sub.",
+      metric: new cloudwatch.MathExpression({
+        expression: "IF(errors >= 1 OR broken >= 1, 1, 0)",
+        usingMetrics: {
+          errors: check.metricErrors({ statistic: "Sum" }),
+          broken: this.markerMetric("AccountStateBroken", check, LOG_MARKERS.accountStateBroken, cdk.Duration.minutes(5)),
+        },
+        label: "account state check failed",
+        period: cdk.Duration.minutes(5),
+      }),
+      threshold: 1,
+      treatMissingData: cloudwatch.TreatMissingData.IGNORE,
+    });
+
+    this.alarm("AccountStateCheckStoppedAlarm", {
+      severity: "medium",
+      name: "the daily account state check has stopped",
+      description: "The daily check that every account has the state its role needs hasn't run for 24 hours.",
+      metric: check.metricInvocations({ period: cdk.Duration.hours(1), statistic: "Sum" }),
+      ...this.dailyHeartbeat(),
+    });
   }
 
   /** Every empty hour breaches, so this fires 24 hours after the last run rather than at a fixed day boundary. */

@@ -90,10 +90,6 @@ body {
   margin-bottom: 16px;
 }
 
-
-
-
-
 /* Attention count on the segment — a warning tone, not the danger-red tab badge,
    since "items to review" is an advisory queue rather than an error state. */
 .grants-segment__badge {
@@ -620,10 +616,6 @@ body {
   margin-bottom: 80px;
 }
 
-.table-scroll--flush {
-  margin-bottom: 0;
-}
-
 .table-scroll:focus-visible,
 .user-management-table-wrapper:focus-visible {
   outline: var(--gw-focus-width) solid var(--gw-color-focus);
@@ -768,12 +760,6 @@ body {
   transition: all 0.3s ease;
   box-shadow: var(--gw-shadow-low);
   gap: 6px;
-}
-
-.status-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .status-badge:hover {
@@ -921,7 +907,7 @@ body {
 }
 
 .processing-banner__spin {
-  animation: spin 1s linear infinite;
+  animation: gw-spin 1s linear infinite;
   flex-shrink: 0;
 }
 
@@ -1090,7 +1076,7 @@ body {
 }
 
 .processing-tab__spin {
-  animation: spin 1s linear infinite;
+  animation: gw-spin 1s linear infinite;
 }
 
 .processing-tab__empty {
@@ -1610,13 +1596,7 @@ select.form-input {
   border: 3px solid var(--gw-color-border);
   border-top-color: var(--gw-color-primary);
   border-radius: 50%;
-  animation: loading-spin 1s linear infinite;
-}
-
-@keyframes loading-spin {
-  to {
-    transform: rotate(360deg);
-  }
+  animation: gw-spin 1s linear infinite;
 }
 
 /* Breadcrumb Navigation */
@@ -1805,13 +1785,7 @@ select.form-input {
   border: 2px solid var(--gw-color-info-border);
   border-top-color: var(--gw-color-primary);
   border-radius: 50%;
-  animation: refresh-spin 1s linear infinite;
-}
-
-@keyframes refresh-spin {
-  to {
-    transform: rotate(360deg);
-  }
+  animation: gw-spin 1s linear infinite;
 }
 
 /* Fix for dashboard container to prevent double scrollbars */
@@ -1821,26 +1795,17 @@ select.form-input {
 }
 
 /* Loading spinner animation */
-@keyframes spin {
-  0% {
-    transform: rotate(0deg);
-  }
-  100% {
-    transform: rotate(360deg);
-  }
-}
-
 .loading-spinner {
   width: 100%;
   height: 100%;
   border: 3px solid var(--gw-color-surface);
   border-top: 3px solid var(--gw-color-primary);
   border-radius: 50%;
-  animation: spin 1s linear infinite;
+  animation: gw-spin 1s linear infinite;
 }
 
 .spin-animation {
-  animation: spin 1s linear infinite;
+  animation: gw-spin 1s linear infinite;
 }
 
 /* Grant Actions Dropdown Styles */
@@ -1990,11 +1955,6 @@ select.form-input {
   min-width: 44px;
 }
 
-.review-btn--apply-fix {
-  white-space: nowrap;
-  min-width: 44px;
-}
-
 .review-expanded-row {
   padding: 16px 20px;
   background-color: var(--gw-color-primary-light);
@@ -2090,10 +2050,6 @@ select.form-input {
 .review-checkbox:focus-visible {
   outline: var(--gw-focus-width) solid var(--gw-color-focus);
   outline-offset: var(--gw-focus-offset);
-}
-
-.review-table-grid {
-  grid-template-columns: minmax(0, 2fr) 120px minmax(0, 1fr) 130px 90px 44px;
 }
 
 .review-checkbox-cell {

@@ -1,21 +1,14 @@
-/**
- * This file defines a construct for creating an HTTP API using AWS API Gateway v2.
- * The API is configured with CORS settings to allow cross-origin requests.
- * This construct can be used to define RESTful endpoints for the backend.
- */
-
 import * as logs from "aws-cdk-lib/aws-logs";
 import { Construct } from "constructs";
 import { Duration, aws_apigatewayv2 as apigwv2 } from "aws-cdk-lib";
 import type { Throttle } from "../../config/instance-config";
 
-export class RestBackendAPI extends Construct {
-  public readonly restAPI: apigwv2.HttpApi;
+export class HttpBackendApi extends Construct {
+  public readonly httpApi: apigwv2.HttpApi;
 
   constructor(scope: Construct, id: string, props: { throttle: Throttle; allowedOrigins: string[] }) {
     super(scope, id);
 
-    // Create an HTTP API with CORS configuration
     const httpApi = new apigwv2.HttpApi(this, 'HTTP-API', {
       corsPreflight: {
         allowHeaders: ['*'],
@@ -53,7 +46,6 @@ export class RestBackendAPI extends Construct {
       throttlingBurstLimit: props.throttle.burstLimit,
     };
 
-    // Assign the created HTTP API to the restAPI property
-    this.restAPI = httpApi;
+    this.httpApi = httpApi;
   }
 }

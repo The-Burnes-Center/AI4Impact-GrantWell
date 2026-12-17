@@ -5,7 +5,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { ENVS, appDir, outDir } from "../scripts/synth-ci.mjs";
 import { validateInstanceConfig, type InstanceConfig } from "../lib/config/instance-config";
 import { seoFiles, writeSeoFiles } from "../lib/user-interface/seo-files";
-import { SPA_ROUTING_CODE, spaRoutingCode } from "../lib/user-interface/spa-routing";
+import { spaRoutingCode } from "../lib/user-interface/spa-routing";
+import { resourceListIn } from "./variant-synth";
 
 let prod: InstanceConfig;
 let dev: InstanceConfig;
@@ -93,7 +94,7 @@ describe("SPA routing function", () => {
     statusCode?: number;
     headers: { location?: { value: string } };
   };
-  const handler = load(SPA_ROUTING_CODE);
+  const handler = load(spaRoutingCode());
   const request = (uri: string, host = "grants.example.gov", querystring = {}) => ({
     request: { uri, headers: { host: { value: host } }, querystring },
   });
@@ -185,15 +186,11 @@ describe("SPA routing function", () => {
   });
 
   it("fits CloudFront Functions' 10 KB code limit", () => {
-    expect(Buffer.byteLength(SPA_ROUTING_CODE)).toBeLessThan(10 * 1024);
+    expect(Buffer.byteLength(spaRoutingCode())).toBeLessThan(10 * 1024);
   });
 });
 
-const resources = (env: keyof typeof ENVS) =>
-  fs
-    .readdirSync(outDir(env))
-    .filter((f) => f.endsWith(".template.json"))
-    .flatMap((f) => Object.values(JSON.parse(fs.readFileSync(path.join(outDir(env), f), "utf8")).Resources ?? {}) as any[]);
+const resources = (env: keyof typeof ENVS): any[] => resourceListIn(outDir(env));
 
 describe("unknown paths", () => {
   it.each(["prod", "dev"] as const)("get /404.html with a 404 from the distribution on %s", (env) => {

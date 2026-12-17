@@ -1,19 +1,11 @@
 import React from "react";
 
-import {
-  MAX_RECENTLY_VIEWED,
-  formatLastViewed,
-} from "../../../common/helpers/recently-viewed-nofos";
-
-interface RecentNOFO {
-  label: string;
-  value: string;
-  lastViewed: string;
-}
+import { MAX_RECENTLY_VIEWED, formatLastViewed } from "../../../common/helpers/recently-viewed-nofos";
+import type { RecentlyViewedItem } from "../../../common/api-client/user-profile-client";
 
 interface HistoryPanelProps {
-  recentlyViewedNOFOs: RecentNOFO[];
-  onSelect: (href: string, nofo: RecentNOFO) => void;
+  recentlyViewedNOFOs: RecentlyViewedItem[];
+  onSelect: (href: string, nofo: RecentlyViewedItem) => void;
 }
 
 const HistoryPanel = React.memo(function HistoryPanel({

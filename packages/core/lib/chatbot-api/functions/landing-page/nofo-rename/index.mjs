@@ -16,23 +16,27 @@
  * before anything is deleted, so a mid-run failure leaves the source intact.
  */
 
-import { S3Client, ListObjectsV2Command, CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
-import { DynamoDBClient, GetItemCommand, PutItemCommand, DeleteItemCommand, QueryCommand, BatchWriteItemCommand } from '@aws-sdk/client-dynamodb';
+import { S3Client, DeleteObjectCommand, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
+import { DynamoDBClient, PutItemCommand, DeleteItemCommand, QueryCommand, BatchWriteItemCommand } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { requireAdmin, assertCanEditNofoOr403, copyArtifacts, deleteArtifacts, deletePending } from 'grantwell-shared';
+import {
+  requireAdmin,
+  grantEditDenial,
+  copyArtifacts,
+  copyFolder,
+  deleteArtifacts,
+  deletePending,
+  grantNameProblem,
+  jsonResponse,
+  listKeys,
+  movedKey,
+  readGrantMetadataRow,
+} from 'grantwell-shared';
 
 const dynamoClient = new DynamoDBClient();
-const scopeDeps = { client: dynamoClient, GetItemCommand, marshall, unmarshall };
 
 const METADATA_TABLE = process.env.NOFO_METADATA_TABLE_NAME;
 const OVERLAY_TABLE = process.env.NOFO_STATE_OVERLAY_TABLE_NAME;
-const ENABLE_DYNAMODB_CACHE = process.env.ENABLE_DYNAMODB_CACHE === 'true';
-
-const response = (statusCode, body) => ({
-  statusCode,
-  headers: { 'Access-Control-Allow-Origin': '*' },
-  body: JSON.stringify(body),
-});
 
 export const handler = async (event) => {
   const s3Bucket = process.env.BUCKET;
@@ -50,89 +54,76 @@ export const handler = async (event) => {
     newName = requestBody.newName;
 
     if (!oldName || !newName) {
-      return response(400, { message: "Both 'oldName' and 'newName' are required in request body" });
+      return jsonResponse(400, { message: "Both 'oldName' and 'newName' are required in request body" });
     }
 
     if (oldName === newName) {
-      return response(400, { message: 'The new name is the same as the current name' });
+      return jsonResponse(400, { message: 'The new name is the same as the current name' });
     }
 
-    // The folder name becomes an S3 key prefix; a name that escapes its own prefix would
-    // let a rename write outside the NOFO's folder.
-    if (newName.includes('/') || newName.startsWith('.') || newName.includes('..')) {
-      return response(400, { message: "Invalid new name: cannot contain '/' or '..', or begin with '.'" });
-    }
+    const nameProblem = grantNameProblem(newName);
+    if (nameProblem) return jsonResponse(400, { message: nameProblem });
 
     // A rename mutates the source NOFO; a state admin may only rename their own state's.
-    const denied = await assertCanEditNofoOr403(
-      event, scopeDeps, METADATA_TABLE, oldName
-    );
+    const denied = await grantEditDenial(event, METADATA_TABLE, oldName);
     if (denied) return denied;
 
-    const objects = await listFolder(s3Client, s3Bucket, oldName);
-    if (objects.length === 0) {
-      return response(404, { message: `Folder '${oldName}' not found or empty` });
+    const keys = await listKeys(s3Client, s3Bucket, `${oldName}/`);
+    if (keys.length === 0) {
+      return jsonResponse(404, { message: `Grant '${oldName}' not found` });
+    }
+    if ((await listKeys(s3Client, s3Bucket, `${newName}/`)).length > 0) {
+      return jsonResponse(409, { message: `A grant named '${newName}' already exists.` });
     }
 
     // Claim the new name before touching S3. The conditional put fails if any NOFO already
     // holds it — which also means a second concurrent rename to the same target loses here
     // rather than halfway through copying objects.
-    if (ENABLE_DYNAMODB_CACHE && METADATA_TABLE) {
-      const sourceRow = await readMetadataRow(oldName);
-      if (!sourceRow) {
-        return response(404, { message: `No metadata found for '${oldName}'. Cannot rename.` });
+    const sourceRow = await readGrantMetadataRow(METADATA_TABLE, oldName);
+    if (!sourceRow) {
+      return jsonResponse(404, { message: `Grant '${oldName}' not found` });
+    }
+    try {
+      await dynamoClient.send(new PutItemCommand({
+        TableName: METADATA_TABLE,
+        Item: marshall(
+          { ...sourceRow, nofo_name: newName, updated_at: new Date().toISOString() },
+          { removeUndefinedValues: true }
+        ),
+        ConditionExpression: 'attribute_not_exists(nofo_name)',
+      }));
+      claimedNewRow = true;
+    } catch (error) {
+      if (error.name === 'ConditionalCheckFailedException') {
+        return jsonResponse(409, { message: `A grant named '${newName}' already exists.` });
       }
-      try {
-        await dynamoClient.send(new PutItemCommand({
-          TableName: METADATA_TABLE,
-          Item: marshall(
-            { ...sourceRow, nofo_name: newName, updated_at: new Date().toISOString() },
-            { removeUndefinedValues: true }
-          ),
-          ConditionExpression: 'attribute_not_exists(nofo_name)',
-        }));
-        claimedNewRow = true;
-      } catch (error) {
-        if (error.name === 'ConditionalCheckFailedException') {
-          return response(409, { message: `A grant named '${newName}' already exists.` });
-        }
-        throw error;
-      }
+      throw error;
     }
 
     // Copy everything first; the source stays intact until every object has landed.
-    for (const object of objects) {
-      const destinationKey = object.Key.replace(`${oldName}/`, `${newName}/`);
-      await s3Client.send(new CopyObjectCommand({
-        Bucket: s3Bucket,
-        CopySource: encodeURI(`${s3Bucket}/${object.Key}`),
-        Key: destinationKey,
-      }));
-    }
+    const copied = await copyFolder(s3Client, s3Bucket, oldName, newName);
     await copyArtifacts(s3Client, oldName, newName);
 
     // The copied sidecars still carry the old documentIdentifier — rewrite them in place.
-    await rewriteMetadataSidecars(s3Client, s3Bucket, objects, oldName, newName);
+    await rewriteMetadataSidecars(s3Client, s3Bucket, copied, oldName, newName);
 
-    for (const object of objects) {
-      await s3Client.send(new DeleteObjectCommand({ Bucket: s3Bucket, Key: object.Key }));
+    for (const key of copied) {
+      await s3Client.send(new DeleteObjectCommand({ Bucket: s3Bucket, Key: key }));
     }
     await deleteArtifacts(s3Client, oldName);
     // A staged new version is dropped, not carried over: the copied document starts a fresh run
     // under the new name, and approving the old name's review must not publish into the old folder.
     await deletePending(s3Client, oldName);
 
-    if (claimedNewRow) {
-      await dynamoClient.send(new DeleteItemCommand({
-        TableName: METADATA_TABLE,
-        Key: marshall({ nofo_name: oldName }),
-      }));
-    }
+    await dynamoClient.send(new DeleteItemCommand({
+      TableName: METADATA_TABLE,
+      Key: marshall({ nofo_name: oldName }),
+    }));
 
     await migrateStateOverlays(oldName, newName);
 
-    return response(200, {
-      message: `Successfully renamed folder from '${oldName}' to '${newName}'`,
+    return jsonResponse(200, {
+      message: `Renamed grant '${oldName}' to '${newName}'`,
     });
   } catch (error) {
     console.error('Error renaming NOFO folder:', error);
@@ -150,45 +141,22 @@ export const handler = async (event) => {
       }
     }
 
-    return response(500, {
+    return jsonResponse(500, {
       message: 'Failed to rename grant. Internal Server Error.',
       error: error.message,
     });
   }
 };
 
-async function listFolder(s3Client, bucket, prefix) {
-  const items = [];
-  let continuationToken;
-  do {
-    const listed = await s3Client.send(new ListObjectsV2Command({
-      Bucket: bucket,
-      Prefix: `${prefix}/`,
-      ContinuationToken: continuationToken,
-    }));
-    if (listed.Contents) items.push(...listed.Contents);
-    continuationToken = listed.IsTruncated ? listed.NextContinuationToken : undefined;
-  } while (continuationToken);
-  return items;
-}
-
-async function readMetadataRow(nofoName) {
-  const result = await dynamoClient.send(new GetItemCommand({
-    TableName: METADATA_TABLE,
-    Key: marshall({ nofo_name: nofoName }),
-  }));
-  return result.Item ? unmarshall(result.Item) : null;
-}
-
 /**
  * Rewrite `documentIdentifier` in the sidecars that were just copied to the new prefix.
  * Failure here is non-fatal for the rename itself but breaks KB filtering, so it's logged loudly.
  */
-async function rewriteMetadataSidecars(s3Client, bucket, objects, oldName, newName) {
-  const sidecars = objects.filter((object) => object.Key.endsWith('.metadata.json'));
+async function rewriteMetadataSidecars(s3Client, bucket, keys, oldName, newName) {
+  const sidecars = keys.filter((key) => key.endsWith('.metadata.json'));
 
   for (const sidecar of sidecars) {
-    const destinationKey = sidecar.Key.replace(`${oldName}/`, `${newName}/`);
+    const destinationKey = movedKey(sidecar, oldName, newName);
     try {
       const stored = await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: destinationKey }));
       const metadata = JSON.parse(await stored.Body.transformToString());

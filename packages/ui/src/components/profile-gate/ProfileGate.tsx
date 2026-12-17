@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Spinner } from "react-bootstrap";
-import { signOut } from "aws-amplify/auth";
+import { signOutAndLeave } from "../../common/sign-out";
 import {
   LuBuilding2,
   LuLandmark,
@@ -11,7 +11,7 @@ import {
 } from "react-icons/lu";
 import { useApiClient } from "../../hooks/use-api-client";
 import { PROFILE_FIELD_MAX_LENGTH } from "../../common/api-client/user-profile-client";
-import { useAdminCheck } from "../../hooks/use-admin-check";
+import { useIdentity } from "../../hooks/use-identity";
 import { useFocusTrap } from "../../hooks/use-focus-trap";
 import { SINGLE_STATE, stateNameFromCode } from "../../common/states";
 import { PROFILE_FORM, REGIONS } from "../../common/instance";
@@ -64,7 +64,7 @@ const FIELDS: {
  */
 export default function ProfileGate({ children }: ProfileGateProps) {
   const apiClient = useApiClient();
-  const { userState } = useAdminCheck();
+  const { userState } = useIdentity();
   const [checking, setChecking] = useState(true);
   const [needsProfile, setNeedsProfile] = useState(false);
   // The user's assigned state, read-only here (set by an admin, not self-chosen). Prefer the
@@ -148,15 +148,7 @@ export default function ProfileGate({ children }: ProfileGateProps) {
     setValues((prev) => ({ ...prev, [key]: value }));
 
   // The focus trap seals the page chrome off, so the gate has to carry its own way out.
-  const onSignOut = useCallback(async () => {
-    try {
-      await signOut();
-    } catch (err) {
-      console.error("Error signing out:", err);
-    } finally {
-      window.location.assign("/");
-    }
-  }, []);
+  const onSignOut = useCallback(() => signOutAndLeave(), []);
 
   const onSubmit = useCallback(
     async (e: React.FormEvent) => {

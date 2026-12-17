@@ -1,7 +1,8 @@
 import { MFA_DEADLINE, MFA_REQUIRED } from "./instance";
+import { STORAGE_PREFIXES } from "./storage-keys";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const SEEN_PREFIX = "gw.mfaDeadlinePromptSeen.";
+const SEEN_PREFIX = STORAGE_PREFIXES.mfaDeadlinePromptSeen;
 
 export type MfaDeadlinePhase = "none" | "before" | "after";
 

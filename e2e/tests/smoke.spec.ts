@@ -1,10 +1,10 @@
 /**
- * Journey 6: every read-only API route answers with its exact status, as the admin test user and
- * without a token. API only. The NOFO summary read logs a view event and the profile read stamps
+ * Journey 6: every read-only API route answers with its exact status, as the test account (the
+ * Admin of MA) and without a token. API only. The grant summary read logs a view event and the profile read stamps
  * last-active, as every page load does; nothing else is written.
  *
  * Never call from here (they write, send mail, or start work): user create, delete, roles and
- * mfa-reset; /test-url; NOFO rename, delete, status, summary-update, overlay PUT/DELETE and
+ * mfa-reset; /admin/grant-upload-url; NOFO rename, delete, status, summary-update, overlay PUT/DELETE and
  * promote-copy; review approve, reject, needs-reupload and close-expired; reupload-nofo and
  * reprocess-nofo; /automated-nofo-scraper; digest broadcast and POST preview; /submit-feedback;
  * /draft-generation; /ai-grant-search; PUT /notification-prefs; feature-rollout PATCH/PUT/DELETE;
@@ -13,7 +13,7 @@
  * keeps only the caller's own keys).
  */
 import { randomUUID } from "node:crypto";
-import { rawCall } from "../helpers/api";
+import { grantKey, rawCall } from "../helpers/api";
 import { runInfo } from "../helpers/config";
 import { expect, test } from "../helpers/fixtures";
 import { tokens } from "../helpers/session";
@@ -28,7 +28,7 @@ interface Probe {
   check?: (body: any) => Promise<void>;
 }
 
-const documentKey = () => encodeURIComponent(`${runInfo().nofoName}/`);
+const documentKey = () => grantKey(runInfo().grantName);
 const operation = (route: "/user-session" | "/user-draft", op: string, extra: object = {}): Probe => ({
   name: `POST ${route} ${op}`,
   method: "POST",
@@ -43,14 +43,13 @@ const get = (path: string | (() => string), status: number, name?: string): Prob
 
 const READS: Probe[] = [
   get("/s3-nofo-bucket-data", 200),
-  get(() => `/s3-nofo-summary?documentKey=${documentKey()}`, 200, "/s3-nofo-summary (run's NOFO)"),
-  get(() => `/s3-nofo-questions?documentKey=${documentKey()}`, 200, "/s3-nofo-questions (run's NOFO)"),
+  get(() => `/s3-nofo-summary?documentKey=${documentKey()}`, 200, "/s3-nofo-summary (run's grant)"),
+  get(() => `/s3-nofo-questions?documentKey=${documentKey()}`, 200, "/s3-nofo-questions (run's grant)"),
   get("/user-profile", 200),
   get("/user-profile/recently-viewed", 200),
   get("/feature-rollouts/me", 200),
   get("/notification-prefs", 200),
   get("/admin/analytics", 200),
-  get("/admin/processing-metrics", 200),
   get("/admin/processing-reviews", 200),
   ...["pending", "decided"].map(
     (status): Probe => ({
@@ -85,7 +84,12 @@ const READS: Probe[] = [
 
 const NOT_FOUND: Probe[] = [
   get(`/draft-generation-jobs/${randomUUID()}`, 404, "/draft-generation-jobs/<random id>"),
-  get(`/admin/processing-reviews/e2e-smoke-${randomUUID()}`, 404, "/admin/processing-reviews/<no such NOFO>"),
+];
+
+// A state admin may see neither site-wide counts nor a review whose grant isn't recorded as theirs.
+const NOT_IN_STATE: Probe[] = [
+  get("/admin/processing-metrics", 403),
+  get(`/admin/processing-reviews/e2e-smoke-${randomUUID()}`, 403, "/admin/processing-reviews/<no such grant>"),
 ];
 
 // Each handler checks for the Developer role before it reads or writes anything.
@@ -107,7 +111,7 @@ const NOT_YOURS: Probe[] = [
   downloadUrl("own prefix, then ..", async () => `${(await tokens()).username}/../e2e-smoke-${randomUUID()}/x.txt`),
 ];
 
-const PROBES = [...READS, ...NOT_FOUND, ...DEVELOPER_ONLY, ...NOT_YOURS];
+const PROBES = [...READS, ...NOT_FOUND, ...NOT_IN_STATE, ...DEVELOPER_ONLY, ...NOT_YOURS];
 
 async function expectStatus(probe: Probe, token: "none" | "user", status: number) {
   const body = token === "user" ? await probe.body?.() : undefined;
@@ -116,7 +120,7 @@ async function expectStatus(probe: Probe, token: "none" | "user", status: number
   if (token === "user") await probe.check?.(JSON.parse(text));
 }
 
-test.describe("as the admin test user", () => {
+test.describe("as the test account", () => {
   for (const probe of PROBES) {
     test(`${probe.name} → ${probe.status}`, async () => {
       await expectStatus(probe, "user", probe.status);

@@ -15,7 +15,7 @@ const isMissing = (error) =>
   error?.name === "NotFound" || error?.name === "NoSuchKey" || error?.$metadata?.httpStatusCode === 404;
 
 /** True or false when known; null when S3 can't say (no bucket configured, or a read error). */
-export async function hasPublishedSummary(nofoName) {
+async function hasPublishedSummary(nofoName) {
   const buckets = [process.env.ARTIFACTS_BUCKET, process.env.BUCKET].filter(Boolean);
   if (!nofoName || buckets.length === 0) return null;
   try {

@@ -1,6 +1,7 @@
 import { mockClient } from "aws-sdk-client-mock";
-import { DynamoDBClient, PutItemCommand } from "@aws-sdk/client-dynamodb";
+import { DynamoDBClient, PutItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
+import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const browser = vi.hoisted(() => ({
@@ -37,11 +38,12 @@ vi.mock("puppeteer-core", () => ({
 
 const ddb = mockClient(DynamoDBClient);
 const lambda = mockClient(LambdaClient);
+const s3 = mockClient(S3Client);
 
 let handler: (event: any) => Promise<{ statusCode: number; body: string }>;
 beforeAll(async () => {
   vi.stubEnv("EXPORTS_BUCKET", "exports");
-  vi.stubEnv("EXPORT_JOBS_TABLE_NAME", "jobs");
+  vi.stubEnv("DRAFT_GENERATION_JOBS_TABLE_NAME", "jobs");
   vi.stubEnv("AWS_LAMBDA_FUNCTION_NAME", "pdf-generator");
   vi.stubEnv("AWS_REGION", "us-east-1");
   vi.stubEnv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE");
@@ -52,7 +54,10 @@ beforeAll(async () => {
 beforeEach(() => {
   ddb.reset();
   lambda.reset();
+  s3.reset();
   ddb.on(PutItemCommand).resolves({});
+  ddb.on(UpdateItemCommand).resolves({});
+  s3.on(PutObjectCommand).resolves({});
   lambda.on(InvokeCommand).resolves({});
   setContent.mockClear();
   browser.launch.mockClear();
@@ -71,20 +76,22 @@ const draftData = {
   sections: { Summary: "We will clean the river." },
 };
 
-const exportPdf = async (body: Record<string, unknown>) => {
-  const res = await handler({ body: JSON.stringify(body) });
-  expect(res.statusCode).toBe(200);
-  return setContent.mock.calls[0][0];
-};
-
-const startAsyncExport = async (body: Record<string, unknown>) => {
+const startExport = async (body: Record<string, unknown>) => {
   const res = await handler({
     body: JSON.stringify({ async: true, ...body }),
     requestContext: { authorizer: { jwt: { claims: { sub: "owner" } } } },
   });
   expect(res.statusCode).toBe(202);
   const payload = lambda.commandCalls(InvokeCommand)[0].args[0].input.Payload as Uint8Array;
-  return JSON.parse(Buffer.from(payload).toString()).exportWorker.draftData;
+  return JSON.parse(Buffer.from(payload).toString());
+};
+
+const startAsyncExport = async (body: Record<string, unknown>) => (await startExport(body)).exportWorker.draftData;
+
+const exportPdf = async (body: Record<string, unknown>) => {
+  await handler(await startExport(body));
+  expect(s3.commandCalls(PutObjectCommand)[0].args[0].input).toMatchObject({ Bucket: "exports", ContentType: "application/pdf" });
+  return setContent.mock.calls[0][0];
 };
 
 describe("application pdf generator cover", () => {
@@ -99,8 +106,8 @@ describe("application pdf generator cover", () => {
 
   it("puts contact details on the cover when the request opts in", async () => {
     const html = await exportPdf({ draftData, includeContactDetails: true });
-    expect(html).toContain("<strong>Primary Contact Name:</strong> Pat Example");
-    expect(html).toContain("<strong>Contact Email:</strong> pat@example.org");
+    expect(html).toContain("<strong>Contact name:</strong> Pat Example");
+    expect(html).toContain("<strong>Contact email:</strong> pat@example.org");
   });
 
   it("does not hand contact details to the async export worker unless the request opts in", async () => {
@@ -150,10 +157,44 @@ describe("application pdf generator cover", () => {
     expect(outcome("file:///etc/passwd")).toBe("abort");
   });
 
+  it("refuses a request that doesn't ask for a background export, without rendering", async () => {
+    const res = await handler({ body: JSON.stringify({ draftData }), requestContext: { authorizer: { jwt: { claims: { sub: "owner" } } } } });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body).error).toMatch(/async: true/);
+    expect(browser.launch).not.toHaveBeenCalled();
+    expect(lambda.commandCalls(InvokeCommand)).toHaveLength(0);
+  });
+
   it("still rejects a request without draftData", async () => {
     const res = await handler({ body: JSON.stringify({}) });
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body).error).toBe("draftData is required");
+    expect((res as any).headers).toEqual({ "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" });
+  });
+});
+
+describe("application pdf generator jobs table", () => {
+  it("records the export job in DRAFT_GENERATION_JOBS_TABLE_NAME", async () => {
+    await startExport({ draftData });
+    expect(ddb.commandCalls(PutItemCommand)[0].args[0].input.TableName).toBe("jobs");
+  });
+
+  it("reads EXPORT_JOBS_TABLE_NAME on a function still configured with the old name", async () => {
+    vi.stubEnv("DRAFT_GENERATION_JOBS_TABLE_NAME", "");
+    vi.stubEnv("EXPORT_JOBS_TABLE_NAME", "old-jobs");
+    vi.resetModules();
+    try {
+      const { handler: oldConfigHandler } = await import("../../lib/chatbot-api/functions/application-pdf-generator/index.mjs");
+      const res = await oldConfigHandler({
+        body: JSON.stringify({ async: true, draftData }),
+        requestContext: { authorizer: { jwt: { claims: { sub: "owner" } } } },
+      });
+      expect(res.statusCode).toBe(202);
+      expect(ddb.commandCalls(PutItemCommand)[0].args[0].input.TableName).toBe("old-jobs");
+    } finally {
+      vi.stubEnv("DRAFT_GENERATION_JOBS_TABLE_NAME", "jobs");
+      vi.stubEnv("EXPORT_JOBS_TABLE_NAME", "");
+    }
   });
 });
 

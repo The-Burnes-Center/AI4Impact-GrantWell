@@ -21,7 +21,7 @@ export default function GrantPdfPage() {
       return;
     }
     let cancelled = false;
-    apiClient.landingPage
+    apiClient.grants
       .getGrantPdf(grant)
       .then((result) => {
         if (cancelled) return;

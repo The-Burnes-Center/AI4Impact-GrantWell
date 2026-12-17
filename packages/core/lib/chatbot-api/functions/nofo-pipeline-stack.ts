@@ -5,8 +5,7 @@
  * limit.
  *
  * The processing queue and both DLQs, the NOFO bucket, the metadata/review tables and the
- * Bedrock inference profiles stay in the parent: they are shared
- * with functions outside this stack or their physical identity must survive this refactor.
+ * Bedrock inference profiles stay in the parent: they are shared with functions outside this stack.
  *
  * The admin Lambda comes along even though it is an API handler, because it invokes the
  * publish Lambda by name (PUBLISH_FUNCTION_NAME) — keeping the pair together keeps that
@@ -15,7 +14,6 @@
 
 import * as cdk from "aws-cdk-lib";
 import { Construct } from "constructs";
-import * as path from "path";
 
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as iam from "aws-cdk-lib/aws-iam";
@@ -28,6 +26,8 @@ import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
 import { Table } from "aws-cdk-lib/aws-dynamodb";
 
 import { NofoProcessingStateMachine } from "../step-functions/nofo-processing";
+import { nodeFunction, NodeFunctionProps } from "./node-function";
+import { SCHEDULES, utcCron } from "./schedules";
 import {
   bedrockInvokePolicy,
   metadataTableReadWritePolicy,
@@ -40,7 +40,7 @@ import {
 } from "./shared-policies";
 
 export interface NofoPipelineStackProps extends cdk.NestedStackProps {
-  readonly ffioNofosBucket: s3.Bucket;
+  readonly grantBucket: s3.Bucket;
   readonly grantArtifactsBucket: s3.Bucket;
   readonly nofoMetadataTable: Table;
   readonly nofoProcessingReviewTable: Table;
@@ -61,10 +61,16 @@ export interface NofoPipelineStackProps extends cdk.NestedStackProps {
   readonly nofoProcessingDlqUrl: string;
   readonly scraperDownloadDlqArn: string;
   readonly scraperDownloadDlqUrl: string;
-  readonly supportedStatesEnv: string;
-  readonly legacyStatelessAdminIsPlatform: string;
-  readonly singleStateEnv: Record<string, string>;
+  readonly stateEnv: Record<string, string>;
   readonly stackName: string;
+}
+
+export function citeRequirementsFunctionName(stackName: string): string {
+  return `${stackName}-citeRequirementsFunction`;
+}
+
+export function citeRequirementsFunctionArn(stackName: string, region: string, account: string): string {
+  return `arn:aws:lambda:${region}:${account}:function:${citeRequirementsFunctionName(stackName)}`;
 }
 
 function swapPolicy(grantBucketArn: string, artifactsBucketArn: string): iam.PolicyStatement {
@@ -81,22 +87,28 @@ export class NofoPipelineStack extends cdk.NestedStack {
   public readonly extractTextFunction: lambda.Function;
   public readonly extractAndAnalyzeFunction: lambda.Function;
   public readonly synthesizeFunction: lambda.Function;
-  public readonly validateFunction: lambda.Function;
+  public readonly contentCheckFunction: lambda.Function;
   public readonly dispatcherFunction: lambda.Function;
   public readonly dlqProcessorFunction: lambda.Function;
 
   constructor(scope: Construct, id: string, props: NofoPipelineStackProps) {
     super(scope, id, props);
 
-    // --- Pipeline Lambda Functions ---
-
     const artifactsBucketArn = props.grantArtifactsBucket.bucketArn;
 
-    const extractTextFunction = new lambda.Function(this, "ExtractTextFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(path.join(__dirname, "nofo-pipeline")),
-      handler: "extract-text/index.handler",
-      layers: [props.jsSharedLayer],
+    const pipelineFunction = (
+      id: string,
+      handlerDir: string,
+      fnProps: Omit<NodeFunctionProps, "dir" | "handler" | "sharedLayer">,
+    ) =>
+      nodeFunction(this, id, {
+        ...fnProps,
+        dir: "nofo-pipeline",
+        handler: `${handlerDir}/index.handler`,
+        sharedLayer: props.jsSharedLayer,
+      });
+
+    const extractTextFunction = pipelineFunction("ExtractTextFunction", "extract-text", {
       environment: {
         ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
@@ -104,7 +116,7 @@ export class NofoPipelineStack extends cdk.NestedStack {
       timeout: cdk.Duration.minutes(15),
       memorySize: 512,
     });
-    extractTextFunction.addToRolePolicy(s3ReadWritePolicy(props.ffioNofosBucket.bucketArn));
+    extractTextFunction.addToRolePolicy(s3ReadWritePolicy(props.grantBucket.bucketArn));
     extractTextFunction.addToRolePolicy(s3ReadWritePolicy(artifactsBucketArn));
     // Reads the exact staged version its run was started for (Textract reads with these permissions).
     extractTextFunction.addToRolePolicy(
@@ -117,11 +129,7 @@ export class NofoPipelineStack extends cdk.NestedStack {
     extractTextFunction.addToRolePolicy(textractPolicy());
     extractTextFunction.addToRolePolicy(metadataTableReadWritePolicy(props.nofoMetadataTable.tableArn));
 
-    const extractAndAnalyzeFunction = new lambda.Function(this, "ExtractAndAnalyzeFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(path.join(__dirname, "nofo-pipeline")),
-      handler: "extract-and-analyze/index.handler",
-      layers: [props.jsSharedLayer],
+    const extractAndAnalyzeFunction = pipelineFunction("ExtractAndAnalyzeFunction", "extract-and-analyze", {
       environment: {
         ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
@@ -130,16 +138,12 @@ export class NofoPipelineStack extends cdk.NestedStack {
       timeout: cdk.Duration.minutes(15),
       memorySize: 512,
     });
-    extractAndAnalyzeFunction.addToRolePolicy(s3ReadWritePolicy(props.ffioNofosBucket.bucketArn));
+    extractAndAnalyzeFunction.addToRolePolicy(s3ReadWritePolicy(props.grantBucket.bucketArn));
     extractAndAnalyzeFunction.addToRolePolicy(s3ReadOnlyPolicy(artifactsBucketArn));
     extractAndAnalyzeFunction.addToRolePolicy(bedrockInvokePolicy());
     extractAndAnalyzeFunction.addToRolePolicy(metadataTableReadWritePolicy(props.nofoMetadataTable.tableArn));
 
-    const synthesizeFunction = new lambda.Function(this, "SynthesizeFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(path.join(__dirname, "nofo-pipeline")),
-      handler: "synthesize/index.handler",
-      layers: [props.jsSharedLayer],
+    const synthesizeFunction = pipelineFunction("SynthesizeFunction", "synthesize", {
       environment: {
         ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
@@ -148,31 +152,24 @@ export class NofoPipelineStack extends cdk.NestedStack {
       timeout: cdk.Duration.minutes(5),
       memorySize: 512,
     });
-    synthesizeFunction.addToRolePolicy(s3ReadWritePolicy(props.ffioNofosBucket.bucketArn));
+    synthesizeFunction.addToRolePolicy(s3ReadWritePolicy(props.grantBucket.bucketArn));
     synthesizeFunction.addToRolePolicy(s3ReadOnlyPolicy(artifactsBucketArn));
     synthesizeFunction.addToRolePolicy(bedrockInvokePolicy());
     synthesizeFunction.addToRolePolicy(metadataTableReadWritePolicy(props.nofoMetadataTable.tableArn));
 
-    const validateFunction = new lambda.Function(this, "ValidateFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(path.join(__dirname, "nofo-pipeline")),
-      handler: "validate/index.handler",
+    const contentCheckFunction = pipelineFunction("ValidateFunction", "content-check", {
       environment: {
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
       },
       timeout: cdk.Duration.minutes(3),
       memorySize: 512,
     });
-    validateFunction.addToRolePolicy(metadataTableReadWritePolicy(props.nofoMetadataTable.tableArn));
+    contentCheckFunction.addToRolePolicy(metadataTableReadWritePolicy(props.nofoMetadataTable.tableArn));
 
-    const verifySummaryFunction = new lambda.Function(this, "VerifySummaryFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(path.join(__dirname, "nofo-pipeline")),
-      handler: "verify-summary/index.handler",
-      layers: [props.jsSharedLayer],
+    const verifySummaryFunction = pipelineFunction("VerifySummaryFunction", "verify-summary", {
       environment: {
         ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-        BUCKET: props.ffioNofosBucket.bucketName,
+        BUCKET: props.grantBucket.bucketName,
         HAIKU_MODEL_ID: props.haikuNofoProfileArn,
         SONNET_MODEL_ID: props.sonnetNofoProfileArn,
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
@@ -183,7 +180,7 @@ export class NofoPipelineStack extends cdk.NestedStack {
     });
     verifySummaryFunction.addToRolePolicy(metadataTableReadWritePolicy(props.nofoMetadataTable.tableArn));
     verifySummaryFunction.addToRolePolicy(s3ReadOnlyPolicy(artifactsBucketArn));
-    verifySummaryFunction.addToRolePolicy(s3ReadOnlyPolicy(props.ffioNofosBucket.bucketArn));
+    verifySummaryFunction.addToRolePolicy(s3ReadOnlyPolicy(props.grantBucket.bucketArn));
     verifySummaryFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
@@ -194,17 +191,13 @@ export class NofoPipelineStack extends cdk.NestedStack {
     verifySummaryFunction.addToRolePolicy(bedrockInvokePolicy());
 
     // Publish and the parent's summary editor invoke it by this name, so no stack references it.
-    const citeRequirementsName = `${props.stackName}-citeRequirementsFunction`;
-    const citeRequirementsArn = `arn:aws:lambda:${cdk.Stack.of(this).region}:${cdk.Stack.of(this).account}:function:${citeRequirementsName}`;
-    const citeRequirementsFunction = new lambda.Function(this, "CiteRequirementsFunction", {
+    const citeRequirementsName = citeRequirementsFunctionName(props.stackName);
+    const citeRequirementsArn = citeRequirementsFunctionArn(props.stackName, cdk.Stack.of(this).region, cdk.Stack.of(this).account);
+    const citeRequirementsFunction = pipelineFunction("CiteRequirementsFunction", "cite-requirements", {
       functionName: citeRequirementsName,
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(path.join(__dirname, "nofo-pipeline")),
-      handler: "cite-requirements/index.handler",
-      layers: [props.jsSharedLayer],
       environment: {
         ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-        BUCKET: props.ffioNofosBucket.bucketName,
+        BUCKET: props.grantBucket.bucketName,
         HAIKU_MODEL_ID: props.haikuNofoProfileArn,
         // The live check ({verifyLive}) runs the same Sonnet meaning check as VerifySummary.
         SONNET_MODEL_ID: props.sonnetNofoProfileArn,
@@ -216,7 +209,7 @@ export class NofoPipelineStack extends cdk.NestedStack {
     });
     citeRequirementsFunction.configureAsyncInvoke({ retryAttempts: 1, maxEventAge: cdk.Duration.hours(1) });
     citeRequirementsFunction.addToRolePolicy(s3ReadOnlyPolicy(artifactsBucketArn));
-    citeRequirementsFunction.addToRolePolicy(s3ReadOnlyPolicy(props.ffioNofosBucket.bucketArn));
+    citeRequirementsFunction.addToRolePolicy(s3ReadOnlyPolicy(props.grantBucket.bucketArn));
     citeRequirementsFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
@@ -238,20 +231,16 @@ export class NofoPipelineStack extends cdk.NestedStack {
     citeRequirementsFunction.addToRolePolicy(
       new iam.PolicyStatement({ effect: iam.Effect.ALLOW, actions: ["lambda:InvokeFunction"], resources: [citeRequirementsArn] })
     );
-    // 07:00 UTC, after the 06:30 search index rebuild. Also catches grants whose async call failed.
+    // Also catches grants whose async call failed.
     new events.Rule(this, "CiteRequirementsNightlyRule", {
-      schedule: events.Schedule.cron({ minute: "0", hour: "7" }),
+      schedule: utcCron(SCHEDULES.citeRequirements),
       description: "Cites requirements for grants whose citations are missing or stale",
       targets: [new targets.LambdaFunction(citeRequirementsFunction, { event: events.RuleTargetInput.fromObject({ reconcile: true }) })],
     });
 
-    const publishFunction = new lambda.Function(this, "PublishFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(path.join(__dirname, "nofo-pipeline")),
-      handler: "publish/index.handler",
-      layers: [props.jsSharedLayer],
+    const publishFunction = pipelineFunction("PublishFunction", "publish", {
       environment: {
-        BUCKET: props.ffioNofosBucket.bucketName,
+        BUCKET: props.grantBucket.bucketName,
         ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
         CITE_REQUIREMENTS_FUNCTION_NAME: citeRequirementsName,
@@ -262,27 +251,23 @@ export class NofoPipelineStack extends cdk.NestedStack {
     publishFunction.addToRolePolicy(
       new iam.PolicyStatement({ effect: iam.Effect.ALLOW, actions: ["lambda:InvokeFunction"], resources: [citeRequirementsArn] })
     );
-    publishFunction.addToRolePolicy(s3ReadWritePolicy(props.ffioNofosBucket.bucketArn));
+    publishFunction.addToRolePolicy(s3ReadWritePolicy(props.grantBucket.bucketArn));
     publishFunction.addToRolePolicy(s3ReadWritePolicy(artifactsBucketArn));
     // Swapping a staged version in, or putting the published one back (shared/swap.mjs).
-    publishFunction.addToRolePolicy(swapPolicy(props.ffioNofosBucket.bucketArn, artifactsBucketArn));
+    publishFunction.addToRolePolicy(swapPolicy(props.grantBucket.bucketArn, artifactsBucketArn));
     publishFunction.addToRolePolicy(metadataTableReadWritePolicy(props.nofoMetadataTable.tableArn));
 
-    const quarantineFunction = new lambda.Function(this, "QuarantineFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(path.join(__dirname, "nofo-pipeline")),
-      handler: "quarantine/index.handler",
-      layers: [props.jsSharedLayer],
+    const quarantineFunction = pipelineFunction("QuarantineFunction", "quarantine", {
       environment: {
         ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-        BUCKET: props.ffioNofosBucket.bucketName,
+        BUCKET: props.grantBucket.bucketName,
         REVIEW_TABLE_NAME: props.nofoProcessingReviewTable.tableName,
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
       },
       timeout: cdk.Duration.minutes(1),
       memorySize: 256,
     });
-    quarantineFunction.addToRolePolicy(s3ReadWritePolicy(props.ffioNofosBucket.bucketArn));
+    quarantineFunction.addToRolePolicy(s3ReadWritePolicy(props.grantBucket.bucketArn));
     quarantineFunction.addToRolePolicy(s3ReadOnlyPolicy(artifactsBucketArn));
     quarantineFunction.addToRolePolicy(reviewTableReadWritePolicy(props.nofoProcessingReviewTable.tableArn));
     quarantineFunction.addToRolePolicy(metadataTableReadWritePolicy(props.nofoMetadataTable.tableArn));
@@ -293,8 +278,6 @@ export class NofoPipelineStack extends cdk.NestedStack {
       new iam.PolicyStatement({ effect: iam.Effect.ALLOW, actions: ["lambda:InvokeFunction"], resources: [quarantineFunction.functionArn] })
     );
 
-    // --- Step Functions State Machine ---
-
     const nofoProcessing = new NofoProcessingStateMachine(
       this,
       "NofoProcessingPipeline",
@@ -303,7 +286,7 @@ export class NofoPipelineStack extends cdk.NestedStack {
         extractAndAnalyzeFunction,
         synthesizeFunction,
         verifySummaryFunction,
-        validateFunction,
+        contentCheckFunction,
         publishFunction,
         quarantineFunction,
       }
@@ -311,22 +294,15 @@ export class NofoPipelineStack extends cdk.NestedStack {
 
     this.nofoProcessingStateMachine = nofoProcessing.stateMachine;
 
-    // --- Dispatcher Lambda (SQS -> Step Functions) ---
-
-    const dispatcherFunction = new lambda.Function(this, "PipelineDispatcherFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(path.join(__dirname, "nofo-pipeline")),
-      handler: "dispatcher/index.handler",
-      layers: [props.jsSharedLayer],
+    const dispatcherFunction = pipelineFunction("PipelineDispatcherFunction", "dispatcher", {
       environment: {
         STATE_MACHINE_ARN: nofoProcessing.stateMachine.stateMachineArn,
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
         REVIEW_TABLE_NAME: props.nofoProcessingReviewTable.tableName,
         ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-        BUCKET: props.ffioNofosBucket.bucketName,
+        BUCKET: props.grantBucket.bucketName,
       },
-      // The dispatcher only enqueues work now — it no longer waits for the state machine, which
-      // may run up to 45 min (longer than any Lambda can live).
+      // Only starts executions; the state machine can run 45 min.
       timeout: cdk.Duration.minutes(1),
       memorySize: 256,
     });
@@ -335,7 +311,7 @@ export class NofoPipelineStack extends cdk.NestedStack {
     dispatcherFunction.addToRolePolicy(reviewTableReadWritePolicy(props.nofoProcessingReviewTable.tableArn));
     // Reads whether the grant already has a published summary.json, which keeps it live.
     dispatcherFunction.addToRolePolicy(s3ReadOnlyPolicy(artifactsBucketArn));
-    dispatcherFunction.addToRolePolicy(s3ReadOnlyPolicy(props.ffioNofosBucket.bucketArn));
+    dispatcherFunction.addToRolePolicy(s3ReadOnlyPolicy(props.grantBucket.bucketArn));
     // Copies a live grant's document into _pending/ for its new version's run, and clears an earlier run's files there.
     dispatcherFunction.addToRolePolicy(
       new iam.PolicyStatement({
@@ -370,19 +346,14 @@ export class NofoPipelineStack extends cdk.NestedStack {
       })
     );
 
-    // --- DLQ Processor Lambda (EventBridge schedule) ---
-
-    const dlqProcessorFunction = new lambda.Function(this, "DLQProcessorFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(path.join(__dirname, "nofo-pipeline")),
-      handler: "dlq-processor/index.handler",
+    const dlqProcessorFunction = pipelineFunction("DLQProcessorFunction", "dlq-processor", {
       environment: {
         DLQ_URL: props.nofoProcessingDlqUrl,
         SCRAPER_DLQ_URL: props.scraperDownloadDlqUrl,
         REVIEW_TABLE_NAME: props.nofoProcessingReviewTable.tableName,
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
         ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
-        BUCKET: props.ffioNofosBucket.bucketName,
+        BUCKET: props.grantBucket.bucketName,
       },
       timeout: cdk.Duration.minutes(5),
       memorySize: 256,
@@ -390,7 +361,7 @@ export class NofoPipelineStack extends cdk.NestedStack {
     dlqProcessorFunction.addToRolePolicy(reviewTableReadWritePolicy(props.nofoProcessingReviewTable.tableArn));
     dlqProcessorFunction.addToRolePolicy(metadataTableReadWritePolicy(props.nofoMetadataTable.tableArn));
     dlqProcessorFunction.addToRolePolicy(s3ReadOnlyPolicy(artifactsBucketArn));
-    dlqProcessorFunction.addToRolePolicy(s3ReadOnlyPolicy(props.ffioNofosBucket.bucketArn));
+    dlqProcessorFunction.addToRolePolicy(s3ReadOnlyPolicy(props.grantBucket.bucketArn));
     dlqProcessorFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
@@ -405,23 +376,15 @@ export class NofoPipelineStack extends cdk.NestedStack {
     });
     dlqProcessorRule.addTarget(new targets.LambdaFunction(dlqProcessorFunction));
 
-    // --- Admin API Lambda ---
-
-    const nofoAdminFunction = new lambda.Function(this, "NofoAdminFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(path.join(__dirname, "nofo-pipeline")),
-      handler: "admin/index.handler",
-      layers: [props.jsSharedLayer],
+    const nofoAdminFunction = pipelineFunction("NofoAdminFunction", "admin", {
       environment: {
         REVIEW_TABLE_NAME: props.nofoProcessingReviewTable.tableName,
         NOFO_METADATA_TABLE_NAME: props.nofoMetadataTable.tableName,
-        BUCKET: props.ffioNofosBucket.bucketName,
+        BUCKET: props.grantBucket.bucketName,
         ARTIFACTS_BUCKET: props.grantArtifactsBucket.bucketName,
         PUBLISH_FUNCTION_NAME: publishFunction.functionName,
         HAIKU_MODEL_ID: props.haikuNofoProfileArn,
-        SUPPORTED_STATES: props.supportedStatesEnv,
-        LEGACY_STATELESS_ADMIN_IS_PLATFORM: props.legacyStatelessAdminIsPlatform,
-        ...props.singleStateEnv,
+        ...props.stateEnv,
       },
       timeout: cdk.Duration.seconds(30),
       memorySize: 256,
@@ -441,14 +404,14 @@ export class NofoPipelineStack extends cdk.NestedStack {
         effect: iam.Effect.ALLOW,
         actions: ["s3:ListBucket", "s3:GetObject", "s3:DeleteObject", "s3:PutObject"],
         resources: [
-          props.ffioNofosBucket.bucketArn,
-          props.ffioNofosBucket.bucketArn + "/*",
+          props.grantBucket.bucketArn,
+          props.grantBucket.bucketArn + "/*",
         ],
       })
     );
     nofoAdminFunction.addToRolePolicy(s3ListBucketPolicy(artifactsBucketArn));
     nofoAdminFunction.addToRolePolicy(s3ObjectReadWriteDeletePolicy(artifactsBucketArn));
-    nofoAdminFunction.addToRolePolicy(swapPolicy(props.ffioNofosBucket.bucketArn, artifactsBucketArn));
+    nofoAdminFunction.addToRolePolicy(swapPolicy(props.grantBucket.bucketArn, artifactsBucketArn));
     nofoAdminFunction.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
@@ -461,7 +424,7 @@ export class NofoPipelineStack extends cdk.NestedStack {
     this.extractTextFunction = extractTextFunction;
     this.extractAndAnalyzeFunction = extractAndAnalyzeFunction;
     this.synthesizeFunction = synthesizeFunction;
-    this.validateFunction = validateFunction;
+    this.contentCheckFunction = contentCheckFunction;
     this.dispatcherFunction = dispatcherFunction;
     this.dlqProcessorFunction = dlqProcessorFunction;
   }

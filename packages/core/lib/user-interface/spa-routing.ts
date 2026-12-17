@@ -77,5 +77,3 @@ function handler(event) {
   return request;
 }
 `;
-
-export const SPA_ROUTING_CODE = spaRoutingCode();

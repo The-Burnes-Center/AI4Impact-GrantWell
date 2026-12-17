@@ -1,5 +1,6 @@
 import type { FormEvent } from "react";
-import { Button, Form, Spinner } from "react-bootstrap";
+import { Button, Form } from "react-bootstrap";
+import AuthSubmitButton from "./AuthSubmitButton";
 
 interface ForgotPasswordStepProps {
   email: string;
@@ -41,22 +42,7 @@ export default function ForgotPasswordStep({
           />
         </Form.Group>
         <div className="login-form-actions">
-          <Button
-            variant="primary"
-            type="submit"
-            aria-disabled={loading || undefined}
-            className="gw-btn gw-btn--primary login-submit-button"
-            aria-busy={loading}
-          >
-            {loading ? (
-              <>
-                <Spinner animation="border" size="sm" aria-hidden="true" className="me-2" />
-                Sending...
-              </>
-            ) : (
-              "Send verification code"
-            )}
-          </Button>
+          <AuthSubmitButton loading={loading} label="Send verification code" busyLabel="Sending..." />
         </div>
       </Form>
       <div className="login-form-footer">
@@ -65,7 +51,7 @@ export default function ForgotPasswordStep({
           type="button"
           onClick={onBackToSignIn}
           disabled={loading}
-          className="create-account-link"
+          className="create-account-link auth-link"
         >
           Back to sign in
         </Button>

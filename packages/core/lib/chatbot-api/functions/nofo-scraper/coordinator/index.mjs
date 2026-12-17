@@ -18,7 +18,7 @@ import {
   sleep,
   RATE_LIMIT_DELAY,
 } from '../shared/utils.mjs';
-import { canEditAnyNofo, jsonResponse, requireAdmin, resolveCallerScope } from 'grantwell-shared';
+import { canEditAnyGrant, jsonResponse, requireAdmin, resolveCallerScope } from 'grantwell-shared';
 
 const API_KEY = process.env.GRANTS_GOV_API_KEY;
 const METADATA_TABLE = process.env.NOFO_METADATA_TABLE_NAME;
@@ -32,7 +32,6 @@ async function batchGetMetadata(titles) {
   const result = new Map();
   if (titles.length === 0) return result;
 
-  // DynamoDB BatchGetItem supports up to 100 keys per call
   const BATCH_SIZE = 100;
   for (let i = 0; i < titles.length; i += BATCH_SIZE) {
     const batch = titles.slice(i, i + BATCH_SIZE);
@@ -79,7 +78,7 @@ async function findByOpportunityId(opportunityId) {
     const item = response.Items?.[0];
     return item ? unmarshall(item) : null;
   } catch (err) {
-    // The index backfills after deploy; until then a miss just means "new", as before.
+    // A failed lookup is treated as a new opportunity.
     console.warn(`OpportunityIdIndex lookup failed for ${opportunityId}: ${err.message}`);
     return null;
   }
@@ -101,9 +100,6 @@ function isUnfinishedScrape(existing, opportunityId, apiUpdatedAt) {
   );
 }
 
-/**
- * Send SQS messages in batches of up to 10.
- */
 async function sendMessageBatch(messages) {
   const SQS_BATCH_SIZE = 10;
   for (let i = 0; i < messages.length; i += SQS_BATCH_SIZE) {
@@ -121,9 +117,7 @@ async function sendMessageBatch(messages) {
   }
 }
 
-/**
- * Fetch a page with retries. Returns null if all retries exhausted.
- */
+/** null once every retry failed. */
 async function fetchPageWithRetry(pageNumber) {
   for (let attempt = 1; attempt <= PAGE_RETRY_LIMIT; attempt++) {
     try {
@@ -147,8 +141,8 @@ export const handler = async (event) => {
   // EventBridge invocations pass through unchanged.
   const forbidden = requireAdmin(event);
   if (forbidden) return forbidden;
-  if (event?.requestContext && !canEditAnyNofo(resolveCallerScope(event))) {
-    return jsonResponse(403, { error: "Forbidden: only a developer or platform admin can run the scraper" });
+  if (event?.requestContext && !canEditAnyGrant(resolveCallerScope(event))) {
+    return jsonResponse(403, { error: "Forbidden: only a developer or moderator can run the scraper" });
   }
 
   if (!API_KEY) throw new Error('GRANTS_GOV_API_KEY not set');
@@ -179,7 +173,6 @@ export const handler = async (event) => {
       if (opportunities.length === 0) break;
       totalChecked += opportunities.length;
 
-      // 1. Batch-fetch all existing metadata for this page
       const normalizedTitles = opportunities.map((o) => normalizeNofoFolderName(o.opportunity_title));
       let existingMap;
       try {
@@ -191,7 +184,6 @@ export const handler = async (event) => {
         continue;
       }
 
-      // 2. Classify each opportunity as new, updated, or skipped
       const toQueue = [];
 
       for (const opp of opportunities) {
@@ -244,7 +236,6 @@ export const handler = async (event) => {
         }
       }
 
-      // 3. Batch-send SQS messages
       if (toQueue.length > 0) {
         try {
           await sendMessageBatch(toQueue);
@@ -260,6 +251,7 @@ export const handler = async (event) => {
       pageNumber++;
     }
   } catch (err) {
+    // Pinned by LOG_MARKERS.scraperFatal.
     console.error('Fatal coordinator error:', err.message);
     errorCount++;
   }
@@ -276,9 +268,5 @@ export const handler = async (event) => {
 
   console.log('Scraper Coordinator finished:', JSON.stringify(summary));
 
-  return {
-    statusCode: 200,
-    headers: { 'Access-Control-Allow-Origin': '*' },
-    body: JSON.stringify({ message: 'Scraper coordination completed', ...summary }),
-  };
+  return jsonResponse(200, { message: 'Scraper coordination completed', ...summary });
 };

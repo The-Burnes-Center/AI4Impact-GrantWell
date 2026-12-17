@@ -1,6 +1,5 @@
-import { Utils } from "../utils";
 import { AppConfig } from "../types/app";
-import { apiFetch } from "../session-ended";
+import { requestJson } from "./request";
 import type { OutcomeInput, OutcomeStatus } from "../application-outcomes";
 
 export interface ApplicationOutcome {
@@ -46,20 +45,8 @@ export class OutcomesClient {
     this.API = appConfig.httpEndpoint;
   }
 
-  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const token = await Utils.authenticate();
-    const response = await apiFetch(`${this.API}${path}`, {
-      ...init,
-      headers: { "Content-Type": "application/json", Authorization: token },
-    });
-    if (!response.ok) {
-      const message = await response
-        .json()
-        .then((b: { message?: string }): string | null => b?.message ?? null)
-        .catch((): string | null => null);
-      throw new Error(message || `Error: ${response.status}`);
-    }
-    return response.json();
+  private request<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+    return requestJson<T>(`${this.API}${path}`, { ...init, messageFrom: ["message"] });
   }
 
   async list(): Promise<ApplicationOutcome[]> {
@@ -73,12 +60,12 @@ export class OutcomesClient {
   async record(sessionId: string, outcome: OutcomeInput): Promise<ApplicationOutcome> {
     return this.request(`/application-outcomes/${encodeURIComponent(sessionId)}`, {
       method: "PUT",
-      body: JSON.stringify(outcome),
+      body: outcome,
     });
   }
 
   async snooze(sessionIds: string[]): Promise<void> {
-    await this.request("/application-outcomes/snooze", { method: "POST", body: JSON.stringify({ sessionIds }) });
+    await this.request("/application-outcomes/snooze", { method: "POST", body: { sessionIds } });
   }
 
   async adminList(state?: string): Promise<AdminOutcome[]> {

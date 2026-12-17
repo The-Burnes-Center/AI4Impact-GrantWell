@@ -540,12 +540,12 @@
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--gw-color-primary) 25%, transparent);
 }
 
-.marketing__signin a:not(.marketing__nav-link),
+.marketing__signin a:not(.marketing__nav-link):not(.gw-btn),
 .marketing__signin .btn-link {
   color: var(--mk-green-dark);
 }
 
-.marketing__signin a:not(.marketing__nav-link):hover,
+.marketing__signin a:not(.marketing__nav-link):not(.gw-btn):hover,
 .marketing__signin .btn-link:hover {
   color: var(--mk-green-deepest);
 }
@@ -753,4 +753,171 @@
   .marketing__signin { padding: 24px 0; }
   .marketing__signin-inner { padding: 16px 16px 48px; }
   .marketing__signin .auth-login-card { padding: 24px 16px; }
+}
+
+/* pages/landing/StateSitesSignpost.tsx: a card overlapping the hero's lower edge, on the features' green. */
+.mk-state-sites {
+  position: relative;
+  z-index: 3;
+  margin-top: -24px;
+  padding: 0 80px 40px;
+  background: linear-gradient(transparent 24px, var(--mk-green-light) 24px);
+}
+
+.mk-state-sites__card {
+  overflow: hidden;
+  background: var(--mk-white);
+  border: 1px solid var(--gw-color-border-strong);
+  border-radius: 14px;
+  box-shadow: 0 10px 28px rgba(20, 40, 36, 0.14);
+}
+
+.mk-state-sites__main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 24px;
+  padding: 28px 28px 24px 36px;
+}
+
+.mk-state-sites__intro {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.mk-state-sites__title {
+  margin: 0;
+  font-family: var(--gw-font-serif);
+  font-size: 28px;
+  font-weight: 400;
+  line-height: 1.2;
+  color: var(--mk-green-dark);
+}
+
+.mk-state-sites__text {
+  margin: 10px 0 0;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.mk-state-sites__list {
+  display: flex;
+  flex-wrap: wrap;
+  flex: 999 1 560px;
+  gap: 24px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mk-state-sites__list li {
+  flex: 1 1 300px;
+  min-width: 0;
+}
+
+.mk-state-sites__link {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  box-sizing: border-box;
+  height: 100%;
+  min-height: 96px;
+  padding: 14px 20px 14px 16px;
+  border: 1px solid var(--mk-green);
+  border-radius: 10px;
+  background: var(--mk-white);
+  color: var(--mk-black);
+  text-decoration: none;
+}
+
+.mk-state-sites__link:hover {
+  background: var(--mk-green-light);
+  border-color: var(--mk-green-dark);
+}
+
+.mk-state-sites__link:focus-visible,
+.mk-state-sites__start:focus-visible {
+  outline: var(--gw-focus-width) solid var(--gw-color-focus);
+  outline-offset: var(--gw-focus-offset);
+}
+
+.mk-state-sites__mark {
+  flex: none;
+  width: 72px;
+  height: 64px;
+  object-fit: contain;
+}
+
+.mk-state-sites__label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.mk-state-sites__name {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--mk-green-dark);
+}
+
+.mk-state-sites__host {
+  font-size: 15px;
+  color: #4a4a4a;
+  overflow-wrap: anywhere;
+}
+
+.mk-state-sites__arrow {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-left: auto;
+  color: var(--mk-green-dark);
+}
+
+.mk-state-sites__start .mk-state-sites__arrow {
+  width: 18px;
+  height: 18px;
+  margin-left: 0;
+  color: currentColor;
+}
+
+.mk-state-sites__welcome {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  padding: 16px 36px;
+  background: color-mix(in srgb, var(--mk-green-light) 50%, var(--mk-white));
+  border-top: 1px solid var(--mk-green-light);
+}
+
+.mk-state-sites__welcome p {
+  margin: 0;
+  font-size: 17px;
+  color: #1f1f1f;
+}
+
+.mk-state-sites__welcome strong {
+  color: var(--mk-green-dark);
+}
+
+.mk-state-sites__start {
+  min-height: 44px;
+}
+
+@media (max-width: 960px) {
+  .mk-state-sites { padding: 0 24px 32px; }
+  .mk-state-sites__main { padding: 24px 20px 20px; }
+  .mk-state-sites__welcome { padding: 16px 20px; }
+  .mk-state-sites__title { font-size: 24px; }
+}
+
+@media (max-width: 480px) {
+  .mk-state-sites { padding: 0 16px 24px; }
+  .mk-state-sites__main { padding: 20px 16px 16px; }
+  .mk-state-sites__welcome { padding: 16px; }
+  .mk-state-sites__link { gap: 12px; padding: 12px; }
+  .mk-state-sites__mark { width: 44px; height: 40px; }
+  .mk-state-sites__name { overflow-wrap: anywhere; }
 }

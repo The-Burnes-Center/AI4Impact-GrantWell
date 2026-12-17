@@ -96,13 +96,13 @@ function textAsParagraphs(text: string, schema: Schema): PMNode[] {
 }
 
 /** Keeps headings, bold, italic, lists, links, paragraphs and tables; everything else becomes plain text. */
-export function sanitizePastedSlice(slice: Slice, schema: Schema): Slice {
+function sanitizePastedSlice(slice: Slice, schema: Schema): Slice {
   const fragment = Fragment.fromArray(sanitizeNodes(slice.content, schema));
   const max = Slice.maxOpen(fragment);
   return new Slice(fragment, Math.min(slice.openStart, max.openStart), Math.min(slice.openEnd, max.openEnd));
 }
 
-export function normalizePastedHtml(html: string): string {
+function normalizePastedHtml(html: string): string {
   return html
     .replace(/<(\/?)h[12](?=[\s>])/gi, "<$1h3")
     .replace(/<(\/?)h[56](?=[\s>])/gi, "<$1h4");

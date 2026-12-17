@@ -1,17 +1,12 @@
-/**
- * This file defines the main construct for the ChatBot API using AWS CDK.
- * It sets up the WebSocket and REST APIs, integrates various Lambda functions,
- * and configures DynamoDB tables and S3 buckets for storing chat history and NOFO data.
- */
-
 import { NagSuppressions } from "cdk-nag";
 import * as cdk from "aws-cdk-lib";
-import { AuthorizationStack } from "../authorization";
+import { Authorization } from "../authorization";
 import { WebsocketBackendAPI } from "./gateway/websocket-api";
-import { RestBackendAPI } from "./gateway/rest-api";
-import { LambdaFunctionStack } from "./functions/functions";
+import { HttpBackendApi } from "./gateway/rest-api";
+import { LambdaFunctions } from "./functions/functions";
+import { nodeFunction } from "./functions/node-function";
 import { TableStack } from "./tables/tables";
-import { S3BucketStack } from "./buckets/buckets";
+import { Buckets } from "./buckets/buckets";
 import {
   WebSocketLambdaIntegration,
   HttpLambdaIntegration,
@@ -25,38 +20,35 @@ import { Construct } from "constructs";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as logs from "aws-cdk-lib/aws-logs";
-import * as path from "path";
-import { InstanceConfig, allowedOrigins, limits, profileForm, regions, singleState, supportedStatesEnv } from "../config/instance-config";
-
-// See the matching constant in functions/functions.ts: while "true", a legacy stateless Admin
-// still resolves to platform-wide. Flip both to "false" only after migrating every pool.
-const LEGACY_STATELESS_ADMIN_IS_PLATFORM = "true";
+import { usStatesEnv } from "../config/us-states";
+import { InstanceConfig, allowedOrigins, limits, profileForm, regions, stateEnv } from "../config/instance-config";
 
 export interface ChatbotAPIProps {
   readonly config: InstanceConfig;
-  readonly authentication: AuthorizationStack;
+  readonly authentication: Authorization;
   readonly grantsGovApiKey: string;
   /** Email header logo width at 28 px high. */
   readonly digestLogoWidth: number;
 }
 
 export class ChatBotApi extends Construct {
-  public readonly httpAPI: RestBackendAPI;
+  public readonly httpAPI: HttpBackendApi;
   public readonly wsAPI: WebsocketBackendAPI;
-  public readonly lambdaFunctions: LambdaFunctionStack;
+  public readonly lambdaFunctions: LambdaFunctions;
   public readonly draftGeneratorAPILogGroup: logs.LogGroup;
 
   constructor(scope: Construct, id: string, props: ChatbotAPIProps) {
     super(scope, id);
 
-    const SUPPORTED_STATES_ENV = supportedStatesEnv(props.config);
+    const STATE_ENV = stateEnv(props.config);
     const tables = new TableStack(this, "TableStack");
     const origins = allowedOrigins(props.config);
-    const buckets = new S3BucketStack(this, "BucketStack", { allowedOrigins: origins });
+    const buckets = new Buckets(this, { allowedOrigins: origins });
 
     const instanceLimits = limits(props.config);
-    const restBackend = new RestBackendAPI(this, "RestBackend", { throttle: instanceLimits.httpApiThrottle, allowedOrigins: origins });
+    const restBackend = new HttpBackendApi(this, "RestBackend", { throttle: instanceLimits.httpApiThrottle, allowedOrigins: origins });
     this.httpAPI = restBackend;
+    const httpApi = restBackend.httpApi;
     const websocketBackend = new WebsocketBackendAPI(
       this,
       "WebsocketBackend",
@@ -64,27 +56,11 @@ export class ChatBotApi extends Construct {
     );
     this.wsAPI = websocketBackend;
 
-    const lambdaFunctions = new LambdaFunctionStack(this, "LambdaFunctions", {
+    const lambdaFunctions = new LambdaFunctions(this, {
       config: props.config,
       wsApiEndpoint: websocketBackend.wsAPIStage.url,
-      sessionTable: tables.historyTable,
-      draftTable: tables.draftTable,
-      draftVersionTable: tables.draftVersionTable,
-      nofoMetadataTable: tables.nofoMetadataTable,
-      nofoProcessingReviewTable: tables.nofoProcessingReviewTable,
-      draftGenerationJobsTable: tables.draftGenerationJobsTable,
-      featureRolloutTable: tables.featureRolloutTable,
-      userNotificationPrefsTable: tables.userNotificationPrefsTable,
-      digestSendLogTable: tables.digestSendLogTable,
-      digestSuppressionTable: tables.digestSuppressionTable,
-      nofoStateOverlayTable: tables.nofoStateOverlayTable,
-      analyticsTable: tables.analyticsTable,
-      dailyUsageTable: tables.dailyUsageTable,
-      applicationOutcomeTable: tables.applicationOutcomeTable,
-      userDocumentTable: tables.userDocumentTable,
-      ffioNofosBucket: buckets.ffioNofosBucket,
-      grantArtifactsBucket: buckets.grantArtifactsBucket,
-      userDocumentsBucket: buckets.userDocumentsBucket,
+      tables,
+      buckets,
       grantsGovApiKey: props.grantsGovApiKey,
       digestLogoWidth: props.digestLogoWidth,
       userPool: props.authentication.userPool,
@@ -93,7 +69,7 @@ export class ChatBotApi extends Construct {
 
     const wsAuthorizer = new WebSocketLambdaAuthorizer(
       "WebSocketAuthorizer",
-      props.authentication.lambdaAuthorizer,
+      props.authentication.websocketAuthorizerFunction,
       {
         identitySource: ["route.request.querystring.Authorization"],
       }
@@ -140,253 +116,58 @@ export class ChatBotApi extends Construct {
       }
     );
 
-    const sessionAPIIntegration = new HttpLambdaIntegration(
-      "SessionAPIIntegration",
-      lambdaFunctions.sessionFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/user-session",
-      methods: [
-        apigwv2.HttpMethod.GET,
-        apigwv2.HttpMethod.POST,
-        apigwv2.HttpMethod.DELETE,
-      ],
-      integration: sessionAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
+    const { GET, POST, PUT, PATCH, DELETE } = apigwv2.HttpMethod;
+    // The integration ID names the Lambda permission, so it is part of the logical ID.
+    const routes = (integrationId: string, handler: lambda.IFunction, paths: [string, apigwv2.HttpMethod[]][]) => {
+      const integration = new HttpLambdaIntegration(integrationId, handler);
+      for (const [routePath, methods] of paths) {
+        httpApi.addRoutes({ path: routePath, methods, integration, authorizer: httpAuthorizer });
+      }
+    };
 
-    // Add draft editor Lambda integration
-    const draftAPIIntegration = new HttpLambdaIntegration(
-      "DraftAPIIntegration",
-      lambdaFunctions.draftFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/user-draft",
-      methods: [
-        apigwv2.HttpMethod.GET,
-        apigwv2.HttpMethod.POST,
-        apigwv2.HttpMethod.DELETE,
-      ],
-      integration: draftAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
+    routes("SessionAPIIntegration", lambdaFunctions.sessionFunction, [["/user-session", [GET, POST, DELETE]]]);
+    routes("DraftAPIIntegration", lambdaFunctions.draftFunction, [["/user-draft", [GET, POST, DELETE]]]);
+    routes("S3GetAPIIntegration", lambdaFunctions.listDocumentsFunction, [["/user-documents/list", [POST]]]);
+    routes("S3GetNofosAPIIntegration", lambdaFunctions.nofoListFunction, [["/s3-nofo-bucket-data", [GET]]]);
+    routes("S3GetNofoSummaryAPIIntegration", lambdaFunctions.nofoSummaryFunction, [["/s3-nofo-summary", [GET]]]);
+    routes("NofoSummaryUpdateAPIIntegration", lambdaFunctions.nofoSummaryUpdateFunction, [["/s3-nofo-summary-update", [POST]]]);
+    routes("NofoStateOverlayIntegration", lambdaFunctions.nofoStateOverlayFunction, [["/nofo-overlay", [GET, PUT, DELETE]]]);
+    routes("NofoPromoteCopyIntegration", lambdaFunctions.nofoPromoteCopyFunction, [["/nofo-promote-copy", [POST]]]);
+    routes("S3DeleteAPIIntegration", lambdaFunctions.deleteDocumentFunction, [["/user-documents/delete", [POST]]]);
+    routes("S3UploadAPIIntegration", lambdaFunctions.documentUploadUrlFunction, [["/user-documents/upload-url", [POST]]]);
+    routes("S3DownloadAPIIntegration", lambdaFunctions.documentDownloadUrlFunction, [
+      ["/user-documents/download-url", [POST]],
+      ["/grant-pdf-url", [GET]],
+    ]);
+    routes("DocumentSafeguardsIntegration", lambdaFunctions.documentSafeguardsFunction, [
+      ["/user-documents/type", [POST]],
+      ["/user-documents/relevance", [POST]],
+      ["/user-documents/relevance/review", [POST]],
+      ["/admin/document-reviews", [GET, POST]],
+    ]);
+    // /test-url is the old path, kept for one release so a page loaded before the deploy still uploads.
+    routes("nofoUploadS3APIHandlerFunction", lambdaFunctions.nofoUploadUrlFunction, [
+      ["/test-url", [POST]],
+      ["/admin/grant-upload-url", [POST]],
+    ]);
+    routes("AIGrantSearchAPIIntegration", lambdaFunctions.aiGrantSearchFunction, [["/ai-grant-search", [POST]]]);
+    routes("NofoStatusAPIIntegration", lambdaFunctions.nofoStatusFunction, [["/s3-nofo-status", [POST]]]);
+    routes("NofoQuestionsAPIIntegration", lambdaFunctions.nofoQuestionsFunction, [["/s3-nofo-questions", [GET]]]);
+    routes("NofoRenameAPIIntegration", lambdaFunctions.nofoRenameFunction, [["/s3-nofo-rename", [POST]]]);
+    routes("NofoDeleteAPIIntegration", lambdaFunctions.nofoDeleteFunction, [["/s3-nofo-delete", [DELETE]]]);
 
-    lambdaFunctions.chatFunction.addEnvironment(
-      "SESSION_HANDLER",
-      lambdaFunctions.sessionFunction.functionName
-    );
-
-    const s3GetAPIIntegration = new HttpLambdaIntegration(
-      "S3GetAPIIntegration",
-      lambdaFunctions.getS3Function
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/user-documents/list",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: s3GetAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    const s3GetNofosAPIIntegration = new HttpLambdaIntegration(
-      "S3GetNofosAPIIntegration",
-      lambdaFunctions.getNOFOsList
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/s3-nofo-bucket-data",
-      methods: [apigwv2.HttpMethod.GET],
-      integration: s3GetNofosAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    const s3GetNofoSummaryAPIIntegration = new HttpLambdaIntegration(
-      "S3GetNofoSummaryAPIIntegration",
-      lambdaFunctions.getNOFOSummary
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/s3-nofo-summary",
-      methods: [apigwv2.HttpMethod.GET],
-      integration: s3GetNofoSummaryAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    const nofoSummaryUpdateAPIIntegration = new HttpLambdaIntegration(
-      "NofoSummaryUpdateAPIIntegration",
-      lambdaFunctions.nofoSummaryUpdateFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/s3-nofo-summary-update",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: nofoSummaryUpdateAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    const nofoStateOverlayIntegration = new HttpLambdaIntegration(
-      "NofoStateOverlayIntegration",
-      lambdaFunctions.nofoStateOverlayFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/nofo-overlay",
-      methods: [apigwv2.HttpMethod.GET, apigwv2.HttpMethod.PUT, apigwv2.HttpMethod.DELETE],
-      integration: nofoStateOverlayIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    const nofoPromoteCopyIntegration = new HttpLambdaIntegration(
-      "NofoPromoteCopyIntegration",
-      lambdaFunctions.nofoPromoteCopyFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/nofo-promote-copy",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: nofoPromoteCopyIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    const s3DeleteAPIIntegration = new HttpLambdaIntegration(
-      "S3DeleteAPIIntegration",
-      lambdaFunctions.deleteS3Function
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/user-documents/delete",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: s3DeleteAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    const s3UploadAPIIntegration = new HttpLambdaIntegration(
-      "S3UploadAPIIntegration",
-      lambdaFunctions.uploadS3Function
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/user-documents/upload-url",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: s3UploadAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    const s3DownloadAPIIntegration = new HttpLambdaIntegration(
-      "S3DownloadAPIIntegration",
-      lambdaFunctions.downloadS3Function
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/user-documents/download-url",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: s3DownloadAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-    restBackend.restAPI.addRoutes({
-      path: "/grant-pdf-url",
-      methods: [apigwv2.HttpMethod.GET],
-      integration: s3DownloadAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    const documentSafeguardsIntegration = new HttpLambdaIntegration(
-      "DocumentSafeguardsIntegration",
-      lambdaFunctions.documentSafeguardsFunction
-    );
-    for (const [routePath, methods] of [
-      ["/user-documents/type", [apigwv2.HttpMethod.POST]],
-      ["/user-documents/relevance", [apigwv2.HttpMethod.POST]],
-      ["/user-documents/relevance/review", [apigwv2.HttpMethod.POST]],
-      ["/admin/document-reviews", [apigwv2.HttpMethod.GET, apigwv2.HttpMethod.POST]],
-    ] as const) {
-      restBackend.restAPI.addRoutes({
-        path: routePath,
-        methods: [...methods],
-        integration: documentSafeguardsIntegration,
-        authorizer: httpAuthorizer,
-      });
-    }
-
-    const s3UploadNOFOAPIIntegration = new HttpLambdaIntegration(
-      "nofoUploadS3APIHandlerFunction",
-      lambdaFunctions.uploadNOFOS3Function
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/test-url",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: s3UploadNOFOAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    // Add REST API route for AI grant search (hybrid BM25 + semantic)
-    const aiGrantSearchAPIIntegration = new HttpLambdaIntegration(
-      "AIGrantSearchAPIIntegration",
-      lambdaFunctions.aiGrantSearchFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/ai-grant-search",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: aiGrantSearchAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    // Add REST API route for NOFO status updates
-    const nofoStatusAPIIntegration = new HttpLambdaIntegration(
-      "NofoStatusAPIIntegration",
-      lambdaFunctions.nofoStatusFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/s3-nofo-status",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: nofoStatusAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    // Add REST API route for NOFO questions
-    const nofoQuestionsAPIIntegration = new HttpLambdaIntegration(
-      "NofoQuestionsAPIIntegration",
-      lambdaFunctions.getNOFOQuestions
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/s3-nofo-questions",
-      methods: [apigwv2.HttpMethod.GET],
-      integration: nofoQuestionsAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    const nofoRenameAPIIntegration = new HttpLambdaIntegration(
-      "NofoRenameAPIIntegration",
-      lambdaFunctions.nofoRenameFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/s3-nofo-rename",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: nofoRenameAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    const nofoDeleteAPIIntegration = new HttpLambdaIntegration(
-      "NofoDeleteAPIIntegration",
-      lambdaFunctions.nofoDeleteFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/s3-nofo-delete",
-      methods: [apigwv2.HttpMethod.DELETE],
-      integration: nofoDeleteAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    // Add REST API route for draft generation
-    // Create a dedicated API function that starts jobs asynchronously
     const draftGeneratorAPILogGroup = new logs.LogGroup(this, "DraftGeneratorAPIFunctionLogGroup", {
       retention: logs.RetentionDays.THREE_MONTHS,
     });
     this.draftGeneratorAPILogGroup = draftGeneratorAPILogGroup;
-    const draftGeneratorAPIFunction = new lambda.Function(this, "DraftGeneratorAPIFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(
-        path.join(__dirname, "gateway/api-routes/draft-generation")
-      ),
-      handler: "index.handler",
+    const draftGeneratorAPIFunction = nodeFunction(this, "DraftGeneratorAPIFunction", {
+      dir: "draft-generation-api",
+      sharedLayer: lambdaFunctions.jsSharedLayer,
       environment: {
         DRAFT_GENERATION_STATE_MACHINE_ARN: lambdaFunctions.draftGenerationStateMachine.stateMachineArn,
         DRAFT_GENERATION_JOBS_TABLE_NAME: tables.draftGenerationJobsTable.tableName,
         NOFO_METADATA_TABLE_NAME: tables.nofoMetadataTable.tableName,
-        SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-      LEGACY_STATELESS_ADMIN_IS_PLATFORM,
-        ...(singleState(props.config) && { SINGLE_STATE: singleState(props.config)!.code }),
+        ...STATE_ENV,
         DAILY_USAGE_TABLE_NAME: tables.dailyUsageTable.tableName,
         APPLICATIONS_PER_DAY: String(instanceLimits.applicationsPerDay),
       },
@@ -394,34 +175,16 @@ export class ChatBotApi extends Construct {
       logGroup: draftGeneratorAPILogGroup,
     });
 
-    // Grant permission to start Step Functions execution
     lambdaFunctions.draftGenerationStateMachine.grantStartExecution(draftGeneratorAPIFunction);
-
-    // Grant DynamoDB write permissions for creating job status
     tables.draftGenerationJobsTable.grantWriteData(draftGeneratorAPIFunction);
-
     // Read access to NOFOMetadataTable for the per-NOFO state gate.
     tables.nofoMetadataTable.grantReadData(draftGeneratorAPIFunction);
     tables.dailyUsageTable.grant(draftGeneratorAPIFunction, "dynamodb:UpdateItem");
-    
-    const draftGeneratorAPIIntegration = new HttpLambdaIntegration(
-      "DraftGeneratorAPIIntegration",
-      draftGeneratorAPIFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/draft-generation",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: draftGeneratorAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
 
-    // Add REST API route for draft generation job status polling
-    const draftJobStatusFunction = new lambda.Function(this, "DraftJobStatusFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(
-        path.join(__dirname, "gateway/api-routes/draft-job-status")
-      ),
-      handler: "index.handler",
+    routes("DraftGeneratorAPIIntegration", draftGeneratorAPIFunction, [["/draft-generation", [POST]]]);
+
+    const draftJobStatusFunction = nodeFunction(this, "DraftJobStatusFunction", {
+      dir: "draft-job-status",
       environment: {
         DRAFT_GENERATION_JOBS_TABLE_NAME: tables.draftGenerationJobsTable.tableName,
         EXPORTS_BUCKET: lambdaFunctions.applicationExportsBucket.bucketName,
@@ -433,32 +196,19 @@ export class ChatBotApi extends Construct {
     });
     tables.draftGenerationJobsTable.grantReadData(draftJobStatusFunction);
     lambdaFunctions.applicationExportsBucket.grantRead(draftJobStatusFunction);
-    
-    const draftJobStatusAPIIntegration = new HttpLambdaIntegration(
-      "DraftJobStatusAPIIntegration",
-      draftJobStatusFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/draft-generation-jobs/{jobId}",
-      methods: [apigwv2.HttpMethod.GET],
-      integration: draftJobStatusAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
 
-    const manageUsersFunction = new lambda.Function(this, "ManageUsersFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(
-        path.join(__dirname, "functions/user-management/users")
-      ),
-      handler: "index.handler",
+    routes("DraftJobStatusAPIIntegration", draftJobStatusFunction, [["/draft-generation-jobs/{jobId}", [GET]]]);
+
+    const manageUsersFunction = nodeFunction(this, "ManageUsersFunction", {
+      dir: "user-management/users",
+      sharedLayer: lambdaFunctions.jsSharedLayer,
       environment: {
         USER_POOL_ID: props.authentication.userPool.userPoolId,
-        SUPPORTED_STATES: SUPPORTED_STATES_ENV,
-      LEGACY_STATELESS_ADMIN_IS_PLATFORM,
-        ...(singleState(props.config) && { SINGLE_STATE: singleState(props.config)!.code }),
+        ...STATE_ENV,
+        US_STATES: usStatesEnv(),
         ...(regions(props.config).length && { REGIONS_ENABLED: "true" }),
         ...(profileForm(props.config) && { PROFILE_FORM_ENABLED: "true" }),
-        CHAT_HISTORY_TABLE_NAME: tables.historyTable.tableName,
+        CHAT_HISTORY_TABLE_NAME: tables.chatHistoryTable.tableName,
         DRAFT_TABLE_NAME: tables.draftTable.tableName,
         DRAFT_VERSION_TABLE_NAME: tables.draftVersionTable.tableName,
         ANALYTICS_TABLE_NAME: tables.analyticsTable.tableName,
@@ -481,7 +231,7 @@ export class ChatBotApi extends Construct {
       new iam.PolicyStatement({
         actions: ["dynamodb:Query", "dynamodb:BatchWriteItem"],
         resources: [
-          tables.historyTable.tableArn,
+          tables.chatHistoryTable.tableArn,
           tables.draftTable.tableArn,
           tables.draftVersionTable.tableArn,
           tables.userDocumentTable.tableArn,
@@ -524,41 +274,16 @@ export class ChatBotApi extends Construct {
       "cognito-idp:AdminUserGlobalSignOut"
     );
 
-    const manageUsersIntegration = new HttpLambdaIntegration(
-      "ManageUsersIntegration",
-      manageUsersFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/user-management/users",
-      methods: [apigwv2.HttpMethod.GET, apigwv2.HttpMethod.POST],
-      integration: manageUsersIntegration,
-      authorizer: httpAuthorizer,
-    });
-    restBackend.restAPI.addRoutes({
-      path: "/user-management/users/{username}",
-      methods: [apigwv2.HttpMethod.DELETE],
-      integration: manageUsersIntegration,
-      authorizer: httpAuthorizer,
-    });
-    restBackend.restAPI.addRoutes({
-      path: "/user-management/users/{username}/roles",
-      methods: [apigwv2.HttpMethod.PATCH],
-      integration: manageUsersIntegration,
-      authorizer: httpAuthorizer,
-    });
-    restBackend.restAPI.addRoutes({
-      path: "/user-management/users/{username}/mfa-reset",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: manageUsersIntegration,
-      authorizer: httpAuthorizer,
-    });
+    routes("ManageUsersIntegration", manageUsersFunction, [
+      ["/user-management/users", [GET, POST]],
+      ["/user-management/users/{username}", [DELETE]],
+      ["/user-management/users/{username}/roles", [PATCH]],
+      ["/user-management/users/{username}/mfa-reset", [POST]],
+    ]);
 
-    const featureRolloutFunction = new lambda.Function(this, "FeatureRolloutFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(
-        path.join(__dirname, "functions/user-management/feature-rollouts")
-      ),
-      handler: "index.handler",
+    const featureRolloutFunction = nodeFunction(this, "FeatureRolloutFunction", {
+      dir: "user-management/feature-rollouts",
+      sharedLayer: lambdaFunctions.jsSharedLayer,
       environment: {
         FEATURE_ROLLOUT_TABLE_NAME: tables.featureRolloutTable.tableName,
         USER_POOL_ID: props.authentication.userPool.userPoolId,
@@ -569,118 +294,53 @@ export class ChatBotApi extends Construct {
     tables.featureRolloutTable.grantReadWriteData(featureRolloutFunction);
     props.authentication.userPool.grant(featureRolloutFunction, "cognito-idp:ListUsers");
 
-    const featureRolloutIntegration = new HttpLambdaIntegration(
-      "FeatureRolloutIntegration",
-      featureRolloutFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/feature-rollouts/me",
-      methods: [apigwv2.HttpMethod.GET],
-      integration: featureRolloutIntegration,
-      authorizer: httpAuthorizer,
-    });
-    restBackend.restAPI.addRoutes({
-      path: "/feature-rollouts/{featureKey}",
-      methods: [apigwv2.HttpMethod.GET, apigwv2.HttpMethod.PATCH],
-      integration: featureRolloutIntegration,
-      authorizer: httpAuthorizer,
-    });
-    restBackend.restAPI.addRoutes({
-      path: "/feature-rollouts/{featureKey}/users",
-      methods: [apigwv2.HttpMethod.GET],
-      integration: featureRolloutIntegration,
-      authorizer: httpAuthorizer,
-    });
-    restBackend.restAPI.addRoutes({
-      path: "/feature-rollouts/{featureKey}/users/{email}",
-      methods: [apigwv2.HttpMethod.PUT, apigwv2.HttpMethod.DELETE],
-      integration: featureRolloutIntegration,
-      authorizer: httpAuthorizer,
-    });
+    routes("FeatureRolloutIntegration", featureRolloutFunction, [
+      ["/feature-rollouts/me", [GET]],
+      ["/feature-rollouts/{featureKey}", [GET, PATCH]],
+      ["/feature-rollouts/{featureKey}/users", [GET]],
+      ["/feature-rollouts/{featureKey}/users/{email}", [PUT, DELETE]],
+    ]);
 
     // Per-user notification preferences (self-service; scoped to the caller by JWT sub).
-    const notificationPrefsFunction = new lambda.Function(this, "NotificationPrefsFunction", {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      code: lambda.Code.fromAsset(
-        path.join(__dirname, "functions/user-management/notification-prefs")
-      ),
-      handler: "index.handler",
+    const notificationPrefsFunction = nodeFunction(this, "NotificationPrefsFunction", {
+      dir: "user-management/notification-prefs",
+      sharedLayer: lambdaFunctions.jsSharedLayer,
       environment: {
         USER_NOTIFICATION_PREFS_TABLE_NAME: tables.userNotificationPrefsTable.tableName,
+        ...STATE_ENV,
       },
       timeout: cdk.Duration.seconds(30),
     });
 
     tables.userNotificationPrefsTable.grantReadWriteData(notificationPrefsFunction);
 
-    const notificationPrefsIntegration = new HttpLambdaIntegration(
-      "NotificationPrefsIntegration",
-      notificationPrefsFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/notification-prefs",
-      methods: [apigwv2.HttpMethod.GET, apigwv2.HttpMethod.PUT],
-      integration: notificationPrefsIntegration,
-      authorizer: httpAuthorizer,
-    });
+    routes("NotificationPrefsIntegration", notificationPrefsFunction, [["/notification-prefs", [GET, PUT]]]);
 
     // Self-service user profile (agency/org/title) — drives the profile-completion gate and
     // last-activity tracking for the analytics dashboard.
-    const userProfileIntegration = new HttpLambdaIntegration(
-      "UserProfileIntegration",
-      lambdaFunctions.userProfileFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/user-profile",
-      methods: [apigwv2.HttpMethod.GET, apigwv2.HttpMethod.PUT],
-      integration: userProfileIntegration,
-      authorizer: httpAuthorizer,
-    });
-    restBackend.restAPI.addRoutes({
-      path: "/user-profile/recently-viewed",
-      methods: [apigwv2.HttpMethod.GET, apigwv2.HttpMethod.PUT],
-      integration: userProfileIntegration,
-      authorizer: httpAuthorizer,
-    });
+    routes("UserProfileIntegration", lambdaFunctions.userProfileFunction, [
+      ["/user-profile", [GET, PUT]],
+      ["/user-profile/recently-viewed", [GET, PUT]],
+    ]);
 
     // Admin analytics dashboard (read-only aggregations). Admin-gated inside the Lambda.
-    const analyticsIntegration = new HttpLambdaIntegration(
-      "AnalyticsIntegration",
-      lambdaFunctions.analyticsFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/admin/analytics",
-      methods: [apigwv2.HttpMethod.GET],
-      integration: analyticsIntegration,
-      authorizer: httpAuthorizer,
-    });
+    routes("AnalyticsIntegration", lambdaFunctions.analyticsFunction, [["/admin/analytics", [GET]]]);
 
-    const applicationOutcomesIntegration = new HttpLambdaIntegration(
-      "ApplicationOutcomesIntegration",
-      lambdaFunctions.applicationOutcomesFunction
-    );
-    for (const [routePath, methods] of [
-      ["/application-outcomes", [apigwv2.HttpMethod.GET]],
-      ["/application-outcomes/due", [apigwv2.HttpMethod.GET]],
-      ["/application-outcomes/snooze", [apigwv2.HttpMethod.POST]],
-      ["/application-outcomes/{sessionId}", [apigwv2.HttpMethod.PUT]],
-      ["/admin/application-outcomes", [apigwv2.HttpMethod.GET]],
-    ] as const) {
-      restBackend.restAPI.addRoutes({
-        path: routePath,
-        methods: [...methods],
-        integration: applicationOutcomesIntegration,
-        authorizer: httpAuthorizer,
-      });
-    }
+    routes("ApplicationOutcomesIntegration", lambdaFunctions.applicationOutcomesFunction, [
+      ["/application-outcomes", [GET]],
+      ["/application-outcomes/due", [GET]],
+      ["/application-outcomes/snooze", [POST]],
+      ["/application-outcomes/{sessionId}", [PUT]],
+      ["/admin/application-outcomes", [GET]],
+    ]);
 
     const notificationUnsubscribeIntegration = new HttpLambdaIntegration(
       "NotificationUnsubscribeIntegration",
       lambdaFunctions.notificationUnsubscribeFunction
     );
-    const unsubscribeRoutes = restBackend.restAPI.addRoutes({
+    const unsubscribeRoutes = httpApi.addRoutes({
       path: "/unsubscribe",
-      methods: [apigwv2.HttpMethod.GET, apigwv2.HttpMethod.POST],
+      methods: [GET, POST],
       integration: notificationUnsubscribeIntegration,
     });
     NagSuppressions.addResourceSuppressions(unsubscribeRoutes, [
@@ -690,129 +350,33 @@ export class ChatBotApi extends Construct {
     // Still the raw execute-api host, which doesn't match the From domain. Branding it needs a
     // `/unsubscribe*` behavior on the app's CloudFront distribution, but that is built by
     // UserInterface after (and from) ChatBotApi and exposes no handle upward, so it has to be added
-    // in lib/user-interface/generate-app.ts before this can use config.siteUrl.
+    // in lib/user-interface/website.ts before this can use config.siteUrl.
     lambdaFunctions.notificationDigestFunction.addEnvironment(
       "UNSUBSCRIBE_URL_BASE",
-      `${restBackend.restAPI.apiEndpoint}/unsubscribe`
+      `${httpApi.apiEndpoint}/unsubscribe`
     );
 
-    // Admin API routes for NOFO processing review
-    const nofoAdminAPIIntegration = new HttpLambdaIntegration(
-      "NofoAdminAPIIntegration",
-      lambdaFunctions.nofoAdminFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/admin/processing-reviews",
-      methods: [apigwv2.HttpMethod.GET],
-      integration: nofoAdminAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-    restBackend.restAPI.addRoutes({
-      path: "/admin/processing-reviews/close-expired",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: nofoAdminAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-    restBackend.restAPI.addRoutes({
-      path: "/admin/processing-reviews/{nofoName}",
-      methods: [apigwv2.HttpMethod.GET],
-      integration: nofoAdminAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-    restBackend.restAPI.addRoutes({
-      path: "/admin/processing-reviews/{nofoName}/approve",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: nofoAdminAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-    restBackend.restAPI.addRoutes({
-      path: "/admin/processing-reviews/{nofoName}/reject",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: nofoAdminAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-    restBackend.restAPI.addRoutes({
-      path: "/admin/processing-reviews/{nofoName}/needs-reupload",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: nofoAdminAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-    restBackend.restAPI.addRoutes({
-      path: "/admin/reupload-nofo",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: nofoAdminAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-    restBackend.restAPI.addRoutes({
-      path: "/admin/processing-metrics",
-      methods: [apigwv2.HttpMethod.GET],
-      integration: nofoAdminAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    const nofoReprocessAPIIntegration = new HttpLambdaIntegration(
-      "NofoReprocessAPIIntegration",
-      lambdaFunctions.nofoReprocessFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/admin/reprocess-nofo",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: nofoReprocessAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    // Add REST API route for automated NOFO scraper (coordinator)
-    const automatedNofoScraperAPIIntegration = new HttpLambdaIntegration(
-      "AutomatedNofoScraperAPIIntegration",
-      lambdaFunctions.scraperCoordinatorFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/automated-nofo-scraper",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: automatedNofoScraperAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    // Add REST API route for application PDF generation
-    const applicationPdfGeneratorAPIIntegration = new HttpLambdaIntegration(
-      "ApplicationPdfGeneratorAPIIntegration",
-      lambdaFunctions.applicationPdfGeneratorFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/generate-pdf",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: applicationPdfGeneratorAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    // Add REST API route for application DOCX generation
-    const applicationDocxGeneratorAPIIntegration = new HttpLambdaIntegration(
-      "ApplicationDocxGeneratorAPIIntegration",
-      lambdaFunctions.applicationDocxGeneratorFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/generate-docx",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: applicationDocxGeneratorAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
-
-    const feedbackProxyAPIIntegration = new HttpLambdaIntegration(
-      "FeedbackProxyAPIIntegration",
-      lambdaFunctions.feedbackProxyFunction
-    );
-    restBackend.restAPI.addRoutes({
-      path: "/submit-feedback",
-      methods: [apigwv2.HttpMethod.POST],
-      integration: feedbackProxyAPIIntegration,
-      authorizer: httpAuthorizer,
-    });
+    routes("NofoAdminAPIIntegration", lambdaFunctions.nofoAdminFunction, [
+      ["/admin/processing-reviews", [GET]],
+      ["/admin/processing-reviews/close-expired", [POST]],
+      ["/admin/processing-reviews/{nofoName}", [GET]],
+      ["/admin/processing-reviews/{nofoName}/approve", [POST]],
+      ["/admin/processing-reviews/{nofoName}/reject", [POST]],
+      ["/admin/processing-reviews/{nofoName}/needs-reupload", [POST]],
+      ["/admin/reupload-nofo", [POST]],
+      ["/admin/processing-metrics", [GET]],
+    ]);
+    routes("NofoReprocessAPIIntegration", lambdaFunctions.nofoReprocessFunction, [["/admin/reprocess-nofo", [POST]]]);
+    routes("AutomatedNofoScraperAPIIntegration", lambdaFunctions.scraperCoordinatorFunction, [["/automated-nofo-scraper", [POST]]]);
+    routes("ApplicationPdfGeneratorAPIIntegration", lambdaFunctions.applicationPdfGeneratorFunction, [["/generate-pdf", [POST]]]);
+    routes("ApplicationDocxGeneratorAPIIntegration", lambdaFunctions.applicationDocxGeneratorFunction, [["/generate-docx", [POST]]]);
+    routes("FeedbackProxyAPIIntegration", lambdaFunctions.feedbackProxyFunction, [["/submit-feedback", [POST]]]);
 
     new cdk.CfnOutput(this, "WS-API - apiEndpoint", {
       value: websocketBackend.wsAPI.apiEndpoint || "",
     });
     new cdk.CfnOutput(this, "HTTP-API - apiEndpoint", {
-      value: restBackend.restAPI.apiEndpoint || "",
+      value: httpApi.apiEndpoint || "",
     });
   }
 }

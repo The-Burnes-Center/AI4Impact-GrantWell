@@ -20,6 +20,15 @@ export const ENVS = {
 
 export const outDir = (env) => path.join(appDir, "cdk.out", `ci-${env}`);
 
+export const PLACEHOLDER_SECRETS = {
+  GRANTS_GOV_API_KEY: "REDACTED-GRANTS_GOV_API_KEY",
+  TURNSTILE_SECRET_KEY: "REDACTED-TURNSTILE_SECRET_KEY",
+  TURNSTILE_SITE_KEY: "REDACTED-TURNSTILE_SITE_KEY",
+};
+
+/** CDK_CONTEXT_JSON for the app's cdk.json with asset bundling skipped. */
+export const synthContext = (cdkJson) => JSON.stringify({ ...cdkJson.context, "aws:cdk:bundling-stacks": [] });
+
 export function synth(env) {
   if (!fs.existsSync(path.join(appDir, "node_modules"))) {
     throw new Error(`${appDir} is not an installed instance. Run scripts/pack.sh --dev (repo root) first.`);
@@ -28,12 +37,10 @@ export function synth(env) {
   const childEnv = {
     ...process.env,
     ...ENVS[env],
-    CDK_CONTEXT_JSON: JSON.stringify({ ...cdkJson.context, "aws:cdk:bundling-stacks": [] }),
+    CDK_CONTEXT_JSON: synthContext(cdkJson),
     CDK_OUTDIR: outDir(env),
     CDK_NAG: "warn",
-    GRANTS_GOV_API_KEY: "REDACTED-GRANTS_GOV_API_KEY",
-    TURNSTILE_SECRET_KEY: "REDACTED-TURNSTILE_SECRET_KEY",
-    TURNSTILE_SITE_KEY: "REDACTED-TURNSTILE_SITE_KEY",
+    ...PLACEHOLDER_SECRETS,
   };
   fs.rmSync(outDir(env), { recursive: true, force: true });
   return new Promise((resolve, reject) => {

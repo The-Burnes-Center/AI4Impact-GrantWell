@@ -120,6 +120,31 @@ describe("notification digest", () => {
   });
 });
 
+describe("notification branding from env", () => {
+  it("brands the digest from BRAND_*, ahead of the DIGEST_* names", async () => {
+    const handler = await load({ ...ENV, BRAND_APP_NAME: "Colorado GrantWell", DIGEST_APP_NAME: "Old Name" });
+    await handler({ frequency: "daily" });
+    const html = ses.commandCalls(SendEmailCommand)[0].args[0].input.Content!.Simple!.Body!.Html!.Data!;
+    expect(html).toContain("Colorado GrantWell");
+    expect(html).not.toContain("Old Name");
+  });
+
+  const unsubscribePage = async (env: Record<string, string>) => {
+    vi.unstubAllEnvs();
+    for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v);
+    vi.resetModules();
+    const { handler } = await import("../../lib/chatbot-api/functions/notifications/unsubscribe/index.mjs");
+    return (await handler({ requestContext: { http: { method: "GET" } } })).body as string;
+  };
+
+  it("brands the unsubscribe page from BRAND_*, and from the DIGEST_* names a function deployed before the rename carries", async () => {
+    const page = await unsubscribePage({ BRAND_APP_NAME: "Colorado GrantWell", BRAND_COLOR: "#123456" });
+    expect(page).toContain('<h1 style="font-size:20px;color:#123456;">Colorado GrantWell</h1>');
+    expect(await unsubscribePage({ DIGEST_APP_NAME: "MA GrantWell" })).toContain(">MA GrantWell</h1>");
+    expect(await unsubscribePage({})).toContain('color:#195C53;">GrantWell</h1>');
+  });
+});
+
 describe("notification digest: other states' grants", () => {
   const ENV_MULTI = {
     ...ENV,

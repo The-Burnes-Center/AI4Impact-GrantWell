@@ -64,15 +64,6 @@ html:has(.document-editor-root) {
   }
 }
 
-@keyframes spin {
-  0% {
-    transform: rotate(0deg);
-  }
-  100% {
-    transform: rotate(360deg);
-  }
-}
-
 @keyframes fadeIn {
   from {
     opacity: 0;
@@ -264,7 +255,7 @@ html:has(.document-editor-root) {
   border: 2px solid currentColor;
   border-top-color: transparent;
   border-radius: 50%;
-  animation: spin 1s linear infinite;
+  animation: gw-spin 1s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1369,64 +1360,6 @@ html:has(.document-editor-root) {
   flex-wrap: wrap;
 }
 
-/* Content suggestions grid (disabled feature) */
-.se-suggestions-grid {
-  display: grid;
-  grid-template-columns: 2fr 1fr;
-  gap: 24px;
-  margin-bottom: 32px;
-}
-
-.se-suggestions-heading {
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--gw-color-text-strong);
-  margin-bottom: 12px;
-}
-
-.se-suggestions-buttons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.se-checklist-card {
-  background: var(--gw-color-surface, #ffffff);
-  padding: 16px;
-  border-radius: var(--gw-radius-container);
-  border: 1px solid var(--gw-color-border, #e2e8f0);
-}
-
-.se-checklist-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-
-.se-checklist-item {
-  display: flex;
-  align-items: center;
-  color: var(--gw-color-text-secondary);
-  margin-bottom: 8px;
-}
-
-.se-checklist-item:last-child {
-  margin-bottom: 0;
-}
-
-.se-checklist-item--done {
-  color: var(--gw-color-success);
-}
-
-.se-checklist-circle {
-  width: 16px;
-  height: 16px;
-  border: 1px solid var(--gw-color-border-strong);
-  border-radius: 50%;
-  margin-right: 8px;
-  flex-shrink: 0;
-}
-
 /* Bottom actions */
 .se-actions-bar {
   display: flex;
@@ -1579,7 +1512,7 @@ html:has(.document-editor-root) {
   border: 2px solid var(--gw-color-primary);
   border-top-color: transparent;
   border-radius: 50%;
-  animation: spin 1s linear infinite;
+  animation: gw-spin 1s linear infinite;
   flex-shrink: 0;
 }
 
@@ -1617,10 +1550,6 @@ html:has(.document-editor-root) {
 
   .se-editor-area {
     padding: 16px;
-  }
-
-  .se-suggestions-grid {
-    grid-template-columns: 1fr;
   }
 }
 

@@ -80,7 +80,7 @@ export const contrastRatio = (a: string, b: string): number => {
  * Every brand-colour pair the UI actually paints, with the WCAG threshold it must clear (4.5:1 for
  * text, 3:1 for borders and focus rings).
  */
-export const CONTRAST_RULES: { fg: BrandColor | "white"; bg: BrandColor | "white"; min: number; usage: string }[] = [
+const CONTRAST_RULES: { fg: BrandColor | "white"; bg: BrandColor | "white"; min: number; usage: string }[] = [
   { fg: "primaryHover", bg: "primaryLight", min: 4.5, usage: "text on the brand tint (hover/active rows, tabs, sort headers)" },
   { fg: "primary", bg: "white", min: 4.5, usage: "primary text and links" },
   { fg: "primaryActive", bg: "white", min: 4.5, usage: "heading text" },

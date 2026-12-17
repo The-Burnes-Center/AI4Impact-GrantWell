@@ -12,3 +12,8 @@ export function grantPdfHref(grant: string, page?: number): string {
   if (page && page > 0) params.set("page", String(page));
   return `/grant-pdf?${params.toString()}`;
 }
+
+/** The grant a page was opened for: `grant`, or the older `folder` and `nofo` names of the same parameter. */
+export function grantParam(searchParams: URLSearchParams): string | null {
+  return searchParams.get("grant") ?? searchParams.get("folder") ?? searchParams.get("nofo");
+}

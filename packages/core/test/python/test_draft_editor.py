@@ -1,6 +1,5 @@
 import json
 from decimal import Decimal
-from pathlib import Path
 
 import pytest
 from botocore.exceptions import ClientError
@@ -36,10 +35,6 @@ def test_a_new_draft_starts_at_rev_1_on_project_basics(drafts):
     body = create(drafts)
 
     assert (body["rev"], body["status"], body["title"]) == (1, "project_basics", "Bridge")
-
-
-def stored(drafts, session_id="d1"):
-    return drafts.test_table.get_item(Key={"user_id": "user-1", "session_id": session_id})["Item"]
 
 
 def test_a_new_application_starts_with_no_documents_selected(drafts):
@@ -287,16 +282,6 @@ def test_listing_versions_reads_past_a_short_page(drafts, monkeypatch):
     assert [v["rev"] for v in body["versions"]] == [9, 8, 7]
     assert [q["Limit"] for q in seen] == [3, 2]
     assert seen[1]["ExclusiveStartKey"] == {"draft_key": "user-1#d1", "rev": 9}
-
-
-FIXTURE = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "section-ids.json").read_text())
-
-
-def test_section_ids_slug_the_same_way_as_the_js_and_ui_copies(drafts):
-    from shared import draft_sections as ds
-
-    for name, slug in FIXTURE["slugs"]:
-        assert ds.section_slug(name) == slug
 
 
 def versions_by_rev(drafts):
@@ -663,3 +648,51 @@ def test_undo_slots_are_neither_versioned_nor_a_change_of_work():
 
     assert "ai_swap" not in dv.snapshot_content(old)
     assert dv.is_content_change(old, new) is False
+
+
+def test_a_failed_list_answers_a_json_body_not_a_dict(drafts, monkeypatch):
+    def throttled(**_):
+        raise ClientError({"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "slow down"}}, "Query")
+
+    monkeypatch.setattr(drafts.table, "query", throttled)
+    res = drafts.lambda_handler(http_event({"operation": "list_drafts_by_user_id"}, sub="user-1"), None)
+
+    assert res["statusCode"] == 429
+    assert isinstance(res["body"], str)
+    assert json.loads(res["body"]) == {"error": "Request limit exceeded"}
+    assert res["headers"] == {"Access-Control-Allow-Origin": "*", "Content-Type": "application/json"}
+
+
+def test_a_failed_save_answers_json_with_its_message_and_nothing_else(drafts, monkeypatch):
+    create(drafts)
+
+    def broken(**_):
+        raise ClientError({"Error": {"Code": "InternalServerError", "Message": "secret detail"}}, "UpdateItem")
+
+    monkeypatch.setattr(drafts.table, "update_item", broken)
+    res = drafts.lambda_handler(http_event({"operation": "update_draft", "session_id": "d1", "title": "T"}, sub="user-1"), None)
+
+    assert res["statusCode"] == 500
+    assert set(res) == {"statusCode", "headers", "body"}
+    assert json.loads(res["body"]) == {"error": "Failed to update the draft due to a database error."}
+
+
+def test_deleting_every_draft_of_a_user_is_not_an_operation(drafts):
+    create(drafts)
+
+    status, body = call(drafts, {"operation": "delete_user_drafts"})
+
+    assert (status, body["error"]) == (400, "Validation error")
+    assert len(drafts.test_table.scan()["Items"]) == 1
+
+
+def test_the_list_filters_on_the_grant_exactly_as_sent(drafts):
+    create(drafts)
+
+    _, mine = call(drafts, {"operation": "list_drafts_by_user_id", "document_identifier": "Grant A"})
+    _, literal = call(drafts, {"operation": "list_drafts_by_user_id", "document_identifier": "undefined"})
+    _, every = call(drafts, {"operation": "list_drafts_by_user_id"})
+
+    assert [d["sessionId"] for d in mine] == ["d1"]
+    assert literal == []
+    assert [d["sessionId"] for d in every] == ["d1"]

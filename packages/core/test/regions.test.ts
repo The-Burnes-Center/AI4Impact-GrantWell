@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { ENVS, appDir, outDir } from "../scripts/synth-ci.mjs";
 import { validateInstanceConfig, type InstanceConfig } from "../lib/config/instance-config";
-import { resourcesIn, synthVariant, type Resource } from "./variant-synth";
+import { actionsOf, fn, resourcesIn, synthVariant, vars, type Resource } from "./variant-synth";
 
 const REGIONS = ["Region 1", "Region 2", "Region 3"];
 
@@ -15,19 +15,6 @@ beforeAll(async () => {
   dev = instances.find((i) => i.aws.environment === ENVS.dev.ENVIRONMENT)!;
   variantOut = synthVariant(`({ ...i, regions: ${JSON.stringify(REGIONS)}, profileForm: undefined })`);
 }, 300_000);
-
-const functions = (all: Record<string, Resource>) =>
-  Object.entries(all).filter(([, r]) => r.Type === "AWS::Lambda::Function");
-const fn = (all: Record<string, Resource>, prefix: string) => functions(all).find(([id]) => id.startsWith(prefix))![1];
-const vars = (r: Resource) => r.Properties.Environment?.Variables ?? {};
-
-const actionsOf = (all: Record<string, Resource>, f: Resource) => {
-  const roleRef = f.Properties.Role["Fn::GetAtt"][0];
-  return Object.values(all)
-    .filter((p) => p.Type === "AWS::IAM::Policy" && p.Properties.Roles.some((r: any) => r.Ref === roleRef))
-    .flatMap((p) => p.Properties.PolicyDocument.Statement)
-    .flatMap((s: any) => [s.Action].flat());
-};
 
 describe("validation", () => {
   it("accepts a list of distinct, trimmed names", () => {

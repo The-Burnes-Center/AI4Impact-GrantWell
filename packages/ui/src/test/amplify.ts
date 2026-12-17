@@ -32,6 +32,9 @@ export const auth = {
   signOut: vi.fn(),
   signIn: vi.fn(),
   confirmSignIn: vi.fn(),
+  signUp: vi.fn(),
+  confirmSignUp: vi.fn(),
+  resendSignUpCode: vi.fn(),
 };
 
 export function signedInAs(claims: Claims = {}): void {

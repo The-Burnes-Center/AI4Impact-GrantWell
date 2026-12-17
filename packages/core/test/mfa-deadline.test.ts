@@ -1,24 +1,11 @@
-import * as fs from "node:fs";
-import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { ENVS, appDir, outDir } from "../scripts/synth-ci.mjs";
-import { validateInstanceConfig, type InstanceConfig } from "../lib/config/instance-config";
-import { stagedInstance } from "./variant-synth";
+import { ENVS, outDir } from "../scripts/synth-ci.mjs";
+import { validateInstanceConfig } from "../lib/config/instance-config";
+import { configFor, loadGenericInstances, resourceListIn, stagedInstance } from "./variant-synth";
 
-type Resource = { Type: string; Properties?: any };
+beforeAll(loadGenericInstances);
 
-let instances: InstanceConfig[];
-beforeAll(async () => {
-  instances = (await import(path.join(appDir, "config", "instances.ts"))).instances;
-});
-
-const configFor = (env: keyof typeof ENVS) => instances.find((i) => i.aws.environment === ENVS[env].ENVIRONMENT)!;
-
-const resources = (env: keyof typeof ENVS): Resource[] =>
-  fs
-    .readdirSync(outDir(env))
-    .filter((f) => f.endsWith(".template.json"))
-    .flatMap((f) => Object.values(JSON.parse(fs.readFileSync(path.join(outDir(env), f), "utf8")).Resources ?? {}) as Resource[]);
+const resources = (env: keyof typeof ENVS) => resourceListIn(outDir(env));
 
 describe("auth.mfaDeadline", () => {
   it("is midnight Eastern on 2026-11-02 for Generic prod, whose pool now requires MFA", () => {

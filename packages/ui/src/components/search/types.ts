@@ -1,11 +1,6 @@
-export interface SearchDocument {
-  label: string;
-  value: string;
-  status?: "active" | "archived";
-}
-
 export interface IntegratedSearchBarProps {
-  onSelectDocument: (document: SearchDocument | null) => void;
+  /** The search was cleared: drop the search and any grant it selected. */
+  onClear: () => void;
   isLoading: boolean;
   searchTerm?: string;
   onSearchTermChange?: (term: string) => void;
@@ -13,7 +8,6 @@ export interface IntegratedSearchBarProps {
   // as-you-type call; drives whether the search is logged for analytics.
   onSearch?: (query: string, committed?: boolean) => void;
   isSearching?: boolean;
-  onClearSearch?: () => void;
   onSearchPendingChange?: (isPending: boolean) => void;
   searchPlaceholder?: string;
 }

@@ -22,6 +22,7 @@ import { DEFAULT_COLORS, contrastRatio, mix } from "../../../common/palette";
 import { PROFILE_FORM } from "../../../common/instance";
 import OutcomesSection from "./OutcomesSection";
 import "../../../styles/analytics.css";
+import { DRAFT_STATUS_LABELS } from "../../../common/draft-status";
 
 interface AnalyticsTabProps {
   apiClient: ApiClient;
@@ -29,7 +30,7 @@ interface AnalyticsTabProps {
     type: "success" | "error" | "info" | "warning",
     message: string
   ) => void;
-  // State admins are locked to their own state (no filter shown); developers/regular admins may
+  // State admins are locked to their own state (no filter shown); developers and moderators may
   // narrow the all-states view to one state.
   isStateAdmin: boolean;
   userState: string;
@@ -71,15 +72,7 @@ const GRID = "#e1e0d9";
 
 const WINDOWS: AnalyticsWindow[] = [7, 30, 90];
 
-const STAGE_LABELS: Record<string, string> = {
-  project_basics: "Project basics",
-  questionnaire: "Questionnaire",
-  uploading_documents: "Additional information",
-  generating_draft: "Generating draft",
-  editing_sections: "Section editor",
-  reviewing: "Review",
-  submitted: "Submitted",
-};
+const stageLabel = (stage: string): string => (DRAFT_STATUS_LABELS as Record<string, string>)[stage] || stage;
 
 const AnalyticsTab: React.FC<AnalyticsTabProps> = ({
   apiClient,
@@ -259,7 +252,7 @@ const AnalyticsTab: React.FC<AnalyticsTabProps> = ({
                 accessibilityLayer={false}
                 layout="vertical"
                 data={data.draftFunnel.stages.map((s) => ({
-                  name: STAGE_LABELS[s.stage] || s.stage,
+                  name: stageLabel(s.stage),
                   count: s.count,
                 }))}
                 margin={{ top: 8, right: 40, bottom: 4, left: 16 }}
@@ -287,7 +280,7 @@ const AnalyticsTab: React.FC<AnalyticsTabProps> = ({
               caption="Grant application funnel"
               columns={["Stage", "Applications"]}
               rows={data.draftFunnel.stages.map((s) => [
-                STAGE_LABELS[s.stage] || s.stage,
+                stageLabel(s.stage),
                 String(s.count),
               ])}
             />

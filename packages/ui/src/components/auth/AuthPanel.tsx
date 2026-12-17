@@ -37,6 +37,7 @@ import {
   getTurnstileValidationError,
   getUnsupportedChallengeMessage,
   getVerificationCodeValidationError,
+  getStateValidationError,
   getVerifySignUpValidationError,
   mapAuthError,
   normalizeEmail,
@@ -47,6 +48,7 @@ import { BrandLogo } from "../common/BrandLogo";
 import { TURNSTILE_SITE_KEY } from "./turnstile-config";
 import { SINGLE_STATE } from "../../common/instance";
 import { readSignUpHandoff } from "../../common/state-sites";
+import { STORAGE_KEYS } from "../../common/storage-keys";
 
 interface AuthPanelProps {
   onAuthenticated: () => void;
@@ -67,7 +69,8 @@ type AuthErrorField =
   | "password"
   | "confirmPassword"
   | "newPassword"
-  | "verificationCode";
+  | "verificationCode"
+  | "state";
 
 function authErrorFields(
   code: string,
@@ -131,7 +134,7 @@ async function signInFresh(
   }
 }
 
-const PENDING_STATE_KEY = "grantwell.pendingSignupState";
+const PENDING_STATE_KEY = STORAGE_KEYS.pendingSignupState;
 
 /** Cognito ends a sign-in left at a challenge step after the app client's authSessionValidity (core: 15 minutes). */
 const CODE_STEP_LIMIT_MS = 15 * 60_000;
@@ -624,9 +627,10 @@ export default function AuthPanel({
     if (loading) return;
 
     const fieldError = getSignUpValidationError(email, password, confirmPassword);
-    const validationError = fieldError ?? getTurnstileValidationError(turnstileToken);
+    const stateError = fieldError ? null : getStateValidationError(signupState);
+    const validationError = fieldError ?? stateError ?? getTurnstileValidationError(turnstileToken);
     if (validationError) {
-      setStepError(validationError, fieldError ? signUpValidationFields(email, password) : []);
+      setStepError(validationError, fieldError ? signUpValidationFields(email, password) : stateError ? ["state"] : []);
       setSuccess(null);
       return;
     }
@@ -668,13 +672,15 @@ export default function AuthPanel({
 
     // The token here is for the auto sign-in below, not for confirmSignUp itself — so it is only
     // required when a password is still in hand to sign in with.
+    const pendingState = signupState || readPendingSignupState(normalizedEmail);
     const fieldError = getVerifySignUpValidationError(email, verificationCode);
+    const stateError = fieldError ? null : getStateValidationError(pendingState);
     const validationError =
-      fieldError ?? (password ? getTurnstileValidationError(turnstileToken) : null);
+      fieldError ?? stateError ?? (password ? getTurnstileValidationError(turnstileToken) : null);
     if (validationError) {
       setStepError(
         validationError,
-        fieldError && !getEmailValidationError(email) ? ["verificationCode"] : [],
+        fieldError && !getEmailValidationError(email) ? ["verificationCode"] : stateError ? ["state"] : [],
       );
       setSuccess(null);
       return;
@@ -684,7 +690,6 @@ export default function AuthPanel({
     clearMessages();
 
     try {
-      const pendingState = signupState || readPendingSignupState(normalizedEmail);
       await confirmSignUp({
         username: normalizedEmail,
         confirmationCode: verificationCode.trim(),
@@ -870,6 +875,7 @@ export default function AuthPanel({
             emailErrorId={fieldErrorId("email")}
             passwordErrorId={fieldErrorId("password")}
             confirmPasswordErrorId={fieldErrorId("confirmPassword")}
+            stateErrorId={fieldErrorId("state")}
           />
         );
       case "forgot-password":
@@ -912,6 +918,10 @@ export default function AuthPanel({
             onBackToSignUp={switchToSignUp}
             verificationCodeErrorId={fieldErrorId("verificationCode")}
             turnstile={password ? turnstileSlot("verify-sign-up") : null}
+            askState={!SINGLE_STATE && !readPendingSignupState(normalizedEmail)}
+            stateCode={signupState}
+            onStateChange={setSignupState}
+            stateErrorId={fieldErrorId("state")}
           />
         );
       case "mfa-challenge":

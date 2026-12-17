@@ -54,7 +54,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
     setSubmitting(true);
     setError(null);
     try {
-      await new ApiClient(appContext).landingPage.submitFeedback(found, text.trim());
+      await new ApiClient(appContext).grants.submitFeedback(found, text.trim());
       setSubmitted(true);
     } catch {
       setError("We could not send your feedback. Please try again.");

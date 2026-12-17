@@ -75,22 +75,11 @@ const AutoSaveIndicator: React.FC<AutoSaveIndicatorProps> = ({
     border: `2px solid ${onPrimary ? "color-mix(in srgb, var(--gw-color-surface) 40%, transparent)" : colors.borderLight}`,
     borderTopColor: onPrimary ? colors.textInverse : colors.primary,
     borderRadius: "50%",
-    animation: "autosave-spin 0.8s linear infinite",
+    animation: "gw-spin 0.8s linear infinite",
   };
 
   return (
     <>
-      {/* Outside the live region: CSS text inside one gets read out with the status. */}
-      <style>{`
-        @keyframes autosave-spin {
-          to { transform: rotate(360deg); }
-        }
-        .autosave--on-primary:focus-visible,
-        .autosave--on-primary button:focus-visible {
-          outline: 2px solid var(--gw-color-surface);
-          outline-offset: 2px;
-        }
-      `}</style>
       {visible && (
         <div
           ref={containerRef}

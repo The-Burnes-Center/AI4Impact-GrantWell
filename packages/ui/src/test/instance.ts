@@ -1,5 +1,6 @@
 import { defaultBranding } from "../common/branding";
 import { resolveHome } from "../common/home-copy";
+import { noteConditions } from "../common/release-notes-parse";
 import type * as Instance from "../common/instance";
 
 type Flags = {
@@ -11,6 +12,15 @@ const defaults = (): Flags => ({
   SUPPORTED_STATES: [
     { code: "MA", name: "Massachusetts" },
     { code: "NY", name: "New York" },
+  ],
+  US_STATES: [
+    { code: "CA", name: "California" },
+    { code: "CO", name: "Colorado" },
+    { code: "MA", name: "Massachusetts" },
+    { code: "NC", name: "North Carolina" },
+    { code: "NY", name: "New York" },
+    { code: "RI", name: "Rhode Island" },
+    { code: "TX", name: "Texas" },
   ],
   IS_PROD: false,
   SEO_TITLE: defaultBranding.appName,
@@ -25,6 +35,7 @@ const defaults = (): Flags => ({
   PROFILE_FORM: null,
   STATE_SITES: [],
   HOME: resolveHome(defaultBranding, null),
+  RELEASE_NOTE_CONDITIONS: noteConditions(undefined),
 });
 
 /**

@@ -5,12 +5,12 @@ import type { DocumentReview } from "../../../common/api-client/user-documents-c
 import { Modal } from "../../../components/common/Modal";
 import { MAX_REVIEW_NOTE_CHARS } from "../../../common/helpers/user-documents";
 import "../../../styles/document-manager.css";
+import { errorMessage } from "../../../common/error-message";
+import { formatDate } from "../../../common/format-date";
 
 type View = "pending" | "decided";
 type Decision = { review: DocumentReview; decision: "approve" | "reject" };
 
-const formatDate = (value: string | null) =>
-  value ? new Date(value).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "";
 
 /** Users' "This is related" requests: approve to let the AI use the document for that grant, or reject. */
 export default function DocumentReviewsTab({ apiClient }: { apiClient: ApiClient }) {
@@ -28,7 +28,7 @@ export default function DocumentReviewsTab({ apiClient }: { apiClient: ApiClient
     try {
       setReviews(await apiClient.userDocuments.listDocumentReviews(view));
     } catch (error) {
-      setLoadError(error instanceof Error ? error.message : "Document reviews couldn't be loaded.");
+      setLoadError(errorMessage(error, "Document reviews couldn't be loaded."));
     }
   }, [apiClient, view]);
 
@@ -48,7 +48,7 @@ export default function DocumentReviewsTab({ apiClient }: { apiClient: ApiClient
       link.click();
       document.body.removeChild(link);
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : `${review.fileName} couldn't be opened.`);
+      setActionError(errorMessage(error, `${review.fileName} couldn't be opened.`));
     }
   };
 
@@ -209,7 +209,7 @@ function DecisionDialog({
     try {
       await onDecide(deciding, note.trim());
     } catch (e) {
-      setError(e instanceof Error ? e.message : "The decision couldn't be saved. Please try again.");
+      setError(errorMessage(e, "The decision couldn't be saved. Please try again."));
     } finally {
       setSaving(false);
     }

@@ -1,19 +1,14 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { useApiClient } from "../../hooks/use-api-client";
 import { fetchRecentlyViewed } from "../../common/helpers/recently-viewed-nofos";
-import type { RawNOFOData } from "../../common/types/document";
+import type { GrantOption } from "../../common/types/nofo";
 import Modal from "./Modal";
 import { LiveStatus } from "./LiveStatus";
-
-export interface PickedGrant {
-  label: string;
-  value: string;
-}
 
 interface GrantPickerModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSelect: (grant: PickedGrant) => void;
+  onSelect: (grant: GrantOption) => void;
   title: string;
   description: string;
   busy?: boolean;
@@ -28,7 +23,7 @@ export default function GrantPickerModal({
   busy = false,
 }: GrantPickerModalProps) {
   const apiClient = useApiClient();
-  const [grants, setGrants] = useState<PickedGrant[]>([]);
+  const [grants, setGrants] = useState<GrantOption[]>([]);
   const [recentValues, setRecentValues] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -41,14 +36,10 @@ export default function GrantPickerModal({
     setQuery("");
     setLoading(true);
     setError(null);
-    Promise.all([apiClient.landingPage.getNOFOs(), fetchRecentlyViewed()])
-      .then(([result, recents]) => {
+    Promise.all([apiClient.grants.getGrants(), fetchRecentlyViewed(apiClient.userProfile)])
+      .then(([list, recents]) => {
         if (cancelled) return;
-        const names: string[] = result.nofoData
-          ? result.nofoData
-              .filter((nofo: RawNOFOData) => nofo.status === "active")
-              .map((nofo: RawNOFOData) => nofo.name)
-          : result.folders || [];
+        const names = list.filter((nofo) => nofo.status === "active").map((nofo) => nofo.name);
         names.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
         setGrants(names.map((name) => ({ label: name, value: name + "/" })));
         setRecentValues(recents.map((r) => r.value));
@@ -71,12 +62,12 @@ export default function GrantPickerModal({
     const byValue = new Map(matches.map((g) => [g.value, g]));
     const recentGrants = recentValues
       .map((v) => byValue.get(v))
-      .filter((g): g is PickedGrant => !!g);
+      .filter((g): g is GrantOption => !!g);
     const recentSet = new Set(recentGrants.map((g) => g.value));
     return { recent: recentGrants, rest: matches.filter((g) => !recentSet.has(g.value)) };
   }, [grants, recentValues, query]);
 
-  const renderList = (items: PickedGrant[]) => (
+  const renderList = (items: GrantOption[]) => (
     <ul className="grant-picker-list">
       {items.map((grant) => (
         <li key={grant.value}>

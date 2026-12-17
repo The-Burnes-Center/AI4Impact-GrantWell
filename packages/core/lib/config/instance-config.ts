@@ -1,3 +1,5 @@
+import { US_STATES } from "./us-states";
+
 export interface Link {
   label: string;
   href: string;
@@ -96,6 +98,8 @@ export interface StateSite {
   state: string;
   /** The state's site, an https origin like https://colorado.grantwell.us. */
   url: string;
+  /** The state's mark beside its name, a site-root path like "/images/state-sites/co.svg". Shown decoratively. */
+  logo?: string;
 }
 
 export interface UsState {
@@ -308,6 +312,9 @@ export function validateInstanceConfig(config: InstanceConfig): void {
   const reserved = Object.keys(config.tags).filter((k) => k in coreTags(config));
   if (reserved.length) problems.push(`tags must not set ${reserved.join(", ")} (core sets them)`);
   if (config.states.length === 0) problems.push("states is empty");
+  const usCodes = new Set<string>(US_STATES.map((s) => s.code));
+  const unknown = config.states.filter((s) => !usCodes.has(s.code)).map((s) => s.code);
+  if (unknown.length) problems.push(`states must use two-letter US state codes, not ${unknown.join(", ")}`);
   if (config.tenancy === "single" && config.states.length !== 1) {
     problems.push(`tenancy "single" needs exactly one state, got ${config.states.length}`);
   }
@@ -354,6 +361,8 @@ export function validateInstanceConfig(config: InstanceConfig): void {
     if (config.tenancy !== "multi") problems.push("stateSites is for multi-state deployments");
     if (!Array.isArray(config.stateSites) || sites.some((s) => !codes.has(s?.state) || !/^https:\/\/[a-z0-9.-]+$/.test(s?.url ?? ""))) {
       problems.push("stateSites entries need one of this deployment's state codes and an https origin with no path, e.g. https://colorado.grantwell.us");
+    } else if (sites.some((s) => s.logo !== undefined && !/^\/(?!\/)\S+$/.test(s.logo))) {
+      problems.push("stateSites logo must be a site-root path, e.g. /images/state-sites/co.svg");
     } else if (new Set(sites.map((s) => s.state)).size !== sites.length) {
       problems.push("stateSites lists a state twice");
     }
@@ -448,12 +457,17 @@ export const E2E_TEST_EMAIL_DOMAIN = "@grantwell.invalid";
 
 /** SecureString created out of band; only deployments with `e2e` can read it. */
 export function e2eBypassParameter(config: InstanceConfig): string {
-  return `/${monitoringPrefix(config)}/e2e/turnstile-bypass`;
+  return `/${resourcePrefix(config)}/e2e/turnstile-bypass`;
 }
 
 /** String parameter created out of band so the addresses stay out of the repo. */
 export function queueEmailRecipientsParameter(config: InstanceConfig): string {
-  return `/${monitoringPrefix(config)}/queue-email/recipients`;
+  return `/${resourcePrefix(config)}/queue-email/recipients`;
+}
+
+/** SES configuration sets are account+region scoped, so each deployment names its own. */
+export function sesConfigurationSetName(config: InstanceConfig, purpose: "auth" | "digest"): string {
+  return `${config.aws.environment}-${purpose}`;
 }
 
 export function processingQueueEmailEnabled(config: InstanceConfig): boolean {
@@ -465,12 +479,11 @@ export function coreTags(config: InstanceConfig): Record<string, string> {
   return { Project: "GrantWell", Instance: config.instance, Stage: config.stage };
 }
 
-/** Prefix for monitoring names. The AWS account may be shared, so every one starts with "grantwell-". */
-export function monitoringPrefix(config: InstanceConfig): string {
+/** Prefix for named resources (alarms, SSM parameters, the SPA routing function). The AWS account may be shared, so every one starts with "grantwell-". */
+export function resourcePrefix(config: InstanceConfig): string {
   return `grantwell-${config.id}`;
 }
 
-/** [{code,name}] so handlers get both membership checks and display names from one env var. */
 /** The Region question's choices; empty when the deployment asks none. */
 export function regions(config: InstanceConfig): string[] {
   return config.regions ?? [];
@@ -497,6 +510,12 @@ export function stateSites(config: InstanceConfig): StateSite[] {
   return config.stateSites ?? [];
 }
 
+/** [{code,name}] so handlers get both membership checks and display names from one env var. */
 export function supportedStatesEnv(config: InstanceConfig): string {
   return JSON.stringify(config.states.map((s) => ({ code: s.code, name: s.name })));
+}
+
+export function stateEnv(config: InstanceConfig): Record<string, string> {
+  const single = singleState(config);
+  return { SUPPORTED_STATES: supportedStatesEnv(config), ...(single && { SINGLE_STATE: single.code }) };
 }

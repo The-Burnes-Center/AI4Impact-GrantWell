@@ -4,18 +4,12 @@ import {
   UpdateItemCommand,
 } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
+import { callerIdentity, httpError, jsonResponse, parseJsonBody } from "grantwell-shared";
 
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || "us-east-1" });
 
 const TABLE_NAME = process.env.USER_NOTIFICATION_PREFS_TABLE_NAME;
 const FREQUENCIES = new Set(["off", "daily", "weekly"]);
-
-const headers = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token",
-  "Access-Control-Allow-Methods": "OPTIONS,GET,PUT",
-  "Content-Type": "application/json",
-};
 
 const defaultPrefs = () => ({
   frequency: "off",
@@ -27,57 +21,31 @@ const defaultPrefs = () => ({
 
 export const handler = async (event) => {
   try {
-    if (event.requestContext?.http?.method === "OPTIONS") {
-      return respond(200, {});
-    }
     if (!TABLE_NAME) {
-      return respond(500, { message: "Notification preferences are not configured" });
+      return jsonResponse(500, { message: "Notification preferences are not configured" });
     }
 
-    const { userId, state } = getUserContext(event);
+    const { userId, state } = callerIdentity(event);
     const method = event.requestContext?.http?.method || "GET";
 
     if (method === "GET") {
-      return respond(200, await getPrefs(userId));
+      return jsonResponse(200, await getPrefs(userId));
     }
     if (method === "PUT") {
-      const body = parseBody(event.body);
+      const body = parseJsonBody(event.body);
       const prefs = validatePrefs(body);
       // State is fixed to the user's assigned custom:state, not client-chosen.
       await putPrefs(userId, { ...prefs, state });
-      return respond(200, await getPrefs(userId));
+      return jsonResponse(200, await getPrefs(userId));
     }
-    return respond(405, { message: "Method not allowed" });
+    return jsonResponse(405, { message: "Method not allowed" });
   } catch (error) {
     console.error("Notification prefs error:", error);
-    return respond(error?.statusCode || 500, {
+    return jsonResponse(error?.statusCode || 500, {
       message: error?.message || "Notification preferences request failed",
     });
   }
 };
-
-function getUserContext(event) {
-  const claims = event?.requestContext?.authorizer?.jwt?.claims || {};
-  const userId = claims.sub || claims["cognito:username"] || "";
-  if (!userId) {
-    const error = new Error("Authenticated user is missing");
-    error.statusCode = 401;
-    throw error;
-  }
-  return {
-    userId: String(userId),
-    state: String(claims["custom:state"] || "").trim().toUpperCase(),
-  };
-}
-
-function parseBody(body) {
-  if (!body) return {};
-  try {
-    return JSON.parse(body);
-  } catch {
-    return {};
-  }
-}
 
 function stringArray(value) {
   if (!Array.isArray(value)) return [];
@@ -87,9 +55,7 @@ function stringArray(value) {
 function validatePrefs(body) {
   const frequency = String(body.frequency || "off");
   if (!FREQUENCIES.has(frequency)) {
-    const error = new Error("frequency must be one of: off, daily, weekly");
-    error.statusCode = 400;
-    throw error;
+    throw httpError(400, "frequency must be one of: off, daily, weekly");
   }
   return {
     frequency,
@@ -140,8 +106,4 @@ async function putPrefs(userId, prefs) {
       }),
     })
   );
-}
-
-function respond(statusCode, body) {
-  return { statusCode, headers, body: JSON.stringify(body) };
 }

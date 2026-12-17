@@ -1,15 +1,30 @@
-import { DynamoDBClient, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
-import { marshall } from "@aws-sdk/util-dynamodb";
+import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
+import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 
 const client = new DynamoDBClient();
 
-/**
- * Updates the processing_status field in the NOFO metadata table.
- * Used for real-time status tracking in the Grants tab.
- * @param {string} nofoName - The NOFO folder name
- * @param {string|null} stage - Stage name (e.g. "extracting_text") or null to clear
- */
-export async function updateProcessingStatus(nofoName, stage) {
+/** The grant's metadata row, or null when there is none. Read errors throw. */
+export async function readMetadataRow(nofoName, { consistentRead = false } = {}) {
+  const tableName = process.env.NOFO_METADATA_TABLE_NAME;
+  if (!tableName || !nofoName) return null;
+  const result = await client.send(
+    new GetItemCommand({
+      TableName: tableName,
+      Key: marshall({ nofo_name: nofoName }),
+      ...(consistentRead && { ConsistentRead: true }),
+    })
+  );
+  return result.Item ? unmarshall(result.Item) : null;
+}
+
+export const UNSCOPED_GRANT_MESSAGE =
+  "This grant has no recorded type (federal or state). A developer or moderator can set it by uploading the grant again from Add grant.";
+
+/** True when the grant's row records no scope, so the dispatcher refuses to run it. */
+export const lacksScope = (row) => Boolean(process.env.NOFO_METADATA_TABLE_NAME) && !row?.scope;
+
+/** Sets processing_status, the stage the Grants tab shows (e.g. "extracting_text"); null clears it. */
+export async function setProcessingStage(nofoName, stage) {
   const tableName = process.env.NOFO_METADATA_TABLE_NAME;
   if (!tableName) return;
 
@@ -46,7 +61,7 @@ export async function updateProcessingStatus(nofoName, stage) {
  * `previousStatus` is kept on the row as previous_status until the grant publishes or is deleted,
  * so a reprocess that supersedes the review still restores it.
  */
-export async function setNofoStatus(nofoName, status, { previousStatus } = {}) {
+export async function setGrantStatus(nofoName, status, { previousStatus } = {}) {
   const tableName = process.env.NOFO_METADATA_TABLE_NAME;
   if (!tableName || !nofoName) return;
   const keepPrevious = typeof previousStatus === "string";

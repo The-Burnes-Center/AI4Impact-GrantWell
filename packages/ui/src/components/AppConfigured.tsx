@@ -23,7 +23,7 @@ import { activeBranding, IS_PROD, SEO_TITLE } from "../common/instance";
 import { StorageHelper } from "../common/helpers/storage-helper";
 import MaintenanceGate from "./MaintenanceGate";
 import { NavigationProvider } from "./navigation/NavigationProvider";
-import { AppSidebar } from "./navigation/UnifiedNavigation";
+import { AppSidebar } from "./navigation/AppSidebar";
 import { AppTabsHeader } from "./navigation/AppTabsHeader";
 import { usesHeaderTabs } from "./navigation/navigation-context";
 import ProfileGate from "./profile-gate/ProfileGate";
@@ -290,7 +290,6 @@ function AppLayoutContent({
           <div className="marketing__app-body">
             <AppSidebar />
             <div className="marketing__app-main">
-              <StateSiteNotice />
               <MfaGate>
                 <ProfileGate>
                   <MaintenanceGate>
@@ -299,6 +298,7 @@ function AppLayoutContent({
                   </MaintenanceGate>
                 </ProfileGate>
               </MfaGate>
+              <StateSiteNotice />
             </div>
           </div>
           <SiteFooter signedIn />

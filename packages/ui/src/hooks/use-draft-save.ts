@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchAuthSession, getCurrentUser } from "aws-amplify/auth";
-import { useDraftsClient } from "./use-drafts-client";
+import { fetchAuthSession } from "aws-amplify/auth";
+import { useApiClient } from "./use-api-client";
 import { useAutoSave } from "./use-auto-save";
 import { useNotifications } from "../components/notifications/NotificationManager";
 import { Utils } from "../common/utils";
@@ -93,14 +93,13 @@ export function useDraftSave({
   delay = 1000,
   persistOnExit = true,
 }: UseDraftSaveOptions) {
-  const draftsClient = useDraftsClient();
+  const draftsClient = useApiClient().drafts;
   const { addNotification } = useNotifications();
 
   /** What this tab shows: the server's state with its own unsaved changes on top. */
   const draftRef = useRef<DocumentDraft | null>(null);
   /** The last state the server confirmed. */
   const serverRef = useRef<DocumentDraft | null>(null);
-  const userIdRef = useRef<string | null>(null);
   const authTokenRef = useRef<string | null>(null);
   // Each change is stamped, so a save only clears what it actually carried.
   const editSeqRef = useRef(0);
@@ -141,12 +140,10 @@ export function useDraftSave({
     let cancelled = false;
     (async () => {
       try {
-        const user = await getCurrentUser();
-        if (!cancelled) userIdRef.current = user.username;
         const token = await Utils.authenticate();
         if (!cancelled) authTokenRef.current = token;
       } catch (error) {
-        console.error("Draft save could not resolve the current user:", error);
+        console.error("Draft save could not get a sign-in token:", error);
       }
     })();
     return () => {
@@ -201,7 +198,6 @@ export function useDraftSave({
 
     return {
       sessionId: sessionId || "",
-      userId: userIdRef.current || "",
       title: take("title") || fallbackTitle || "",
       documentIdentifier: documentIdentifier || server?.documentIdentifier || local?.documentIdentifier || "",
       sections,
@@ -254,9 +250,6 @@ export function useDraftSave({
     async (snapshot: Snapshot) => {
       if (!sessionId) return;
       const epoch = epochRef.current;
-      if (!userIdRef.current) {
-        userIdRef.current = (await getCurrentUser()).username;
-      }
       // The exit path cannot await a token, so keep a recent one on hand.
       try {
         authTokenRef.current = await Utils.authenticate();
@@ -284,7 +277,7 @@ export function useDraftSave({
 
         const remote =
           error.remote ??
-          (await draftsClient.getDraft({ sessionId, userId: userIdRef.current || "" }));
+          (await draftsClient.getDraft({ sessionId }));
         if (!remote) throw error;
         if (epochRef.current !== epoch) return;
 
@@ -456,5 +449,3 @@ export function useDraftSave({
     storageUse,
   };
 }
-
-export default useDraftSave;

@@ -10,6 +10,7 @@ import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
 import { SSMClient, GetParameterCommand } from "@aws-sdk/client-ssm";
 import {
   OPEN_REVIEW_STATUSES,
+  brandEnv,
   compareByDeadline,
   deadlineLabel,
   emailLogoWidth,
@@ -24,12 +25,12 @@ const sesClient = new SESv2Client({ region });
 const ssmClient = new SSMClient({ region });
 
 /** Pinned by LOG_MARKERS.queueEmailSendFailed; rewording it disarms the alarm. */
-export const SEND_FAILED = "Processing queue email send failed";
+const SEND_FAILED = "Processing queue email send failed";
 
 const STATUS_LABELS = {
-  pending_review: "Pending Review",
+  pending_review: "Pending review",
   failed: "Failed",
-  needs_reupload: "Needs Re-upload",
+  needs_reupload: "Needs re-upload",
 };
 const CHIP_COLORS = { due_soon: "#b91c1c", upcoming: "#b45309", expired: "#4b5563" };
 const LIST_CAP = 50;
@@ -49,10 +50,7 @@ export const handler = async () => {
   }
 
   const { subject, html, text } = buildQueueEmail(waiting, {
-    appName: process.env.DIGEST_APP_NAME,
-    brandColor: process.env.DIGEST_BRAND_COLOR,
-    logoUrl: process.env.DIGEST_LOGO_URL,
-    logoWidth: process.env.DIGEST_LOGO_WIDTH,
+    ...brandEnv(),
     siteUrl: process.env.DEPLOYMENT_URL,
     deploymentId: process.env.DEPLOYMENT_ID,
   });

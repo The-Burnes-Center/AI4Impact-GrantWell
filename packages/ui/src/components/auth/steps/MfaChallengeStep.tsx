@@ -1,7 +1,8 @@
 import type { FormEvent } from "react";
-import { Button, Form, Spinner } from "react-bootstrap";
+import { Button, Form } from "react-bootstrap";
 import OtpInput from "../OtpInput";
 import MfaRecoveryNote from "../MfaRecoveryNote";
+import AuthSubmitButton from "./AuthSubmitButton";
 
 interface MfaChallengeStepProps {
   verificationCode: string;
@@ -38,21 +39,7 @@ export default function MfaChallengeStep({
           />
         </Form.Group>
         <div className="login-form-actions">
-          <Button
-            variant="primary"
-            type="submit"
-            aria-disabled={loading || undefined}
-            className="gw-btn gw-btn--primary login-submit-button"
-          >
-            {loading ? (
-              <>
-                <Spinner animation="border" size="sm" aria-hidden="true" className="me-2" />
-                Verifying...
-              </>
-            ) : (
-              "Verify code"
-            )}
-          </Button>
+          <AuthSubmitButton loading={loading} label="Verify code" busyLabel="Verifying..." />
         </div>
       </Form>
       <MfaRecoveryNote />
@@ -62,7 +49,7 @@ export default function MfaChallengeStep({
           type="button"
           onClick={onCancel}
           disabled={loading}
-          className="create-account-link"
+          className="create-account-link auth-link"
         >
           Back to sign in
         </Button>

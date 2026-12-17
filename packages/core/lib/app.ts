@@ -6,6 +6,7 @@ import { AwsSolutionsChecks } from 'cdk-nag';
 import { GrantWellStack } from './grantwell-stack';
 import { InstanceConfig, coreTags, validateInstanceConfig } from './config/instance-config';
 import { featureFlags } from './feature-flags';
+import { installedUiAppDir } from './check/checks';
 import { describeStacks } from './stack-descriptions';
 
 export interface RunGrantWellAppOptions {
@@ -36,8 +37,8 @@ export function runGrantWellApp(instances: InstanceConfig[], options: RunGrantWe
 
   const stack = new GrantWellStack(app, config.aws.stackName, {
     config,
-    uiSourceDir: options.uiSourceDir ?? installedUiSourceDir(),
-    publicDir: options.publicDir ?? instancePublicDir(),
+    uiSourceDir: options.uiSourceDir ?? installedUiAppDir(process.cwd()),
+    publicDir: options.publicDir ?? instanceDir('public'),
     chromeDir: options.chromeDir ?? instanceDir('chrome'),
   });
   describeStacks(stack, config);
@@ -50,16 +51,7 @@ export function runGrantWellApp(instances: InstanceConfig[], options: RunGrantWe
   return app;
 }
 
-function instancePublicDir(): string | undefined {
-  return instanceDir('public');
-}
-
 function instanceDir(name: string): string | undefined {
   const dir = path.join(process.cwd(), name);
   return fs.existsSync(dir) ? dir : undefined;
-}
-
-function installedUiSourceDir(): string {
-  const pkg = require.resolve('grantwell-ui/package.json', { paths: [process.cwd()] });
-  return path.join(path.dirname(pkg), 'app');
 }

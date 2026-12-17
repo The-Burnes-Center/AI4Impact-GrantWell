@@ -60,9 +60,18 @@ describe("application docx generator cover", () => {
 
   it("puts contact details on the cover when the request opts in", async () => {
     const html = await exportDocx({ draftData, includeContactDetails: true });
-    expect(html).toContain("<strong>Primary Contact Name:</strong> Pat Example");
-    expect(html).toContain("<strong>Contact Email:</strong> pat@example.org");
+    expect(html).toContain("<strong>Contact name:</strong> Pat Example");
+    expect(html).toContain("<strong>Contact email:</strong> pat@example.org");
     expect(html).toContain("River Project");
+  });
+
+  it("labels every cover field in sentence case, snake_case and unknown fields too", async () => {
+    const html = await exportDocx({
+      draftData: { ...draftData, projectBasics: { projectName: "River", zip_code: "01060", requested_amount: "$5", budgetJustification: "Pumps" } },
+    });
+    for (const label of ["Project name", "ZIP code", "Requested amount", "Budget justification"]) {
+      expect(html).toContain(`<strong>${label}:</strong>`);
+    }
   });
 
   it("exports sections in the application's order under their names", async () => {
@@ -89,6 +98,17 @@ describe("application docx generator cover", () => {
     const res = await handler({ body: JSON.stringify({}) });
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body).error).toBe("draftData is required");
+    expect((res as any).headers).toEqual({ "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" });
+  });
+
+  it("sends the file with only the shared CORS header", async () => {
+    const res: any = await handler({ body: JSON.stringify({ draftData }) });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers).toEqual({
+      "Access-Control-Allow-Origin": "*",
+      "Content-Type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "Content-Disposition": 'attachment; filename="grant-application.docx"',
+    });
   });
 });
 

@@ -28,6 +28,13 @@ describe("chat scope", () => {
       expect(prompt).toContain("No general grant-writing advice, no claims about what reviewers usually want, no outside examples.");
     });
 
+    it(`says "grant" in the ${source} chat, naming NOFO only as the word not to use`, () => {
+      const prompt = getPromptText("MA", { source });
+      expect(prompt.match(/NOFO|Notice of Funding/g)).toEqual(["NOFO"]);
+      expect(prompt).toContain('call the funding opportunity "the grant" (or use its title), not "NOFO"');
+      expect(prompt).toContain("Carry organization name, grant title, and project goals across turns.");
+    });
+
     it(`answers a request for the whole grant in the ${source} chat with the link from the context`, () => {
       const prompt = getPromptText("MA", { source });
       expect(prompt).toContain("don't paste it and don't refuse: give the grant document link from the message context exactly as written there (when the context says there is none, give its Requirements page link instead), and offer to summarize any section");

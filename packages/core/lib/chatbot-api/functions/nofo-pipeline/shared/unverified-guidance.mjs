@@ -1,6 +1,6 @@
 /** Admin guidance for a grant whose Requirements page items could not be matched to the grant. */
 
-export const CATEGORY_LABELS = {
+const CATEGORY_LABELS = {
   EligibilityCriteria: "Eligibility criteria",
   RequiredDocuments: "Required documents",
   ProjectNarrativeSections: "Project narrative sections",
@@ -9,7 +9,7 @@ export const CATEGORY_LABELS = {
   grant_text: "Grant text",
 };
 
-const labelOf = (category) => CATEGORY_LABELS[category] ?? category;
+export const labelOf = (category) => CATEGORY_LABELS[category] ?? category;
 
 const HIDDEN_NOTE = "Users won't see this grant until you fix or approve it.";
 const LIVE_NOTE = "Users keep seeing the published version until you approve or reject this new one.";

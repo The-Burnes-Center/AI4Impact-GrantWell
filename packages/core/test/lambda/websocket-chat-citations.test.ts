@@ -9,7 +9,7 @@ import { AdminGetUserCommand, CognitoIdentityProviderClient } from "@aws-sdk/cli
 import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { GetObjectCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
-import { haikuJudge } from "./chat-verify-fakes";
+import { haikuJudge, answer, stream } from "./chat-verify-fakes";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildChatRequest } from "../../lib/chatbot-api/functions/websocket-chat/prompt.mjs";
 import { numberCitations, pageAt, usablePageMap } from "../../lib/chatbot-api/functions/websocket-chat/citations.mjs";
@@ -39,18 +39,6 @@ beforeAll(async () => {
   ({ handler } = await import("../../lib/chatbot-api/functions/websocket-chat/index.mjs"));
 });
 
-function stream(events: object[]) {
-  return {
-    body: (async function* () {
-      for (const e of events) yield { chunk: { bytes: new TextEncoder().encode(JSON.stringify(e)) } };
-    })(),
-  } as any;
-}
-const answer = (t: string) =>
-  stream([
-    { type: "content_block_delta", delta: { type: "text_delta", text: t } },
-    { type: "message_delta", delta: { stop_reason: "end_turn" } },
-  ]);
 
 const rawText = (text: string) => ({ Body: { transformToString: async () => text } }) as any;
 const GRANT_TEXT = "Section D.4 Applications are due March 1, 2027.";

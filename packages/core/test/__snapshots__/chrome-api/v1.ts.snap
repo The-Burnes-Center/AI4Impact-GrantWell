@@ -42,6 +42,7 @@ export const CHROME_CLASSES = [
     "forgot-password-link",
     "create-account-link",
     "create-account-link--inline",
+    "auth-link",
     "show-password-checkbox",
     "password-requirements",
     "password-requirement",

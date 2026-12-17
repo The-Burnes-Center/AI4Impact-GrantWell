@@ -71,6 +71,23 @@ afterEach(() => {
 });
 
 describe("ChatInputPanel socket frames", () => {
+  it("ends a reply that never starts with a plain timeout message", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await ask();
+      act(() => {
+        vi.advanceTimersByTime(120_001);
+      });
+      expect(answer()).toEqual({
+        type: ChatBotMessageType.AI,
+        content: "The assistant took too long to answer. Try again.",
+        metadata: { timedOut: true },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("never adds an API Gateway error frame to the answer", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const ws = await ask();

@@ -20,7 +20,7 @@ export function textOf(node: ReactNode): string {
 const GRANT_PDF_HREF = /^\/grant-pdf\?grant=[^\s#]+$/;
 const REQUIREMENTS_HREF = /^\/requirements\/[^\s#?/]+$/;
 
-export function isGrantPdfHref(href: string): boolean {
+function isGrantPdfHref(href: string): boolean {
   return GRANT_PDF_HREF.test(href);
 }
 

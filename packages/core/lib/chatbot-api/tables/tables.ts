@@ -1,9 +1,3 @@
-/**
- * This file defines an AWS CDK stack that creates and configures DynamoDB tables.
- * The tables are used for storing chat history and application data.
- * Each table is configured with partition keys, sort keys, and global secondary indexes.
- */
-
 import { Stack, StackProps } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { AttributeType, Table, TableProps, ProjectionType, BillingMode, StreamViewType } from 'aws-cdk-lib/aws-dynamodb';
@@ -15,7 +9,7 @@ const BACKED_UP: Partial<TableProps> = {
 };
 
 export class TableStack extends Stack {
-  public readonly historyTable: Table;
+  public readonly chatHistoryTable: Table;
   public readonly draftTable: Table;
   public readonly draftVersionTable: Table;
   public readonly nofoMetadataTable: Table;
@@ -34,14 +28,12 @@ export class TableStack extends Stack {
   constructor(scope: Construct, id: string, props?: StackProps) {
     super(scope, id, props);
 
-    // Define the Chat History Table
     const chatHistoryTable = new Table(this, 'ChatHistoryTable', {
       ...BACKED_UP,
       partitionKey: { name: 'user_id', type: AttributeType.STRING },
       sortKey: { name: 'session_id', type: AttributeType.STRING },
     });
 
-    // Add a global secondary index to sort ChatHistoryTable by time_stamp
     chatHistoryTable.addGlobalSecondaryIndex({
       indexName: 'TimeIndex',
       partitionKey: { name: 'user_id', type: AttributeType.STRING },
@@ -49,9 +41,8 @@ export class TableStack extends Stack {
       projectionType: ProjectionType.ALL,
     });
 
-    this.historyTable = chatHistoryTable;
+    this.chatHistoryTable = chatHistoryTable;
 
-    // Define the Draft Table with LastModifiedIndex GSI
     const draftTable = new Table(this, 'DraftTable', {
       ...BACKED_UP,
       partitionKey: { name: 'user_id', type: AttributeType.STRING },
@@ -59,7 +50,6 @@ export class TableStack extends Stack {
       stream: StreamViewType.NEW_AND_OLD_IMAGES,
     });
 
-    // Add global secondary index to DraftTable by last_modified
     draftTable.addGlobalSecondaryIndex({
       indexName: 'LastModifiedIndex',
       partitionKey: { name: 'user_id', type: AttributeType.STRING },
@@ -81,7 +71,6 @@ export class TableStack extends Stack {
 
     this.draftVersionTable = draftVersionTable;
 
-    // Define the NOFO Metadata Table for caching NOFO information
     // On-demand: landing-page reads scan StatusIndex on every load; provisioned 5 RCU throttled it.
     const nofoMetadataTable = new Table(this, 'NOFOMetadataTable', {
       ...BACKED_UP,
@@ -89,7 +78,6 @@ export class TableStack extends Stack {
       billingMode: BillingMode.PAY_PER_REQUEST,
     });
 
-    // Add GSI for filtering by status (active/archived)
     nofoMetadataTable.addGlobalSecondaryIndex({
       indexName: 'StatusIndex',
       partitionKey: { name: 'status', type: AttributeType.STRING },
@@ -97,7 +85,6 @@ export class TableStack extends Stack {
       projectionType: ProjectionType.ALL,
     });
 
-    // Add GSI for filtering pinned grants
     nofoMetadataTable.addGlobalSecondaryIndex({
       indexName: 'PinnedIndex',
       partitionKey: { name: 'isPinned', type: AttributeType.STRING },
@@ -105,23 +92,12 @@ export class TableStack extends Stack {
       projectionType: ProjectionType.ALL,
     });
 
-    // Add GSI for filtering by category
     nofoMetadataTable.addGlobalSecondaryIndex({
       indexName: 'CategoryIndex',
       partitionKey: { name: 'category', type: AttributeType.STRING },
       sortKey: { name: 'created_at', type: AttributeType.STRING },
       projectionType: ProjectionType.ALL,
     });
-
-    // Add GSI for filtering by agency
-    // NOTE: Deploying in two steps due to DynamoDB limitation (only one GSI per update)
-    // After CategoryIndex is deployed, uncomment this and deploy again
-    // nofoMetadataTable.addGlobalSecondaryIndex({
-    //   indexName: 'AgencyIndex',
-    //   partitionKey: { name: 'agency', type: AttributeType.STRING },
-    //   sortKey: { name: 'created_at', type: AttributeType.STRING },
-    //   projectionType: ProjectionType.ALL,
-    // });
 
     nofoMetadataTable.addGlobalSecondaryIndex({
       indexName: 'ContentHashIndex',
@@ -140,8 +116,6 @@ export class TableStack extends Stack {
 
     this.nofoMetadataTable = nofoMetadataTable;
 
-    // Define the Draft Generation Jobs Table for async draft generation
-    // Stores job status and results for polling
     const draftGenerationJobsTable = new Table(this, 'DraftGenerationJobsTable', {
       ...BACKED_UP,
       partitionKey: { name: 'jobId', type: AttributeType.STRING },
@@ -214,7 +188,7 @@ export class TableStack extends Stack {
 
     // State-specific overlays on federal NOFOs. One row per (nofo, state): a state admin
     // attaches guidance shown only to their state's users, without mutating the shared
-    // federal record. See nofo-state-overlay Lambda and the merge in retrieveNOFOSummary.
+    // federal record. See nofo-state-overlay Lambda and the merge in retrieve-nofo-summary.
     const nofoStateOverlayTable = new Table(this, 'NOFOStateOverlayTable', {
       ...BACKED_UP,
       partitionKey: { name: 'nofo_name', type: AttributeType.STRING },
@@ -228,7 +202,7 @@ export class TableStack extends Stack {
     // events share one table (pk/sk). Profile rows (sk=PROFILE) never expire; event rows
     // (sk=EVT#...) set `ttl` and self-delete. The sparse EventDayIndex holds only event rows
     // (only they carry event_day/event_sk), so the dashboard can query "events on day D" without
-    // scanning. See lib/chatbot-api/functions/shared/analytics.mjs for the row shape.
+    // scanning. See grantwell-shared/index.mjs for the row shape.
     const analyticsTable = new Table(this, 'AnalyticsTable', {
       ...BACKED_UP,
       partitionKey: { name: 'pk', type: AttributeType.STRING },

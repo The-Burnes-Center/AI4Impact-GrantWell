@@ -32,7 +32,7 @@ export function usePageTitleDetail(): string | null {
 
 /**
  * Replaces the route's page label in document.title while the caller is mounted, for pages the
- * route alone can't name (not found). App's ScrollToTop still builds the title, so it survives
+ * route alone can't name (not found). App's RouteChangeEffects still builds the title, so it survives
  * search and hash changes.
  */
 export function usePageTitle(label: string | null) {

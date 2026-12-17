@@ -6,9 +6,9 @@ import ReviewApplication from "./ReviewApplication";
 
 const GRANT = { data: { GrantName: "Grant A", ProjectNarrativeSections: [{ item: "Budget", description: "Costs." }] } };
 
-function renderReview(grantType: string | null) {
+function renderReview(grantType: string | null, { inSummary = false } = {}) {
   const net = stubFetch({
-    "GET /s3-nofo-summary": json(GRANT),
+    "GET /s3-nofo-summary": json(inSummary ? { ...GRANT, grant_type: grantType, expiration_date: null, is_rolling: false } : GRANT),
     "GET /s3-nofo-bucket-data": json({ nofoData: [{ name: "Grant A", grant_type: grantType }] }),
     "POST /user-draft": json({ session_id: "s1", sections: { Budget: "We need $10." }, status: "reviewing" }),
   });
@@ -34,6 +34,12 @@ describe("ReviewApplication after-export steps", () => {
     expect(screen.getByText(/Key deadlines/)).toBeInTheDocument();
     expect(screen.queryByText(/grants\.gov/)).not.toBeInTheDocument();
     expect(screen.queryByText(/SF-424/)).not.toBeInTheDocument();
+  });
+
+  it("takes the grant type from the summary when the API sends it, without loading the grant list", async () => {
+    const net = renderReview("federal", { inSummary: true });
+    expect(await screen.findByText("Submit the PDF through the official grants.gov portal")).toBeInTheDocument();
+    expect(net.to("GET /s3-nofo-bucket-data")).toHaveLength(0);
   });
 });
 
@@ -205,8 +211,34 @@ describe("ReviewApplication checks", () => {
 
     await user.click(word);
     await waitFor(() => expect(net.to("POST /generate-docx")).toHaveLength(1));
-    const body = net.last("POST /generate-docx").body as { draftData: { sections: Record<string, string> } };
+    const body = net.last("POST /generate-docx").body as { draftData: { sections: Record<string, string>; documentIdentifier?: string } };
     expect(Object.keys(body.draftData.sections)).toEqual(["abstract", "project-description", "work-plan"]);
+    expect(body.draftData.documentIdentifier).toBe("Grant B");
     expect(await screen.findByText("Word document ready. Downloaded as grant-application.docx.")).toBeInTheDocument();
+  });
+});
+
+describe("ReviewApplication PDF download", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("says the PDF failed when the export cannot start, with no one-request fallback", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const net = stubFetch({
+      "GET /s3-nofo-summary": json(GRANT),
+      "GET /s3-nofo-bucket-data": json({ nofoData: [{ name: "Grant A", grant_type: "state" }] }),
+      "POST /user-draft": json({ session_id: "s1", document_identifier: "Grant A", sections: { Budget: "We need $10." }, status: "reviewing" }),
+      "POST /generate-pdf": json({ error: "Async export is not configured" }, 500),
+    });
+    const { user } = renderApp(<ReviewApplication selectedNofo="Grant A" sessionId="s1" onNavigate={() => {}} />);
+    await listLoaded();
+
+    await user.click(screen.getByRole("button", { name: "Download PDF" }));
+
+    expect(await screen.findAllByText(/PDF export failed\. Your work is saved\..*Async export is not configured/)).not.toHaveLength(0);
+    expect(net.to("POST /generate-pdf")).toHaveLength(1);
+    expect((net.last("POST /generate-pdf").body as { async?: boolean; draftData: { documentIdentifier?: string } })).toMatchObject({
+      async: true,
+      draftData: { documentIdentifier: "Grant A" },
+    });
   });
 });

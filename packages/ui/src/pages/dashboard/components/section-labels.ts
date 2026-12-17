@@ -1,3 +1,18 @@
+export interface SummaryField {
+  item: string;
+  description: string;
+  confidence?: string;
+  removed?: boolean;
+}
+
+/** The summary's list sections, in the order the admin views show them. */
+export const SUMMARY_SECTIONS = [
+  { key: "EligibilityCriteria", label: "Eligibility criteria" },
+  { key: "RequiredDocuments", label: "Required documents" },
+  { key: "ProjectNarrativeSections", label: "Project narrative sections" },
+  { key: "KeyDeadlines", label: "Key deadlines" },
+] as const;
+
 const SECTION_LABELS: Record<string, string> = {
   EligibilityCriteria: "eligibility criteria",
   RequiredDocuments: "required documents",

@@ -1,19 +1,12 @@
-import { Readable } from "node:stream";
 import { mockClient } from "aws-sdk-client-mock";
 import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedrock-runtime";
-import { DeleteItemCommand, DynamoDBClient, GetItemCommand, PutItemCommand, QueryCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
+import { DynamoDBClient, GetItemCommand, QueryCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
-import { DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { requirementKey } from "grantwell-shared";
-
-// Publish uploads through lib-storage, which the Lambda runtime provides and this package doesn't install.
-vi.mock("@aws-sdk/lib-storage", () => ({
-  Upload: class {
-    async done() {}
-  },
-}));
+import { body, charCiteIn, missing, modelReply as reply, putsOf, serveArtifacts } from "./citation-fakes";
 
 const s3 = mockClient(S3Client);
 const bedrock = mockClient(BedrockRuntimeClient);
@@ -21,12 +14,10 @@ const lambda = mockClient(LambdaClient);
 const ddb = mockClient(DynamoDBClient);
 
 let verify: any;
+let citeShared: any;
 let verifySummary: (event: any) => Promise<any>;
 let validate: (event: any) => Promise<any>;
 let cite: { handler: (event: any, context?: any) => Promise<any> };
-let quarantine: (event: any) => Promise<any>;
-let admin: (event: any) => Promise<any>;
-let publish: (event: any) => Promise<any>;
 let unverifiedGuidance: (name: string, items: any[], opts?: any) => any;
 
 const QUARANTINE = "stack-QuarantineFunction";
@@ -42,15 +33,12 @@ beforeAll(async () => {
   vi.stubEnv("NOFO_METADATA_TABLE_NAME", "nofos");
   vi.stubEnv("QUARANTINE_FUNCTION_NAME", QUARANTINE);
   vi.stubEnv("REVIEW_TABLE_NAME", "reviews");
-  vi.stubEnv("PUBLISH_FUNCTION_NAME", "stack-PublishFunction");
   const fns = "../../lib/chatbot-api/functions/nofo-pipeline";
   verify = await import(`${fns}/shared/verify-requirements.mjs`);
   ({ handler: verifySummary } = await import(`${fns}/verify-summary/index.mjs`));
-  ({ handler: validate } = await import(`${fns}/validate/index.mjs`));
+  ({ handler: validate } = await import(`${fns}/content-check/index.mjs`));
   cite = await import(`${fns}/cite-requirements/index.mjs`);
-  ({ handler: quarantine } = await import(`${fns}/quarantine/index.mjs`));
-  ({ handler: admin } = await import(`${fns}/admin/index.mjs`));
-  ({ handler: publish } = await import(`${fns}/publish/index.mjs`));
+  citeShared = await import(`${fns}/shared/cite.mjs`);
   ({ unverifiedItemsGuidance: unverifiedGuidance } = await import(`${fns}/shared/unverified-guidance.mjs`));
 });
 
@@ -67,16 +55,10 @@ const SUMMARY = {
 };
 const QUESTIONS = { totalQuestions: 1, questions: [{ id: 1, question: "Describe the need." }] };
 
-const body = (text: string) => ({ Body: Readable.from([Buffer.from(text)]) }) as any;
-const missing = () => Object.assign(new Error("missing"), { name: "NoSuchKey", $metadata: { httpStatusCode: 404 } });
 let objects: Record<string, string> = {};
 function files(next: Record<string, string>) {
   objects = { ...next };
-  s3.on(GetObjectCommand).callsFake((input) => {
-    const text = objects[input.Key];
-    if (text === undefined || input.Bucket !== "grant-artifacts") throw missing();
-    return body(text);
-  });
+  serveArtifacts(s3, objects);
 }
 const grantFiles = (name: string, summary: object = SUMMARY, extra: Record<string, string> = {}) => ({
   [`${name}/summary.json`]: JSON.stringify(summary),
@@ -85,16 +67,7 @@ const grantFiles = (name: string, summary: object = SUMMARY, extra: Record<strin
   ...extra,
 });
 
-const reply = (content: object[], stop = "end_turn") => ({
-  body: new TextEncoder().encode(JSON.stringify({ stop_reason: stop, content })) as any,
-});
-const charCite = (text: string) => ({
-  type: "char_location",
-  cited_text: text,
-  document_index: 0,
-  start_char_index: RAW.indexOf(text),
-  end_char_index: RAW.indexOf(text) + text.length,
-});
+const charCite = charCiteIn(RAW);
 
 /**
  * A fake Bedrock. Citations come from `quotes` by item name (none for a name not listed), the
@@ -136,7 +109,7 @@ const ALL_CITED = {
   Cities: "Eligible applicants are cities and towns.",
   Deadline: "Applications are due March 1, 2027.",
 };
-const puts = () => s3.commandCalls(PutObjectCommand).map((c) => c.args[0].input);
+const puts = (): any[] => putsOf(s3);
 const putOf = (key: string) => {
   const found = puts().filter((p) => p.Key === key).at(-1);
   return found ? JSON.parse(found.Body as string) : undefined;
@@ -355,7 +328,27 @@ describe("ContentCheck with verification", () => {
     expect(out.adminGuidance.missingCategories).toEqual(["RequiredDocuments", "ProjectNarrativeSections"]);
   });
 
-  it("passes a grant with no failing items, as before", async () => {
+  it("names missing categories by their labels in the admin's guidance", async () => {
+    const partial = await validate({ ...base, mergedSummary: SUMMARY, failingItems: [] });
+    expect(partial.adminGuidance.message).toBe(
+      'The extraction for "Grant A" is missing: Required documents, Project narrative sections. ' +
+        "The document may have an unusual format, or these sections may genuinely not exist in this grant."
+    );
+    expect(partial.adminGuidance.actions[0]).toBe(
+      "Review the original document to confirm whether these are actually present: Required documents, Project narrative sections."
+    );
+
+    const mostlyEmpty = await validate({ ...base, mergedSummary: { ...SUMMARY, KeyDeadlines: [] }, failingItems: [] });
+    expect(mostlyEmpty.adminGuidance.message).toContain(
+      "found content in only 1 of 4 categories. Missing: Required documents, Project narrative sections, Key deadlines."
+    );
+
+    const failing = await validate({ ...base, mergedSummary: SUMMARY, failingItems: [{ category: "KeyDeadlines", item: "Deadline", reason: "x" }] });
+    expect(failing.adminGuidance.message).toContain("The extraction is also missing: Required documents, Project narrative sections.");
+    expect(failing.adminGuidance.missingCategories).toEqual(["RequiredDocuments", "ProjectNarrativeSections"]);
+  });
+
+  it("passes a grant with no failing items", async () => {
     const out = await validate({ ...base, failingItems: [] });
     expect(out.validationResult).toEqual({ overallVerdict: "PASS" });
     expect(out.adminGuidance).toBeNull();
@@ -528,7 +521,7 @@ describe("checking live grants", () => {
   });
 
   it("does not flag a grant an admin approved with the same items", async () => {
-    const approval = { at: "2026-11-01T00:00:00Z", itemsHash: cite.itemsHash(cite.requirementItems(BAD)), applicationDeadline: "2027-03-01" };
+    const approval = { at: "2026-11-01T00:00:00Z", itemsHash: citeShared.itemsHash(citeShared.requirementItems(BAD)), applicationDeadline: "2027-03-01" };
     objects["Bad Grant/requirements-citations.json"] = JSON.stringify({ items: {}, approval });
     const out = await cite.handler({ verifyLive: true, apply: false }, ctx);
     expect(out).toMatchObject({ passed: 1, approved: 1 });
@@ -551,200 +544,7 @@ describe("checking live grants", () => {
   });
 });
 
-describe("restoring a held live grant's status", () => {
-  const statusSet = () =>
-    ddb
-      .commandCalls(UpdateItemCommand)
-      .map((c) => c.args[0].input)
-      .filter((i) => i.TableName === "nofos" && String(i.UpdateExpression).includes("#status = :status"))
-      .map((i) => unmarshall(i.ExpressionAttributeValues!)[":status"]);
-
-  it("quarantine records the status the grant had on its review row", async () => {
-    ddb.on(QueryCommand).resolves({ Items: [] });
-    ddb.on(PutItemCommand).resolves({});
-    await quarantine({ nofoName: "Old Grant", mergedSummary: SUMMARY, source: "verification", previousStatus: "archived" });
-    const item = unmarshall(ddb.commandCalls(PutItemCommand)[0].args[0].input.Item!);
-    expect(item).toMatchObject({ nofo_name: "Old Grant", source: "verification", previous_status: "archived" });
-
-    ddb.resetHistory();
-    await quarantine({ nofoName: "New Grant", mergedSummary: SUMMARY });
-    expect(unmarshall(ddb.commandCalls(PutItemCommand)[0].args[0].input.Item!)).not.toHaveProperty("previous_status");
-  });
-
-  const approve = async (row: Record<string, unknown>) => {
-    ddb.on(GetItemCommand).callsFake((input) =>
-      input.TableName === "reviews"
-        ? { Item: marshall({ nofo_name: "Old Grant", review_id: "r1", status: "pending_review", extractedSummary: JSON.stringify(SUMMARY), extractedQuestions: JSON.stringify(QUESTIONS), ...row }) }
-        : { Item: marshall({ nofo_name: "Old Grant", status: "quarantined", scope: "federal" }) }
-    );
-    const res = await admin({
-      requestContext: {
-        http: { method: "POST", path: "/admin/processing-reviews/Old%20Grant/approve" },
-        authorizer: { jwt: { claims: { "custom:role": JSON.stringify(["Developer"]), email: "dev@example.org" } } },
-      },
-      body: JSON.stringify({ reviewId: "r1" }),
-    });
-    expect(res.statusCode).toBe(200);
-    const call = lambda.commandCalls(InvokeCommand).find((c) => c.args[0].input.FunctionName === "stack-PublishFunction")!;
-    return JSON.parse(String(call.args[0].input.Payload));
-  };
-
-  it("approving a grant that was archived publishes it back as archived", async () => {
-    expect(await approve({ previous_status: "archived" })).toMatchObject({ nofoName: "Old Grant", publishStatus: "archived" });
-  });
-
-  it("approving any other held grant publishes it as active, as before", async () => {
-    expect(await approve({ previous_status: "active" })).not.toHaveProperty("publishStatus");
-    lambda.resetHistory();
-    expect(await approve({})).not.toHaveProperty("publishStatus");
-  });
-
-  it("publish writes the status it is given for an archived grant, and active otherwise", async () => {
-    ddb.on(GetItemCommand).resolves({ Item: marshall({ nofo_name: "Old Grant", status: "quarantined" }) });
-    const event = { nofoName: "Old Grant", s3Bucket: "nofo-bucket", mergedSummary: SUMMARY, questionsData: QUESTIONS };
-    await publish({ ...event, publishStatus: "archived" });
-    await publish(event);
-    expect(statusSet()).toEqual(["archived", "active"]);
-  });
-});
-
-describe("reprocessing a grant that is already live", () => {
-  const metadataWrites = () =>
-    ddb.commandCalls(UpdateItemCommand).map((c) => c.args[0].input).filter((i) => i.TableName === "nofos");
-  const statusWrites = () =>
-    metadataWrites()
-      .filter((i) => String(i.UpdateExpression).includes("#status = "))
-      .map((i) => unmarshall(i.ExpressionAttributeValues!));
-  const reviewRow = () => unmarshall(ddb.commandCalls(PutItemCommand)[0].args[0].input.Item!);
-  const withRow = (row: Record<string, unknown> | null, review: Record<string, unknown> = {}) =>
-    ddb.on(GetItemCommand).callsFake((input) =>
-      input.TableName === "reviews"
-        ? { Item: marshall({ nofo_name: "Live Grant", review_id: "r1", status: "pending_review", extractedSummary: JSON.stringify(SUMMARY), extractedQuestions: JSON.stringify(QUESTIONS), ...review }) }
-        : row ? { Item: marshall({ nofo_name: "Live Grant", scope: "federal", ...row }) } : {}
-    );
-  const asAdmin = (action: "approve" | "reject") =>
-    admin({
-      requestContext: {
-        http: { method: "POST", path: `/admin/processing-reviews/Live%20Grant/${action}` },
-        authorizer: { jwt: { claims: { "custom:role": JSON.stringify(["Developer"]), email: "dev@example.org" } } },
-      },
-      body: JSON.stringify({ reviewId: "r1" }),
-    });
-
-  beforeEach(() => {
-    ddb.on(QueryCommand).resolves({ Items: [] });
-    ddb.on(PutItemCommand).resolves({});
-    ddb.on(DeleteItemCommand).resolves({});
-    s3.on(HeadObjectCommand).resolves({});
-    s3.on(DeleteObjectsCommand).resolves({});
-  });
-
-  it.each(["active", "archived"])("holds a failing new version for review and leaves the %s grant up", async (status) => {
-    withRow({ status });
-
-    await quarantine({ nofoName: "Live Grant", mergedSummary: SUMMARY, source: "pipeline" });
-
-    expect(statusWrites()).toEqual([]);
-    expect(metadataWrites().some((i) => unmarshall(i.ExpressionAttributeValues!)[":s"] === "quarantined")).toBe(true);
-    expect(reviewRow()).toMatchObject({ nofo_name: "Live Grant", status: "pending_review", live_status: status });
-    expect(reviewRow()).not.toHaveProperty("previous_status");
-  });
-
-  it("holds a grant with no published summary as before, though its row says active", async () => {
-    withRow({ status: "active" });
-    s3.on(HeadObjectCommand).rejects(Object.assign(new Error("Not Found"), { name: "NotFound", $metadata: { httpStatusCode: 404 } }));
-
-    await quarantine({ nofoName: "Live Grant", mergedSummary: SUMMARY });
-
-    expect(statusWrites().map((v) => v[":s"])).toEqual(["quarantined"]);
-    expect(reviewRow()).not.toHaveProperty("live_status");
-  });
-
-  it("the live check's unpublish takes the grant down and keeps the status it had on the row", async () => {
-    withRow({ status: "archived" });
-
-    await quarantine({ nofoName: "Live Grant", mergedSummary: SUMMARY, source: "verification", unpublish: true, previousStatus: "archived" });
-
-    expect(statusWrites()).toEqual([expect.objectContaining({ ":s": "quarantined", ":prev": "archived" })]);
-    expect(reviewRow()).toMatchObject({ previous_status: "archived" });
-    expect(reviewRow()).not.toHaveProperty("live_status");
-    expect(s3.commandCalls(HeadObjectCommand)).toHaveLength(0);
-  });
-
-  it("a held archived grant that is reprocessed and fails again keeps previous_status on its new review", async () => {
-    withRow({ status: "processing", previous_status: "archived" });
-
-    await quarantine({ nofoName: "Live Grant", mergedSummary: SUMMARY, source: "pipeline" });
-
-    expect(statusWrites()).toEqual([expect.objectContaining({ ":s": "quarantined", ":prev": "archived" })]);
-    expect(reviewRow()).toMatchObject({ previous_status: "archived" });
-  });
-
-  it.each([
-    ["a live active grant stays active", { status: "active" }, "active"],
-    ["a live archived grant stays archived", { status: "archived" }, "archived"],
-    ["a held archived grant goes back to archived", { status: "processing", previous_status: "archived" }, "archived"],
-    ["a new grant goes live as active", { status: "processing" }, "active"],
-  ])("publishing: %s", async (_label, row, expected) => {
-    withRow(row);
-
-    await publish({ nofoName: "Live Grant", s3Bucket: "nofo-bucket", mergedSummary: SUMMARY, questionsData: QUESTIONS });
-
-    const write = metadataWrites().find((i) => String(i.UpdateExpression).includes("#status = :status"))!;
-    expect(unmarshall(write.ExpressionAttributeValues!)[":status"]).toBe(expected);
-    expect(write.UpdateExpression).toMatch(/REMOVE .*previous_status/);
-  });
-
-  it("approving the held new version publishes it under the grant's current status", async () => {
-    withRow({ status: "archived", processing_status: "quarantined" }, { live_status: "active" });
-
-    expect((await asAdmin("approve")).statusCode).toBe(200);
-
-    const call = lambda.commandCalls(InvokeCommand).find((c) => c.args[0].input.FunctionName === "stack-PublishFunction")!;
-    const payload = JSON.parse(String(call.args[0].input.Payload));
-    expect(payload).toMatchObject({ nofoName: "Live Grant", mergedSummary: SUMMARY });
-    expect(payload).not.toHaveProperty("publishStatus");
-  });
-
-  it("rejecting the held new version keeps the live grant, its files and its row", async () => {
-    withRow({ status: "active", processing_status: "quarantined" }, { live_status: "active" });
-
-    const res = await asAdmin("reject");
-
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body)).toMatchObject({ keptLive: true });
-    expect(ddb.commandCalls(DeleteItemCommand)).toHaveLength(0);
-    expect(s3.commandCalls(DeleteObjectsCommand)).toHaveLength(0);
-    const rejected = ddb.commandCalls(UpdateItemCommand).map((c) => c.args[0].input).find((i) => i.TableName === "reviews")!;
-    expect(unmarshall(rejected.ExpressionAttributeValues!)[":status"]).toBe("rejected");
-    expect(metadataWrites().map((i) => i.UpdateExpression)).toEqual([expect.stringContaining("REMOVE processing_status")]);
-  });
-
-  it("rejecting a held grant with no live version still deletes it", async () => {
-    withRow({ status: "quarantined", previous_status: "active" });
-    s3.on(ListObjectsV2Command).resolves({ Contents: [{ Key: "Live Grant/NOFO-File-PDF" }] });
-
-    const res = await asAdmin("reject");
-
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body)).not.toHaveProperty("keptLive");
-    expect(ddb.commandCalls(DeleteItemCommand)).toHaveLength(1);
-    expect(s3.commandCalls(DeleteObjectsCommand).length).toBeGreaterThan(0);
-  });
-
-  it("rejecting refuses, changing nothing, when the grant's row can't be read", async () => {
-    ddb.on(GetItemCommand).callsFake((input) => {
-      if (input.TableName === "nofos" && !input.ProjectionExpression) throw new Error("Throttled");
-      return input.TableName === "reviews" ? { Item: marshall({ nofo_name: "Live Grant", review_id: "r1", status: "pending_review" }) } : { Item: marshall({ nofo_name: "Live Grant", scope: "federal" }) };
-    });
-
-    const res = await asAdmin("reject");
-
-    expect(res.statusCode).toBe(500);
-    expect(ddb.commandCalls(UpdateItemCommand)).toHaveLength(0);
-    expect(ddb.commandCalls(DeleteItemCommand)).toHaveLength(0);
-  });
-
+describe("unpublishing guidance", () => {
   it("says an archived grant the live check holds was published, not live", () => {
     const failing = [{ category: "EligibilityCriteria", item: "Tribes", reason: "No passage." }];
     expect(unverifiedGuidance("Old Grant", failing, { live: "archived" }).message).toContain('"Old Grant" was published and has been unpublished');

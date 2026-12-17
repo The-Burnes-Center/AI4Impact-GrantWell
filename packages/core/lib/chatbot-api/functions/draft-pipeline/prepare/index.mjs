@@ -1,12 +1,9 @@
 /**
- * Draft Pipeline - Prepare Lambda
- *
- * Fetches the NOFO summary and splits the work into N section items for the
- * Step Functions Map state to fan out; each section retrieves its own
- * passages. `sectionIds` limits the run to those sections (a retry of the
- * ones that failed); the outline every writer sees stays the whole
- * application. The plan step that follows decides which sections are drafted and records the
- * section list on the job; this step only resets the job's counters and per-section maps.
+ * Reads the grant's summary.json and splits its narrative sections into Map items; each section
+ * reads the grant's full text itself. `sectionIds` limits the run to those sections (a retry of the
+ * ones that failed); the outline every writer sees stays the whole application. The plan step that
+ * follows decides which sections are drafted and records the section list on the job; this step
+ * only resets the job's counters and per-section maps.
  */
 
 import { S3Client } from '@aws-sdk/client-s3';
@@ -26,15 +23,15 @@ export const handler = async (event) => {
 
   console.log(`Prepare: job ${jobId} for "${documentIdentifier}" (session ${sessionId})`);
 
-  // 1. Fetch NOFO summary from S3
-  const summary = await getSummaryFile(documentIdentifier);
+  const summary = await readGrantSummary(documentIdentifier);
   if (!summary || !summary.ProjectNarrativeSections || summary.ProjectNarrativeSections.length === 0) {
     throw new Error('Failed to get grant sections from requirements — ProjectNarrativeSections missing or empty');
   }
 
-  // 2. Build section list
+  // `item` stays beside `name` for executions started before the deploy: their error fallback reads $.sectionItem.item.
   const outline = withSectionIds(summary.ProjectNarrativeSections).map((section, index) => ({
     id: section.id,
+    name: section.item,
     item: section.item,
     description: section.description,
     index,
@@ -45,13 +42,11 @@ export const handler = async (event) => {
     throw new Error('None of the requested sections are in this grant\'s requirements');
   }
 
-  const sectionNames = outline.map((s) => s.item);
-  const outlineRefs = outline.map((s) => ({ id: s.id, name: s.item }));
+  const outlineRefs = outline.map((s) => ({ id: s.id, name: s.name }));
   const totalSections = sections.length;
 
   await resetJob(jobId);
 
-  // 3. Return payload for the plan step and the Map states
   return {
     jobId,
     query,
@@ -73,18 +68,16 @@ export const handler = async (event) => {
     remainingSections: sections.slice(1),
     summarySections: [],
     ...(typeof dailyCredit === 'string' && dailyCredit ? { dailyCredit } : {}),
-    sectionNames,
+    // Only for executions started before the deploy, whose Map itemSelector reads $.sectionNames; writers use `outline`.
+    sectionNames: outlineRefs.map((s) => s.name),
     outline: outlineRefs,
   };
 };
 
-// ── Helpers ──────────────────────────────────────────────────────────
-
-async function getSummaryFile(documentIdentifier) {
+async function readGrantSummary(documentIdentifier) {
   try {
     const response = await getArtifact(s3Client, `${documentIdentifier}summary.json`);
-    const content = await response.Body.transformToString();
-    return JSON.parse(content);
+    return JSON.parse(await response.Body.transformToString());
   } catch (error) {
     console.error('Error getting summary file:', error);
     return null;

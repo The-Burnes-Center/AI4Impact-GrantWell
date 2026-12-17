@@ -40,7 +40,7 @@ function setup(rows: Row[], { listFails = false } = {}) {
   const view = renderApp(
     <NotificationProvider>
       <Routes>
-        <Route path="/" element={<DocEditorSessions toolsOpen={false} documentIdentifier={null} />} />
+        <Route path="/" element={<DocEditorSessions documentIdentifier={null} />} />
         <Route path="/document-editor/:sessionId" element={<Probe />} />
       </Routes>
     </NotificationProvider>

@@ -69,7 +69,9 @@ describe("admin user list", () => {
     expect(status).toBe(200);
     expect(body.users).toHaveLength(150);
     expect(body.users.map((u: any) => u.email)).toEqual(Array.from({ length: 150 }, (_, i) => `person${pad(i)}@example.org`));
-    expect(body).toMatchObject({ nextPaginationToken: null, pageSize: 150, truncated: false });
+    expect(body.truncated).toBe(false);
+    expect(body).not.toHaveProperty("nextPaginationToken");
+    expect(body).not.toHaveProperty("pageSize");
     expect(cognito.commandCalls(ListUsersCommand)).toHaveLength(3);
     expect(cognito.commandCalls(ListUsersCommand)[0].args[0].input.PaginationToken).toBeUndefined();
   });
@@ -78,10 +80,10 @@ describe("admin user list", () => {
     const handler = await load();
     const users = Array.from({ length: 70 }, (_, i) => cognitoUser(`u${i}`, `p${pad(i)}@example.org`));
     servePages(shuffled(users));
-    const first = (await list(handler, { roles: ["PlatformAdmin"] })).body.users.map((u: any) => u.email);
+    const first = (await list(handler, { roles: ["Moderator"] })).body.users.map((u: any) => u.email);
     cognito.reset();
     servePages([...users].reverse());
-    const second = (await list(handler, { roles: ["PlatformAdmin"] })).body.users.map((u: any) => u.email);
+    const second = (await list(handler, { roles: ["Moderator"] })).body.users.map((u: any) => u.email);
     expect(second).toEqual(first);
   });
 
@@ -117,26 +119,33 @@ describe("admin user list", () => {
         cognitoUser(`u${i}`, `p${pad(i)}@x.org`, { state: i % 2 ? "MA" : "RI", roles: i === 3 ? ["Admin"] : ["User"] })
       )
     );
-    servePages([...users, cognitoUser("legacy", "legacy@x.org", { roles: ["Admin"] }), cognitoUser("pa", "pa@x.org", { roles: ["PlatformAdmin"] })]);
+    servePages([...users, cognitoUser("stateless", "stateless@x.org", { roles: ["Admin"] }), cognitoUser("mod", "mod@x.org", { roles: ["Moderator"] })]);
     const { body } = await list(handler, { roles: ["Admin"], state: "MA" });
     expect(body.users).toHaveLength(65);
     expect(body.users.every((u: any) => u.state === "MA")).toBe(true);
     expect(body.users.map((u: any) => u.email)).toEqual([...body.users.map((u: any) => u.email)].sort());
   });
 
-  it("shows platform admins and developers every account, including stateless and privileged ones", async () => {
+  it("shows moderators and developers every account, including stateless and privileged ones", async () => {
     const handler = await load();
     servePages([
       cognitoUser("dev", "dev@x.org", { roles: ["Developer"] }),
-      cognitoUser("pa", "pa@x.org", { roles: ["PlatformAdmin"] }),
-      cognitoUser("legacy", "legacy@x.org", { roles: ["Admin"] }),
+      cognitoUser("mod", "mod@x.org", { roles: ["Moderator"] }),
+      cognitoUser("stateless", "stateless@x.org", { roles: ["Admin"] }),
       cognitoUser("ma", "ma@x.org", { roles: ["Admin"], state: "MA" }),
     ]);
-    for (const roles of [["Developer"], ["PlatformAdmin"], ["Admin"]]) {
+    for (const roles of [["Developer"], ["Moderator"]]) {
       const { status, body } = await list(handler, { roles });
       expect(status).toBe(200);
-      expect(body.users.map((u: any) => u.email)).toEqual(["dev@x.org", "legacy@x.org", "ma@x.org", "pa@x.org"]);
+      expect(body.users.map((u: any) => u.email)).toEqual(["dev@x.org", "ma@x.org", "mod@x.org", "stateless@x.org"]);
     }
+  });
+
+  it("refuses an Admin with no state", async () => {
+    const handler = await load();
+    servePages([cognitoUser("ma", "ma@x.org", { roles: ["Admin"], state: "MA" })]);
+    const { status } = await list(handler, { roles: ["Admin"] });
+    expect(status).toBe(403);
   });
 
   it("searches every page and sorts the matches", async () => {

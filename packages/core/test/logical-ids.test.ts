@@ -18,7 +18,7 @@ function shortName(file: string, appStack: string): string {
   return (m ? m[1] : base).replace(/Stack/g, "");
 }
 
-function logicalIds(templatePath: string): { text: string; resources: number } {
+function logicalIds(templatePath: string): string {
   const t = JSON.parse(fs.readFileSync(templatePath, "utf8"));
   const resources: Record<string, { Type: string }> = t.Resources ?? {};
   const outputs: Record<string, { Export?: { Name: unknown } }> = t.Outputs ?? {};
@@ -30,16 +30,14 @@ function logicalIds(templatePath: string): { text: string; resources: number } {
       .filter(([, o]) => o.Export)
       .map(([id, o]) => `EXPORT\t${id}\t${JSON.stringify(o.Export!.Name)}`),
   ];
-  return { text: lines.join("\n") + "\n", resources: Object.keys(resources).length };
+  return lines.join("\n") + "\n";
 }
 
 function stacks(env: keyof typeof ENVS): Record<string, string> {
   const dir = outDir(env);
   const result: Record<string, string> = {};
   for (const file of fs.readdirSync(dir).filter((f) => f.endsWith(".template.json"))) {
-    const { text, resources } = logicalIds(path.join(dir, file));
-    // Empty stack artifacts (Bucket, LambdaFunctions) are never deployed.
-    if (resources === 0) continue;
+    const text = logicalIds(path.join(dir, file));
     const name = shortName(file, ENVS[env].STACK_NAME);
     if (result[name]) throw new Error(`Two templates map to stack name "${name}" in ${dir}`);
     result[name] = text;

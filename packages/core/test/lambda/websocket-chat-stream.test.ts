@@ -9,7 +9,7 @@ import { DynamoDBClient, GetItemCommand } from "@aws-sdk/client-dynamodb";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { haikuJudge } from "./chat-verify-fakes";
+import { haikuJudge, stop, stream, text } from "./chat-verify-fakes";
 
 const ws = mockClient(ApiGatewayManagementApiClient);
 const bedrock = mockClient(BedrockRuntimeClient);
@@ -27,20 +27,11 @@ beforeAll(async () => {
   ({ handler } = await import("../../lib/chatbot-api/functions/websocket-chat/index.mjs"));
 });
 
-function stream(events: object[]) {
-  return {
-    body: (async function* () {
-      for (const e of events) yield { chunk: { bytes: new TextEncoder().encode(JSON.stringify(e)) } };
-    })(),
-  } as any;
-}
-const text = (t: string) => ({ type: "content_block_delta", delta: { type: "text_delta", text: t } });
 const tool = (id: string, query: string) => [
   { type: "content_block_start", content_block: { type: "tool_use", id, name: "query_db" } },
   { type: "content_block_delta", delta: { type: "input_json_delta", partial_json: JSON.stringify({ query }) } },
   { type: "content_block_stop" },
 ];
-const stop = (reason: string) => ({ type: "message_delta", delta: { stop_reason: reason } });
 
 const event = (data: object = {}) => ({
   requestContext: { connectionId: "c1", routeKey: "getChatbotResponse", authorizer: { userId: "user-1" } },

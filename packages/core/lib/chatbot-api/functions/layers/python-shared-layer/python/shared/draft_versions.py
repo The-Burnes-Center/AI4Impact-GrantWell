@@ -78,9 +78,9 @@ def _comparable_sections(old_image, new_image):
     """Both images' sections keyed alike, so a row converting from name keys to ids is no change."""
     if not ds.is_keyed_by_id(old_image) and not ds.is_keyed_by_id(new_image):
         return old_image.get("sections") or {}, new_image.get("sections") or {}
-    known = new_image.get("section_order") or old_image.get("section_order")
-    old_sections, _ = ds.normalize_item(old_image, known)
-    new_sections, _ = ds.normalize_item(new_image, known)
+    other_order = new_image.get("section_order") or old_image.get("section_order")
+    old_sections, _ = ds.normalize_item(old_image, other_order)
+    new_sections, _ = ds.normalize_item(new_image, other_order)
     return old_sections, new_sections
 
 
@@ -105,7 +105,7 @@ def changed_section_keys(old_image, new_image):
 
 
 def changed_sections(old_sections, new_sections):
-    """Section names whose text differs between two sections maps."""
+    """Section keys (ids; names on rows keyed by name) whose text differs between two sections maps."""
     old_sections = old_sections or {}
     new_sections = new_sections or {}
     names = set(old_sections.keys()) | set(new_sections.keys())

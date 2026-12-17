@@ -16,7 +16,7 @@ beforeAll(async () => {
   vi.stubEnv("AWS_SECRET_ACCESS_KEY", "testing");
   vi.stubEnv("SUPPORTED_STATES", JSON.stringify([{ code: "MA", name: "Massachusetts" }, { code: "NY", name: "New York" }]));
   vi.stubEnv("NOFO_METADATA_TABLE_NAME", "nofos");
-  vi.stubEnv("NOFO_BUCKET", "nofo-bucket");
+  vi.stubEnv("BUCKET", "nofo-bucket");
   vi.stubEnv("USER_DOCUMENTS_BUCKET", "user-docs");
   ({ handler } = await import("../../lib/chatbot-api/functions/knowledge-management/generate-download-url/index.mjs"));
 });
@@ -31,6 +31,7 @@ const grants: Record<string, Record<string, unknown>> = {
   "New MA Grant": { nofo_name: "New MA Grant", scope: "state", state: "MA", status: "processing" },
   "Text Grant": { nofo_name: "Text Grant", scope: "federal", status: "active" },
   "Empty Grant": { nofo_name: "Empty Grant", scope: "federal", status: "active" },
+  "Rural Health ... Program": { nofo_name: "Rural Health ... Program", scope: "federal", status: "active" },
 };
 
 const objects = new Set([
@@ -43,6 +44,7 @@ const objects = new Set([
   "New MA Grant/NOFO-File-PDF",
   "Unknown Grant/NOFO-File-PDF",
   "Text Grant/NOFO-File-TXT",
+  "Rural Health ... Program/NOFO-File-PDF",
 ]);
 
 beforeEach(() => {
@@ -92,9 +94,26 @@ describe("grant PDF URLs", () => {
     expect(url.searchParams.get("response-content-disposition")).toMatch(/^inline; filename="MA Grant\.pdf"/);
   });
 
+  it("reads the grant bucket from NOFO_BUCKET on a function still configured with the old name", async () => {
+    vi.stubEnv("BUCKET", "");
+    vi.stubEnv("NOFO_BUCKET", "nofo-bucket");
+    try {
+      expect(new URL(body(await pdf("MA Grant")).signedUrl).hostname).toContain("nofo-bucket");
+    } finally {
+      vi.stubEnv("BUCKET", "nofo-bucket");
+      vi.stubEnv("NOFO_BUCKET", "");
+    }
+  });
+
   it("serves federal and untagged grants to any signed-in user", async () => {
     expect((await pdf("Federal Grant", null, "NY")).statusCode).toBe(200);
     expect((await pdf("Legacy Grant", null, "")).statusCode).toBe(200);
+  });
+
+  it("serves a grant whose title holds '..'", async () => {
+    const res = await pdf("Rural Health ... Program", null, "MA");
+    expect(res.statusCode).toBe(200);
+    expect(decodeURIComponent(new URL(body(res).signedUrl).pathname)).toBe("/Rural Health ... Program/NOFO-File-PDF");
   });
 
   it("answers 404 for another state's grant and never looks for its file", async () => {
@@ -104,9 +123,9 @@ describe("grant PDF URLs", () => {
     expect((await pdf("NY Grant", "Admin", "MA")).statusCode).toBe(404);
   });
 
-  it("lets a Developer and a platform admin open any state's grant", async () => {
+  it("lets a Developer and a moderator open any state's grant", async () => {
     expect((await pdf("NY Grant", "Developer", "MA")).statusCode).toBe(200);
-    expect((await pdf("NY Grant", "PlatformAdmin", "")).statusCode).toBe(200);
+    expect((await pdf("NY Grant", "Moderator", "")).statusCode).toBe(200);
   });
 
   it("answers 404 for a grant with no metadata row, except to a Developer", async () => {
@@ -161,7 +180,7 @@ describe("grant PDF URLs", () => {
     }
   });
 
-  it("asks for the grant", async () => {
+  it("answers 400 when no grant is named", async () => {
     expect((await pdf(undefined)).statusCode).toBe(400);
   });
 

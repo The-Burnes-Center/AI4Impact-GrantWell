@@ -1,25 +1,8 @@
-import { useCallback, useState, useContext, useRef } from "react";
-import { fetchAuthSession } from "aws-amplify/auth";
-import { AppContext } from "../common/app-context";
-import { apiFetch } from "../common/session-ended";
+import { useCallback, useState, useRef } from "react";
+import { useApiClient } from "./use-api-client";
+import type { GrantSearchResult } from "../common/api-client/grants-client";
 
-/**
- * Flag to distinguish intentional cancellation (e.g. user selected a NOFO)
- * from an AbortError caused by the timeout.
- */
-
-export interface AISearchResult {
-  name: string;
-  score: number;
-  source: "hybrid" | "category" | "agency";
-  reason: string;
-}
-
-interface AISearchResponse {
-  results: AISearchResult[];
-  query: string;
-  searchTimeMs: number;
-}
+export type AISearchResult = GrantSearchResult;
 
 const CACHE_MAX_SIZE = 5;
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -46,7 +29,7 @@ export interface UseAIGrantSearchReturn {
 }
 
 export function useAIGrantSearch(): UseAIGrantSearchReturn {
-  const appContext = useContext(AppContext);
+  const grants = useApiClient().grants;
   const [isSearching, setIsSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [results, setResults] = useState<AISearchResult[] | null>(null);
@@ -54,15 +37,11 @@ export function useAIGrantSearch(): UseAIGrantSearchReturn {
   const [searchTimeMs, setSearchTimeMs] = useState<number | null>(null);
   const cacheRef = useRef<Map<string, CacheEntry>>(new Map());
   const abortControllerRef = useRef<AbortController | null>(null);
+  // Tells an intentional cancel (the user picked a grant) apart from the timeout's AbortError.
   const cancelledRef = useRef(false);
 
   const search = useCallback(
     async (query: string, committed = false) => {
-      if (!appContext) {
-        setError("Application context not available");
-        return;
-      }
-
       if (!query || query.trim().length < 3) {
         return;
       }
@@ -96,30 +75,7 @@ export function useAIGrantSearch(): UseAIGrantSearchReturn {
       setSearchQuery(query.trim());
 
       try {
-        const session = await fetchAuthSession();
-        if (!isLatest()) return;
-        const idToken = session.tokens?.idToken?.toString();
-        if (!idToken) {
-          throw new Error("Not signed in");
-        }
-        const endpoint = appContext.httpEndpoint;
-
-        const response = await apiFetch(`${endpoint}/ai-grant-search`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify({ query: query.trim(), committed }),
-          signal: controller.signal,
-        });
-
-        if (!isLatest()) return;
-        if (!response.ok) {
-          throw new Error(`Search failed (${response.status})`);
-        }
-
-        const data: AISearchResponse = await response.json();
+        const data = await grants.searchGrants(query.trim(), committed, controller.signal);
         if (!isLatest()) return;
 
         const newResults = data.results || [];
@@ -157,7 +113,7 @@ export function useAIGrantSearch(): UseAIGrantSearchReturn {
         }
       }
     },
-    [appContext]
+    [grants]
   );
 
   const clearResults = useCallback(() => {

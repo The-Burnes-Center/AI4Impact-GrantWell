@@ -10,10 +10,10 @@ import {
 import * as path from "node:path";
 import * as fs from "node:fs";
 import { ChatBotApi } from "../chatbot-api";
-import { Website } from "./generate-app"
+import { Website } from "./website";
 import { NagSuppressions } from "cdk-nag";
-import { Utils } from "../shared/utils"
-import { InstanceConfig, profileForm, regions, sesEmail, singleState, stateSites, turnstileEnabled } from "../config/instance-config";
+import { US_STATES } from "../config/us-states";
+import { InstanceConfig, resourcePrefix, profileForm, regions, sesEmail, singleState, stateSites, turnstileEnabled } from "../config/instance-config";
 import { applyChromeOverlay, applyPublicOverlay, checkBrandingImages } from "./public-overlay";
 import { resolveSeo, writeSeoFiles } from "./seo-files";
 
@@ -30,7 +30,6 @@ export interface UserInterfaceProps {
   readonly userPoolId: string;
   readonly userPoolClientId: string;
   readonly api: ChatBotApi;
-  readonly cognitoDomain : string;
 }
 
 export class UserInterface extends Construct {
@@ -68,28 +67,20 @@ export class UserInterface extends Construct {
       removalPolicy: cdk.RemovalPolicy.DESTROY,
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
       autoDeleteObjects: true,
-      // bucketName: props.config.privateWebsite ? props.config.domain : undefined,
       websiteIndexDocument: "index.html",
       websiteErrorDocument: "index.html",
       enforceSSL: true,
       serverAccessLogsBucket: uploadLogsBucket,
     });
 
-    // Deploy either Private (only accessible within VPC) or Public facing website
-    let distribution;
-
-    const publicWebsite = new Website(this, "Website", { 
-      ...props, 
+    const publicWebsite = new Website(this, "Website", {
       websiteBucket: websiteBucket,
-      spaRoutingFunctionName: `grantwell-${props.config.id}-spa-routing`,
+      spaRoutingFunctionName: `${resourcePrefix(props.config)}-spa-routing`,
       customDomain: props.config.customDomain?.domainName,
       certificateArn: props.config.customDomain?.certificateArn,
       redirectDomains: props.config.customDomain?.redirectDomains,
     });
-    distribution = publicWebsite.distribution
     this.distribution = publicWebsite.distribution;
-    
-    // Use custom domain if configured, otherwise use CloudFront domain
     const frontendDomain = publicWebsite.domainName;
 
     const exportsAsset = s3deploy.Source.jsonData("aws-exports.json", {
@@ -98,14 +89,14 @@ export class UserInterface extends Construct {
         userPoolId: props.userPoolId,
         userPoolWebClientId: props.userPoolClientId,
         oauth: {
-          domain: props.cognitoDomain.concat(".auth.us-east-1.amazoncognito.com"),
+          domain: `${props.config.aws.cognitoDomainPrefix}.auth.${cdk.Aws.REGION}.amazoncognito.com`,
           scope: ["aws.cognito.signin.user.admin","email", "openid", "profile"],
           redirectSignIn: "https://" + frontendDomain,
           redirectSignOut: "https://" + frontendDomain,
           responseType: "code"
         }
       },
-      httpEndpoint : props.api.httpAPI.restAPI.url,
+      httpEndpoint : props.api.httpAPI.httpApi.url,
       wsEndpoint : props.api.wsAPI.wsAPIStage.url,
       federatedSignInProvider : props.config.auth.oidcProviderName ?? ""
     });
@@ -122,6 +113,7 @@ export class UserInterface extends Construct {
           seo: resolveSeo(props.config),
           branding: props.config.branding,
           states: props.config.states,
+          usStates: US_STATES,
           ...(props.config.auth.mfaDeadline && { mfaDeadline: props.config.auth.mfaDeadline }),
           ...(props.config.auth.mfaRequired && { mfaRequired: true }),
           ...(!sesEmail(props.config) && { emailDigest: false }),
@@ -163,7 +155,7 @@ export class UserInterface extends Construct {
 
               execSync(`npm --silent --prefix "${appPath}" install`, options);
               execSync(`npm --silent --prefix "${appPath}" run build`, options);
-              Utils.copyDirRecursive(buildPath, outputDir);
+              fs.cpSync(buildPath, outputDir, { recursive: true });
             } catch (e) {
               console.error(e);
               return false;
@@ -184,7 +176,7 @@ export class UserInterface extends Construct {
       include: ["index.html", "whats-new.html", "aws-exports.json"],
       cacheControl: [s3deploy.CacheControl.noCache()],
       destinationBucket: websiteBucket,
-      distribution: distribution,
+      distribution: this.distribution,
       memoryLimit: 2048,
       retainOnDelete: false
     });
@@ -224,10 +216,6 @@ export class UserInterface extends Construct {
       d.node.children.find((c): c is cdk.CustomResource => c instanceof cdk.CustomResource)!;
     upload(entryDeployment).node.addDependency(upload(assetsDeployment), upload(publicDeployment));
 
-
-    /**
-     * CDK NAG suppression
-     */
     NagSuppressions.addResourceSuppressions(
       uploadLogsBucket,
       [

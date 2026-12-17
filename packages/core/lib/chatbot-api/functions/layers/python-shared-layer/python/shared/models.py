@@ -1,12 +1,8 @@
-"""
-Shared Pydantic models for Lambda functions.
-These models provide validation and type safety for JSON data structures.
-"""
+"""Request models shared by the draft and session Lambdas."""
 
 import json
 from pydantic import BaseModel, Field, model_validator
 from typing import Optional, Dict, List, Any, ClassVar, Literal
-from datetime import datetime
 
 
 class DraftOperationRequest(BaseModel):
@@ -18,7 +14,6 @@ class DraftOperationRequest(BaseModel):
         'list_drafts_by_user_id',
         'list_all_drafts_by_user_id',
         'delete_draft',
-        'delete_user_drafts',
         'list_draft_versions',
         'get_draft_version',
         'restore_draft_version',
@@ -98,70 +93,6 @@ class DraftOperationRequest(BaseModel):
         return self
 
 
-class DraftItem(BaseModel):
-    """Model for a draft item stored in DynamoDB."""
-    user_id: str
-    session_id: str
-    title: str
-    document_identifier: str
-    sections: Dict[str, Any] = Field(default_factory=dict)
-    project_basics: Dict[str, Any] = Field(default_factory=dict)
-    questionnaire: Dict[str, Any] = Field(default_factory=dict)
-    additional_info: Optional[str] = None
-    uploaded_files: List[Dict[str, Any]] = Field(default_factory=list)
-    last_modified: str
-    rev: int = 1
-    last_write_source: Optional[str] = None
-    reached_steps: List[str] = Field(default_factory=list)
-    status: Literal[
-        'project_basics',
-        'questionnaire',
-        'uploading_documents',
-        'generating_draft',
-        'editing_sections',
-        'reviewing',
-        'submitted'
-    ] = 'project_basics'
-
-
-class DraftResponse(BaseModel):
-    """Response model for draft operations."""
-    sessionId: str
-    title: str
-    documentIdentifier: str
-    lastModified: str
-    status: str
-    userId: Optional[str] = None
-    sections: Optional[Dict[str, Any]] = None
-    projectBasics: Optional[Dict[str, Any]] = None
-    questionnaire: Optional[Dict[str, Any]] = None
-    additionalInfo: Optional[str] = None
-    uploadedFiles: Optional[List[Dict[str, Any]]] = None
-    rev: Optional[int] = None
-
-
-class DraftVersionMeta(BaseModel):
-    """Metadata row for one draft snapshot. See shared.draft_versions for the
-    meaning of `rev` and `source`."""
-    rev: int
-    created_at: str
-    source: Optional[str] = None
-    label: Optional[str] = None
-    changed_sections: List[str] = Field(default_factory=list)
-    section_word_counts: Dict[str, int] = Field(default_factory=dict)
-    section_hashes: Dict[str, str] = Field(default_factory=dict)
-    restored_from: Optional[int] = None
-    total_word_count: int = 0
-    oversize: bool = False
-
-
-class ChatEntry(BaseModel):
-    """Model for a single chat entry."""
-    role: Optional[str] = None
-    content: Optional[str] = None
-    timestamp: Optional[str] = None
-
-
 class SessionOperationRequest(BaseModel):
     """Request model for session operations."""
     operation: Literal[
@@ -171,7 +102,6 @@ class SessionOperationRequest(BaseModel):
         'list_sessions_by_user_id',
         'list_all_sessions_by_user_id',
         'delete_session',
-        'delete_user_sessions',
         'get_document_keys',
         'set_document_keys'
     ] = Field(..., description="The operation to perform")
@@ -199,59 +129,13 @@ class SessionOperationRequest(BaseModel):
         return self
 
 
-class SessionItem(BaseModel):
-    """Model for a session item stored in DynamoDB."""
-    user_id: str
-    session_id: str
-    title: str
-    time_stamp: str
-    document_identifier: Optional[str] = None
-    chat_history: List[Dict[str, Any]] = Field(default_factory=list)
-
-
-class DeleteS3Request(BaseModel):
-    """Request model for deleting S3 objects."""
-    KEY: str = Field(..., min_length=1, description="S3 object key")
-
-
 def parse_lambda_event_body(event: Dict[str, Any], model_class: type[BaseModel]) -> BaseModel:
-    """
-    Parse and validate Lambda event body using a Pydantic model.
-    
-    Args:
-        event: Lambda event dictionary
-        model_class: Pydantic model class to validate against
-        
-    Returns:
-        Validated model instance
-        
-    Raises:
-        ValueError: If body is missing or invalid JSON
-        ValidationError: If data doesn't match model schema
-    """
+    """The event body validated against model_class; ValueError when it is missing or not JSON."""
     if 'body' not in event:
         raise ValueError("Event body is missing")
-    
+
     try:
         body_data = json.loads(event['body']) if isinstance(event['body'], str) else event['body']
         return model_class(**body_data)
     except json.JSONDecodeError as e:
         raise ValueError(f"Invalid JSON in request body: {e}")
-
-
-def parse_query_params(event: Dict[str, Any], model_class: type[BaseModel]) -> BaseModel:
-    """
-    Parse and validate Lambda event query parameters using a Pydantic model.
-    
-    Args:
-        event: Lambda event dictionary
-        model_class: Pydantic model class to validate against
-        
-    Returns:
-        Validated model instance
-        
-    Raises:
-        ValidationError: If data doesn't match model schema
-    """
-    query_params = event.get('queryStringParameters', {}) or {}
-    return model_class(**query_params)

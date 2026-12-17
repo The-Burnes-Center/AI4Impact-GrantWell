@@ -1,14 +1,17 @@
 import React, { useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { LuMenu, LuX } from "react-icons/lu";
-import { signOut } from "aws-amplify/auth";
+import { signOutAndLeave } from "../../common/sign-out";
+import { isPlainLeftClick } from "../../common/link-click";
 import { useBranding } from "../../common/branding";
-import { useAdminCheck } from "../../hooks/use-admin-check";
+import { useIdentity } from "../../hooks/use-identity";
 import FeedbackModal from "../common/FeedbackModal";
 import { BrandLogo } from "../common/BrandLogo";
 import { GovSeal } from "../common/GovIdentity";
 import { useNavigationChrome, useNavigationMenuButton } from "./navigation-context";
-import { SIDEBAR_ID } from "./UnifiedNavigation";
+import { SIDEBAR_ID } from "./AppSidebar";
+import StateSiteLink from "../StateSiteLink";
+import { stateSiteFor, stateSiteName } from "../../common/state-sites";
 
 interface Tab {
   label: string;
@@ -30,7 +33,8 @@ export function AppTabsHeader() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const branding = useBranding();
-  const { isAdmin } = useAdminCheck();
+  const { isAdmin, userState } = useIdentity();
+  const stateSite = stateSiteFor(userState);
   const chrome = useNavigationChrome();
   const { showMenuButton, isDrawerOpen, toggleDrawer } = useNavigationMenuButton();
   const [showFeedback, setShowFeedback] = useState(false);
@@ -39,21 +43,12 @@ export function AppTabsHeader() {
   const guarded = (run: () => void) => (chrome?.runGuarded ? chrome.runGuarded(run) : run());
 
   const follow = (href: string) => (e: React.MouseEvent<HTMLAnchorElement>) => {
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+    if (!isPlainLeftClick(e)) return;
     e.preventDefault();
     guarded(() => navigate(href));
   };
 
-  const handleSignOut = () =>
-    guarded(async () => {
-      try {
-        await signOut();
-      } catch (error) {
-        console.error("Error signing out:", error);
-      } finally {
-        navigate("/");
-      }
-    });
+  const handleSignOut = () => guarded(() => void signOutAndLeave(() => navigate("/")));
 
   return (
     <header className="gw-app-header">
@@ -83,6 +78,12 @@ export function AppTabsHeader() {
         </div>
         {!showMenuButton && (
           <div className="gw-app-header__account">
+            {stateSite && (
+              <StateSiteLink site={stateSite} className="gw-app-header__state-site">
+                {stateSite.logo && <img src={stateSite.logo} alt="" className="gw-app-header__state-site-mark" />}
+                GrantWell {stateSiteName(stateSite)}
+              </StateSiteLink>
+            )}
             <button type="button" className="gw-app-header__link" onClick={() => setShowFeedback(true)}>
               Help &amp; feedback
             </button>

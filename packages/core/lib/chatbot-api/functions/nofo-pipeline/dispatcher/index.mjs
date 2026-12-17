@@ -1,45 +1,42 @@
 import { SFNClient, StartExecutionCommand, DescribeExecutionCommand, StopExecutionCommand } from "@aws-sdk/client-sfn";
-import { DynamoDBClient, GetItemCommand, QueryCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
+import { DynamoDBClient, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { createHash } from "node:crypto";
 import { S3Client, CopyObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
-import { artifactsBucket, copySource, deletePending, grantOfKey, isPendingKey, pendingDir } from "grantwell-shared";
-import { updateProcessingStatus } from "../shared/status.mjs";
+import { COPIED_DOCUMENT_ETAGS, artifactsBucket, copySource, deletePending, grantOfKey, isPendingKey, pendingDir } from "grantwell-shared";
+import { lacksScope, readMetadataRow, setGrantStatus, setProcessingStage } from "../shared/status.mjs";
 import { liveStatusOf } from "../shared/live.mjs";
-import { SWAP_JOURNAL, SWAP_ETAGS, isStaleRun, normalizeEtag } from "../shared/swap.mjs";
+import { supersedeOpenReviews } from "../shared/reviews.mjs";
+import { SWAP_JOURNAL, isStaleRun, normalizeEtag } from "../shared/swap.mjs";
 
 const sfnClient = new SFNClient();
 const dynamoClient = new DynamoDBClient();
 const s3Client = new S3Client();
 
-async function readMetadataRow(nofoName) {
-  const tableName = process.env.NOFO_METADATA_TABLE_NAME;
-  if (!tableName || !nofoName) return null;
-  const result = await dynamoClient.send(
-    new GetItemCommand({ TableName: tableName, Key: marshall({ nofo_name: nofoName }), ConsistentRead: true })
-  );
-  return result.Item ? unmarshall(result.Item) : null;
-}
-
 /**
- * True when this event is publish copying a staged document into place (publish records its ETag
- * first). The ETag is consumed, so a later upload of the same bytes is processed as usual.
+ * True when this event is publish copying a staged document into place, or promote-copy copying a
+ * published one (both record its ETag first). The ETag is consumed, so a later upload of the same
+ * bytes is processed as usual.
  */
-async function consumePublishedCopy(nofoName, row, eTag) {
+async function consumeCopiedDocument(nofoName, row, eTag) {
   const etag = normalizeEtag(eTag);
-  const recorded = row?.[SWAP_ETAGS];
+  const recorded = row?.[COPIED_DOCUMENT_ETAGS];
   if (!etag || !recorded || ![...recorded].includes(etag)) return false;
   try {
     await dynamoClient.send(
       new UpdateItemCommand({
         TableName: process.env.NOFO_METADATA_TABLE_NAME,
         Key: marshall({ nofo_name: nofoName }),
-        UpdateExpression: `DELETE ${SWAP_ETAGS} :etag`,
+        UpdateExpression: `DELETE ${COPIED_DOCUMENT_ETAGS} :etag`,
+        // A promote rolled back since the read has deleted the row; an update would recreate it bare.
+        ConditionExpression: "attribute_exists(nofo_name)",
         ExpressionAttributeValues: { ":etag": { SS: [etag] } },
       })
     );
   } catch (error) {
-    console.warn(`Could not clear the swapped document's ETag for ${nofoName}:`, error.message);
+    if (error.name !== "ConditionalCheckFailedException") {
+      console.warn(`Could not clear the swapped document's ETag for ${nofoName}:`, error.message);
+    }
   }
   return true;
 }
@@ -61,7 +58,6 @@ async function clearEarlierStagedFiles(nofoName, documentKey) {
   }
 }
 
-const STALE_REVIEW_STATUSES = new Set(["pending_review", "failed", "needs_reupload"]);
 const CLAIM_TTL_MS = 50 * 60 * 1000;
 
 /**
@@ -85,7 +81,8 @@ async function claimPipeline(nofoName, executionName, { document = null, replace
           "SET pipeline_claim_execution = :name, pipeline_claim_at = :now, updated_at = :now" +
           (document ? ", pipeline_claim_document = :document" : " REMOVE pipeline_claim_document"),
         // A run of another staged document (a newer upload) takes over; the same one again is a duplicate.
-        ConditionExpression: replaceOlder && document ? `${free} OR pipeline_claim_document <> :document` : free,
+        ConditionExpression: `attribute_exists(#scope) AND (${replaceOlder && document ? `${free} OR pipeline_claim_document <> :document` : free})`,
+        ExpressionAttributeNames: { "#scope": "scope" },
         ExpressionAttributeValues: marshall({
           ":name": executionName,
           ":now": new Date(now).toISOString(),
@@ -115,7 +112,7 @@ async function stagedVersionOf(bucket, documentKey, eventVersionId) {
   }
 }
 
-/** Record the ARN so a later reprocess can stop this exact execution — no name matching. */
+/** Record the ARN so a later reprocess can stop this exact execution. */
 async function recordExecutionArn(nofoName, executionArn) {
   const tableName = process.env.NOFO_METADATA_TABLE_NAME;
   if (!tableName || !nofoName) return;
@@ -167,65 +164,31 @@ async function stopPreviousExecution(executionArn) {
   }
 }
 
-async function supersedeOpenReviews(nofoName) {
-  const reviewTable = process.env.REVIEW_TABLE_NAME;
-  if (!reviewTable) return;
-
-  try {
-    const existing = [];
-    let lastKey;
-    do {
-      const page = await dynamoClient.send(
-        new QueryCommand({
-          TableName: reviewTable,
-          KeyConditionExpression: "nofo_name = :name",
-          ExpressionAttributeValues: marshall({ ":name": nofoName }),
-          ExclusiveStartKey: lastKey,
-        })
-      );
-      existing.push(...(page.Items || []).map((i) => unmarshall(i)));
-      lastKey = page.LastEvaluatedKey;
-    } while (lastKey);
-    const openReviews = existing
-      .filter((r) => STALE_REVIEW_STATUSES.has(r.status));
-
-    for (const review of openReviews) {
-      await dynamoClient.send(
-        new UpdateItemCommand({
-          TableName: reviewTable,
-          Key: marshall({ nofo_name: nofoName, review_id: review.review_id }),
-          UpdateExpression: "SET #s = :status, admin_notes = :notes",
-          ExpressionAttributeNames: { "#s": "status" },
-          ExpressionAttributeValues: marshall({
-            ":status": "superseded",
-            ":notes": "Superseded by reprocessing",
-          }),
-        })
-      );
-    }
-  } catch (error) {
-    console.warn(`Could not supersede reviews for ${nofoName}:`, error.message);
-  }
-}
-
-async function markProcessingStatus(nofoName) {
-  const tableName = process.env.NOFO_METADATA_TABLE_NAME;
-  if (!tableName || !nofoName) return;
+/** Clears the stage a refused run leaves showing. Never creates a row or changes one that now records a scope. */
+async function clearUnscopedStage(nofoName) {
   try {
     await dynamoClient.send(
       new UpdateItemCommand({
-        TableName: tableName,
+        TableName: process.env.NOFO_METADATA_TABLE_NAME,
         Key: marshall({ nofo_name: nofoName }),
-        UpdateExpression: "SET #status = :processing, updated_at = :now",
-        ExpressionAttributeNames: { "#status": "status" },
-        ExpressionAttributeValues: marshall({
-          ":processing": "processing",
-          ":now": new Date().toISOString(),
-        }),
+        UpdateExpression: "REMOVE processing_status SET updated_at = :now",
+        ConditionExpression: "attribute_exists(nofo_name) AND attribute_not_exists(#scope)",
+        ExpressionAttributeNames: { "#scope": "scope" },
+        ExpressionAttributeValues: marshall({ ":now": new Date().toISOString() }),
       })
     );
   } catch (error) {
-    console.warn(`Could not mark ${nofoName} as processing:`, error.message);
+    if (error.name !== "ConditionalCheckFailedException") {
+      console.warn(`Could not clear the processing stage of ${nofoName}:`, error.message);
+    }
+  }
+}
+
+async function supersedeEarlierReviews(nofoName) {
+  try {
+    await supersedeOpenReviews(nofoName, { notes: "Superseded by reprocessing" });
+  } catch (error) {
+    console.warn(`Could not supersede reviews for ${nofoName}:`, error.message);
   }
 }
 
@@ -245,10 +208,18 @@ export const handler = async (event) => {
         );
         const nofoName = grantOfKey(documentKey);
 
+        // Every upload path records the grant's scope first; a run without one would publish it as federal.
+        const row = await readMetadataRow(nofoName, { consistentRead: true });
+        if (lacksScope(row)) {
+          // Pinned by LOG_MARKERS.pipelineRunRefused.
+          console.warn("Refused a pipeline run for a grant with no scope:", documentKey);
+          if (row?.processing_status) await clearUnscopedStage(nofoName);
+          continue;
+        }
+
         if (!isPendingKey(documentKey)) {
-          const row = await readMetadataRow(nofoName);
-          if (await consumePublishedCopy(nofoName, row, record.s3.object.eTag)) {
-            console.log(`${documentKey} is a staged version publish just swapped in; not processing it again.`);
+          if (await consumeCopiedDocument(nofoName, row, record.s3.object.eTag)) {
+            console.log(`${documentKey} was copied in by publish or promote-copy; not processing it again.`);
             continue;
           }
           // Rename and Reprocess land here with the published document. The run works from a staged
@@ -289,12 +260,12 @@ export const handler = async (event) => {
 
         // Before the older run's staged files are cleared, so it stops writing them.
         await stopPreviousExecution(claim.previousExecutionArn);
-        await supersedeOpenReviews(nofoName);
+        await supersedeEarlierReviews(nofoName);
         if (staged) await clearEarlierStagedFiles(nofoName, documentKey);
         const liveStatus = await liveStatusOf(nofoName, claim.row);
         if (liveStatus) console.log(`${nofoName} stays ${liveStatus} while its new version is processed.`);
-        else await markProcessingStatus(nofoName);
-        await updateProcessingStatus(nofoName, "uploading");
+        else await setGrantStatus(nofoName, "processing");
+        await setProcessingStage(nofoName, "uploading");
 
         try {
           const startResult = await sfnClient.send(
@@ -313,6 +284,7 @@ export const handler = async (event) => {
         }
       }
     } catch (error) {
+      // Pinned by LOG_MARKERS.pipelineDispatchFailed.
       console.error("Error dispatching SQS record:", error);
       batchItemFailures.push({ itemIdentifier: sqsRecord.messageId });
     }

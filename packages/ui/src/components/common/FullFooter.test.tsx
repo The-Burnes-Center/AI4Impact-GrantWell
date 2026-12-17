@@ -2,6 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrandingProvider, defaultBranding, type Branding } from "../../common/branding";
 import { FullFooter } from "./FullFooter";
+import { stubMatchMedia } from "../../test/stub-match-media";
 
 const branding: Branding = {
   ...defaultBranding,
@@ -18,12 +19,7 @@ const branding: Branding = {
 };
 
 const renderFooter = (narrow: boolean) => {
-  vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: narrow,
-    media: query,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-  }));
+  stubMatchMedia(() => narrow);
   return render(
     <BrandingProvider value={branding}>
       <FullFooter />

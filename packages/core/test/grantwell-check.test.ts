@@ -327,14 +327,12 @@ describe("no template placeholders", () => {
     const example = instance({
       siteUrl: "https://grants.example.gov",
       customDomain: { domainName: "grants.example.gov", certificateArn: "arn:aws:acm:us-east-1:111111111111:certificate/replace-me" },
-      states: [{ code: "XX", name: "Example State" }],
     } as Partial<InstanceConfig>);
     const messages = failures(checkPlaceholders([example]));
     expect(messages).toEqual(
       expect.arrayContaining([
         expect.stringContaining("siteUrl is still an example domain"),
         expect.stringContaining("customDomain.certificateArn is still replace-me"),
-        expect.stringContaining('states[0].code is still the placeholder "XX"'),
       ])
     );
   });

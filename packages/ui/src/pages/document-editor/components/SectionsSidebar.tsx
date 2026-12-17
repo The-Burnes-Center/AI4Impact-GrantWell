@@ -65,7 +65,7 @@ const SectionsSidebar = React.memo(function SectionsSidebar({
           <LuLoader
             size={16}
             className="se-sidebar__spinner"
-            style={{ color: 'var(--gw-color-primary)', animation: 'spin 1s linear infinite' }}
+            style={{ color: 'var(--gw-color-primary)', animation: 'gw-spin 1s linear infinite' }}
             role="img"
             aria-label={`${section.name}: generating`}
           />

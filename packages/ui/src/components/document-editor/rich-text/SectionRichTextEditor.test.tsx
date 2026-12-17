@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Editor } from "@tiptap/core";
 import SectionRichTextEditor from "./SectionRichTextEditor";
 import { LINK_URL_ERROR } from "./LinkDialog";
+import { stubMatchMedia } from "../../../test/stub-match-media";
 
 function Harness({
   initial,
@@ -40,12 +41,7 @@ function Harness({
 }
 
 function setup(initial: string, options: { readOnly?: boolean; phone?: boolean } = {}) {
-  vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: !!options.phone && query.includes("768px"),
-    media: query,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-  }));
+  stubMatchMedia((query) => !!options.phone && query.includes("768px"));
   const onChange = vi.fn();
   const user = userEvent.setup();
   render(<Harness initial={initial} readOnly={options.readOnly} onChange={onChange} />);

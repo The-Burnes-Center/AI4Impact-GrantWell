@@ -5,6 +5,8 @@ import { renderApp } from "../../test/render";
 import { NotificationProvider } from "../notifications/NotificationManager";
 import NotificationBar from "../notifications/NotificationBar";
 import DocEditorSessions from "./DocEditorSessions";
+import { stubMatchMedia } from "../../test/stub-match-media";
+import { CARD_LIST_QUERY } from "../../hooks/use-media-query";
 
 const drafts = [
   { sessionId: "a", title: "Fiber plan", documentIdentifier: "Broadband", status: "editing_sections", lastModified: "2026-10-01T00:00:00Z" },
@@ -25,7 +27,7 @@ function renderList({ deleted = true } = {}) {
     ...renderApp(
       <NotificationProvider>
         <NotificationBar />
-        <DocEditorSessions toolsOpen={false} documentIdentifier={null} />
+        <DocEditorSessions documentIdentifier={null} />
       </NotificationProvider>
     ),
   };
@@ -100,15 +102,30 @@ describe("DocEditorSessions table semantics", () => {
   });
 
   it("offers New application in the empty list, as in the page header", async () => {
-    stubFetch({ "POST /user-draft": json([]), "GET /application-outcomes": json({ outcomes: [] }), "GET /s3-nofo-bucket-data": json({ nofoData: [] }) });
+    stubFetch({ "POST /user-draft": json([]), "GET /application-outcomes": json({ outcomes: [] }), "GET /s3-nofo-bucket-data": json({ nofoData: [] }), "GET /user-profile/recently-viewed": json({ items: [] }) });
     const { user } = renderApp(
       <NotificationProvider>
-        <DocEditorSessions toolsOpen={false} documentIdentifier={null} />
+        <DocEditorSessions documentIdentifier={null} />
       </NotificationProvider>
     );
     const empty = (await screen.findByText("No applications", { selector: "p" })).closest("td")!;
     await user.click(within(empty).getByRole("button", { name: "Create new application" }));
     expect(await screen.findByRole("dialog", { name: "Start a new application" })).toBeInTheDocument();
+  });
+
+  it("selects all applications on the current page only", async () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({ ...drafts[0], sessionId: `d${i}`, title: `Plan ${i + 1}`, lastModified: new Date(Date.UTC(2026, 9, 25 - i)).toISOString() }));
+    stubFetch({ "POST /user-draft": json(many), "GET /application-outcomes": json({ outcomes: [] }) });
+    const { user } = renderApp(
+      <NotificationProvider>
+        <DocEditorSessions documentIdentifier={null} />
+      </NotificationProvider>
+    );
+    await rowFor("Plan 1");
+    await user.click(screen.getByRole("checkbox", { name: "Select all applications" }));
+    expect(screen.getByRole("button", { name: "Delete 20 selected applications" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Next page" }));
+    expect(screen.getByRole("checkbox", { name: "Select all applications" })).not.toBeChecked();
   });
 
   it("puts the shown range in a status region so a page change is announced", async () => {
@@ -120,7 +137,7 @@ describe("DocEditorSessions table semantics", () => {
 
 describe("DocEditorSessions on a phone", () => {
   it("renders a list of cards with labelled facts, a select box per card, Select all and Sort by", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 767px)" }));
+    stubMatchMedia((query) => query === CARD_LIST_QUERY);
     try {
       const { user } = renderList();
       const list = await screen.findByRole("list", { name: "Applications" });

@@ -1,6 +1,5 @@
 import React, { Suspense, lazy, useState, useEffect, useCallback, useRef } from "react";
 import { useApiClient } from "../../hooks/use-api-client";
-import { getCurrentUser } from "aws-amplify/auth";
 import { LuSave, LuChevronLeft, LuChevronRight, LuHistory } from "react-icons/lu";
 import SectionsSidebar from "./components/SectionsSidebar";
 import AddSectionForm from "./components/AddSectionForm";
@@ -23,9 +22,7 @@ import {
 } from "../../common/helpers/application-sections";
 import type { AiSwap, DocumentDraft, DraftJobStatus, SectionTrim } from "../../common/api-client/drafts-client";
 import type { useDraftSave } from "../../hooks/use-draft-save";
-import { DailyLimitError } from "../../common/api-client/daily-limit";
-import { AiTextChangedError, DraftConflictError, InputTooLongError, jobNoMaterialError, NoMaterialError } from "../../common/api-client/drafts-client";
-import { GrantInReviewError } from "../../common/api-client/grant-in-review";
+import { AiTextChangedError, DraftConflictError, isDraftStartRefusal, jobNoMaterialError } from "../../common/api-client/drafts-client";
 import { CONFLICT_ON_SWAP, UNSAVED_BEFORE_RESTORE } from "../../common/helpers/draft-versions";
 import { SKIP_REASON_TEXT } from "../../common/helpers/user-documents";
 import { LiveStatus } from "../../components/common/LiveStatus";
@@ -157,7 +154,7 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
   const loadGrantSections = useCallback(async () => {
     if (!selectedNofo) return [];
     try {
-      const result = await apiClient.landingPage.getNOFOSummary(selectedNofo, { forApplication: true });
+      const result = await apiClient.grants.getNOFOSummary(selectedNofo, { forApplication: true });
       const inReview = result?.inReview === true;
       const list = grantSections(result?.data?.ProjectNarrativeSections);
       setHeldSectionIds(inReview ? new Set(list.map((section) => section.id)) : null);
@@ -177,8 +174,7 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
       let draft = null;
       try {
         if (sessionId) {
-          const username = (await getCurrentUser()).username;
-          draft = await apiClient.drafts.getDraft({ sessionId, userId: username });
+          draft = await apiClient.drafts.getDraft({ sessionId });
         }
       } catch (error) {
         console.error("Error loading draft sections from API:", error);
@@ -228,8 +224,7 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
   const finishGeneration = useCallback(
     async (job: Pick<DraftJobStatus, "sections" | "failedSections">) => {
       try {
-        const username = (await getCurrentUser()).username;
-        const draft = await apiClient.drafts.getDraft({ sessionId, userId: username });
+        const draft = await apiClient.drafts.getDraft({ sessionId });
         const resolved = resolveApplicationSections(
           grantSectionsRef.current,
           draft?.sections,
@@ -467,17 +462,15 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
       setCompletedSectionCount(0);
       setGenerationTotal(retrying.length);
 
-      const username = (await getCurrentUser()).username;
-      const currentDraft = await apiClient.drafts.getDraft({ sessionId, userId: username });
+      const currentDraft = await apiClient.drafts.getDraft({ sessionId });
       if (!currentDraft) throw new Error("No draft found");
 
       const { answers: questionnaireAnswers, questions } = await resolveQuestionnaire(
-        () => apiClient.landingPage.getNOFOQuestions(selectedNofo),
+        () => apiClient.grants.getNOFOQuestions(selectedNofo),
         currentDraft.questionnaire,
       );
 
       const result = await apiClient.drafts.generateDraft({
-        query: "Generate all sections for the grant application",
         documentIdentifier: selectedNofo,
         projectBasics: currentDraft.projectBasics || {},
         questionnaire: currentDraft.questionnaire || {},
@@ -512,12 +505,7 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
       setFailedSections(retrying);
       setGenerating(false);
       setGenerationTotal(undefined);
-      if (
-        error instanceof DailyLimitError ||
-        error instanceof InputTooLongError ||
-        error instanceof GrantInReviewError ||
-        error instanceof NoMaterialError
-      ) {
+      if (isDraftStartRefusal(error)) {
         addNotification("error", error.message);
       }
     }
@@ -526,8 +514,7 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
   /** After a restore the server's draft is the truth for every step, not just the sections. */
   const reloadAfterRestore = useCallback(
     async (restoredSections?: string[]) => {
-      const username = (await getCurrentUser()).username;
-      const draft = await apiClient.drafts.getDraft({ sessionId, userId: username });
+      const draft = await apiClient.drafts.getDraft({ sessionId });
       if (!draft) return null;
       replaceFromServer(draft);
       takeServerState(draft);
@@ -730,7 +717,7 @@ const SectionEditor: React.FC<SectionEditorProps> = ({
                     border: '2px solid var(--gw-color-primary)',
                     borderTopColor: 'transparent',
                     borderRadius: '50%',
-                    animation: 'spin 1s linear infinite',
+                    animation: 'gw-spin 1s linear infinite',
                     flexShrink: 0,
                   }}
                 />

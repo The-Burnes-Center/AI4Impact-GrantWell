@@ -55,6 +55,19 @@ export function useNavigationChrome(): NavigationContextValue | null {
   return useContext(NavigationContext);
 }
 
+/** Tells the app sidebar which grant and application step this page is on, while the page is mounted. */
+export function useRegisterNavigation({ documentIdentifier, currentStep, furthestStepIndex, onNavigate }: NavigationRegistration = {}) {
+  const chrome = useContext(NavigationContext);
+  const register = chrome?.register;
+  const unregister = chrome?.unregister;
+
+  useEffect(() => {
+    register?.({ documentIdentifier, currentStep, furthestStepIndex, onNavigate });
+  }, [register, documentIdentifier, currentStep, furthestStepIndex, onNavigate]);
+
+  useEffect(() => () => unregister?.(), [unregister]);
+}
+
 export function useNavigationMenuButton() {
   const context = useContext(NavigationContext);
   const registerMenuButton = context?.registerMenuButton;

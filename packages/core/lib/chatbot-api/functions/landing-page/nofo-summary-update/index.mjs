@@ -1,26 +1,19 @@
-/**
- * Lambda function to update the content fields of a NOFO's summary.json in S3.
- * Allows admins to correct extracted summary data (EligibilityCriteria,
- * RequiredDocuments, ProjectNarrativeSections, KeyDeadlines, GrantName,
- * Agency, Category) without re-running the full processing pipeline.
- */
+/** Lets admins correct a grant's extracted summary.json fields without re-running the pipeline. */
 
 import { S3Client } from '@aws-sdk/client-s3';
 import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
-import { DynamoDBClient, UpdateItemCommand, GetItemCommand } from '@aws-sdk/client-dynamodb';
-import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { requireAdmin, assertCanEditNofoOr403, withSectionIds, getArtifact, putArtifact } from 'grantwell-shared';
-
-const scopeDeps = { client: new DynamoDBClient(), GetItemCommand, marshall, unmarshall };
-
-async function streamToString(stream) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    stream.on('data', (chunk) => chunks.push(chunk));
-    stream.on('error', reject);
-    stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
-  });
-}
+import { DynamoDBClient, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
+import { marshall } from '@aws-sdk/util-dynamodb';
+import {
+  requireAdmin,
+  grantEditDenial,
+  jsonResponse,
+  withSectionIds,
+  isMissingObject,
+  putArtifact,
+  readArtifactText,
+  readGrantMetadataRow,
+} from 'grantwell-shared';
 
 const EDITABLE_ARRAY_FIELDS = [
   'EligibilityCriteria',
@@ -47,28 +40,22 @@ async function syncMetadataToDynamoDB(tableName, nofoName, summary) {
   const now = new Date().toISOString();
 
   try {
-    const getCommand = new GetItemCommand({
-      TableName: tableName,
-      Key: marshall({ nofo_name: nofoName }),
-    });
-    const existingItem = await dynamoClient.send(getCommand);
-    if (!existingItem.Item) return;
+    const existingRow = await readGrantMetadataRow(tableName, nofoName);
+    if (!existingRow) return;
 
     const updateExpression = ['#updated_at = :updated_at'];
     const expressionAttributeNames = { '#updated_at': 'updated_at' };
     const expressionAttributeValues = { ':updated_at': now };
 
-    if (summary.Agency !== undefined) {
-      updateExpression.push('agency = :agency');
-      expressionAttributeValues[':agency'] = summary.Agency || null;
-    }
-    if (summary.Category !== undefined) {
-      updateExpression.push('category = :category');
-      expressionAttributeValues[':category'] = summary.Category || null;
+    // An empty field here would wipe the agency or category set from the grant's edit form.
+    for (const [field, column] of [['Agency', 'agency'], ['Category', 'category']]) {
+      const value = typeof summary[field] === 'string' ? summary[field].trim() : '';
+      if (!value) continue;
+      updateExpression.push(`${column} = :${column}`);
+      expressionAttributeValues[`:${column}`] = value;
     }
 
-    const { review_flag: reviewFlag } = unmarshall(existingItem.Item);
-    const removeFlag = reviewFlagResolved(reviewFlag, summary) ? ' REMOVE review_flag' : '';
+    const removeFlag = reviewFlagResolved(existingRow.review_flag, summary) ? ' REMOVE review_flag' : '';
 
     const updateCommand = new UpdateItemCommand({
       TableName: tableName,
@@ -88,7 +75,6 @@ async function syncMetadataToDynamoDB(tableName, nofoName, summary) {
 export const handler = async (event) => {
   const s3Bucket = process.env.BUCKET;
   const tableName = process.env.NOFO_METADATA_TABLE_NAME;
-  const enableDynamoDBCache = process.env.ENABLE_DYNAMODB_CACHE === 'true';
   const s3Client = new S3Client();
 
   const forbidden = requireAdmin(event);
@@ -99,38 +85,24 @@ export const handler = async (event) => {
     const { nofoName, summary } = requestBody;
 
     if (!nofoName) {
-      return {
-        statusCode: 400,
-        headers: { 'Access-Control-Allow-Origin': '*' },
-        body: JSON.stringify({ message: "Missing 'nofoName' in request body" }),
-      };
+      return jsonResponse(400, { message: "Missing 'nofoName' in request body" });
     }
 
-    const denied = await assertCanEditNofoOr403(event, scopeDeps, tableName, nofoName);
+    const denied = await grantEditDenial(event, tableName, nofoName);
     if (denied) return denied;
 
     if (!summary || typeof summary !== 'object') {
-      return {
-        statusCode: 400,
-        headers: { 'Access-Control-Allow-Origin': '*' },
-        body: JSON.stringify({ message: "Missing or invalid 'summary' in request body" }),
-      };
+      return jsonResponse(400, { message: "Missing or invalid 'summary' in request body" });
     }
 
     const summaryKey = `${nofoName}/summary.json`;
 
     let existingSummary;
     try {
-      const getResult = await getArtifact(s3Client, summaryKey, s3Bucket);
-      const fileContent = await streamToString(getResult.Body);
-      existingSummary = JSON.parse(fileContent);
+      existingSummary = JSON.parse(await readArtifactText(s3Client, summaryKey, s3Bucket));
     } catch (error) {
-      if (error.name === 'NoSuchKey') {
-        return {
-          statusCode: 404,
-          headers: { 'Access-Control-Allow-Origin': '*' },
-          body: JSON.stringify({ message: `No requirements found for '${nofoName}'` }),
-        };
+      if (isMissingObject(error)) {
+        return jsonResponse(404, { message: `No requirements found for '${nofoName}'` });
       }
       throw error;
     }
@@ -155,9 +127,7 @@ export const handler = async (event) => {
     await putArtifact(s3Client, summaryKey, JSON.stringify(existingSummary, null, 2), 'application/json');
     console.log(`Updated summary.json content for ${nofoName}`);
 
-    if (enableDynamoDBCache && tableName) {
-      await syncMetadataToDynamoDB(tableName, nofoName, existingSummary);
-    }
+    await syncMetadataToDynamoDB(tableName, nofoName, existingSummary);
 
     if (process.env.CITE_REQUIREMENTS_FUNCTION_NAME) {
       try {
@@ -171,24 +141,16 @@ export const handler = async (event) => {
       }
     }
 
-    return {
-      statusCode: 200,
-      headers: { 'Access-Control-Allow-Origin': '*' },
-      body: JSON.stringify({
-        message: `Requirements for '${nofoName}' updated successfully`,
-        data: existingSummary,
-      }),
-    };
+    return jsonResponse(200, {
+      message: `Requirements for '${nofoName}' updated successfully`,
+      data: existingSummary,
+    });
   } catch (error) {
     console.error('Error updating NOFO summary:', error);
 
-    return {
-      statusCode: 500,
-      headers: { 'Access-Control-Allow-Origin': '*' },
-      body: JSON.stringify({
-        message: 'Failed to update grant requirements. Internal Server Error.',
-        error: error.message,
-      }),
-    };
+    return jsonResponse(500, {
+      message: 'Failed to update grant requirements. Internal Server Error.',
+      error: error.message,
+    });
   }
 };

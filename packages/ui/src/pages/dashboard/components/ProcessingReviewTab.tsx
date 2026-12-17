@@ -14,6 +14,7 @@ import { sectionLabel } from "./section-labels";
 import SkeletonRows from "../../../components/ui/SkeletonRows";
 import { CardListItem, CardListToolbar } from "../../../components/ui/CardList";
 import { CARD_LIST_QUERY, useMediaQuery } from "../../../hooks/use-media-query";
+import { formatDate } from "../../../common/format-date";
 
 interface ProcessingReviewTabProps {
   apiClient: ApiClient;
@@ -47,6 +48,7 @@ const SOURCE_LABELS: Record<string, string> = {
   pipeline: "Pipeline",
   dlq: "DLQ failure",
   "scraper-dlq": "Scraper failure",
+  "html-conversion": "HTML conversion failed",
   duplicate: "Duplicate detected",
   quality: "Quality check",
   verification: "Live grant check",
@@ -73,8 +75,6 @@ function deadlineBadge(review: ReviewItem): { label: string; className: string }
   return { label, className: `review-deadline-badge--${deadlineUrgency === "due_soon" ? "soon" : "upcoming"}` };
 }
 
-const formatDeadline = (deadline: string) =>
-  new Date(`${deadline}T00:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC" });
 
 const ProcessingReviewTab: React.FC<ProcessingReviewTabProps> = ({
   apiClient,
@@ -107,7 +107,7 @@ const ProcessingReviewTab: React.FC<ProcessingReviewTabProps> = ({
     try {
       setLoading(true);
       // Without a status the server answers with pending reviews only.
-      const list = await apiClient.landingPage.getProcessingReviews(statusFilter);
+      const list = await apiClient.processingReviews.getProcessingReviews(statusFilter);
       setReviews(list.reviews);
       setExpiredOpenCount(list.expiredOpenCount);
       if (hasLoaded.current) {
@@ -126,7 +126,7 @@ const ProcessingReviewTab: React.FC<ProcessingReviewTabProps> = ({
   const fetchMetrics = useCallback(async () => {
     try {
       setMetricsLoading(true);
-      const m = await apiClient.landingPage.getProcessingMetrics();
+      const m = await apiClient.processingReviews.getProcessingMetrics();
       setMetrics(m);
     } catch {
       // Metrics are non-critical
@@ -193,7 +193,7 @@ const ProcessingReviewTab: React.FC<ProcessingReviewTabProps> = ({
   const handleCloseExpired = async () => {
     setClosingExpired(true);
     try {
-      const { closed } = await apiClient.landingPage.closeExpiredReviews();
+      const { closed } = await apiClient.processingReviews.closeExpiredReviews();
       addNotification("success", closed === 1 ? "Closed 1 review for an expired grant" : `Closed ${closed} reviews for expired grants`);
     } catch {
       addNotification("error", "Couldn't close the reviews for expired grants. Try again.");
@@ -237,7 +237,7 @@ const ProcessingReviewTab: React.FC<ProcessingReviewTabProps> = ({
 
     for (const item of toReprocess) {
       try {
-        await apiClient.landingPage.reprocessNofo(item.nofo_name);
+        await apiClient.processingReviews.reprocessNofo(item.nofo_name);
         succeeded++;
       } catch {
         errored++;
@@ -267,7 +267,7 @@ const ProcessingReviewTab: React.FC<ProcessingReviewTabProps> = ({
 
     for (const item of eligible) {
       try {
-        await apiClient.landingPage.markNeedsReupload(item.nofo_name, "Marked via bulk action", item.review_id);
+        await apiClient.processingReviews.markNeedsReupload(item.nofo_name, "Marked via bulk action", item.review_id);
         succeeded++;
       } catch {
         errored++;
@@ -518,14 +518,14 @@ const ProcessingReviewTab: React.FC<ProcessingReviewTabProps> = ({
                         label: "Deadline",
                         value: (
                           <span className="review-deadline-cell">
-                            <span className="review-date">{review.deadline ? formatDeadline(review.deadline) : "No deadline"}</span>
+                            <span className="review-date">{review.deadline ? formatDate(review.deadline) : "No deadline"}</span>
                             {badge && <span className={`gw-tag review-deadline-badge ${badge.className}`}>{badge.label}</span>}
                           </span>
                         ),
                       },
                       {
                         label: "In queue since",
-                        value: new Date(review.created_at).toLocaleDateString("en-US", { timeZone: "America/New_York" }),
+                        value: formatDate(review.created_at),
                       },
                     ]}
                     actions={
@@ -648,14 +648,14 @@ const ProcessingReviewTab: React.FC<ProcessingReviewTabProps> = ({
                         <td className="row-cell">
                           <div className="review-deadline-cell">
                             <span className="review-date">
-                              {review.deadline ? formatDeadline(review.deadline) : "No deadline"}
+                              {review.deadline ? formatDate(review.deadline) : "No deadline"}
                             </span>
                             {badge && <span className={`gw-tag review-deadline-badge ${badge.className}`}>{badge.label}</span>}
                           </div>
                         </td>
                         <td className="row-cell">
                           <span className="review-date">
-                            {new Date(review.created_at).toLocaleDateString("en-US", { timeZone: "America/New_York" })}
+                            {formatDate(review.created_at)}
                           </span>
                         </td>
                         <td className="row-cell review-details-cell">

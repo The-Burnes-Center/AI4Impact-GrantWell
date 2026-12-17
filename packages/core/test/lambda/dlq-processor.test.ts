@@ -217,6 +217,39 @@ describe("DLQ processor", () => {
     expect(metaUpdates().every((i) => unmarshall(i.Key!).nofo_name === "Broken Grant")).toBe(true);
   });
 
+  it("files a staged version's failure under its grant, with every field the review queue reads", async () => {
+    const event = s3Event("_pending/Live Grant/NOFO-File-PDF");
+    queue(event, "3", ENV.DLQ_URL);
+    serveReviews([]);
+    ddb.on(GetItemCommand).resolves({});
+
+    await (await load())();
+
+    expect(puts()[0]).toEqual({
+      nofo_name: "Live Grant",
+      review_id: expect.any(String),
+      status: "failed",
+      created_at: NOW,
+      last_failed_at: NOW,
+      failure_count: 1,
+      ttl: TTL,
+      extractedSummary: null,
+      extractedQuestions: null,
+      validationResult: null,
+      qualityScore: 0,
+      retryCount: 3,
+      s3DocumentKey: "_pending/Live Grant/NOFO-File-PDF",
+      s3RawTextKey: "",
+      documentTextPreview: "",
+      reviewed_by: null,
+      reviewed_at: null,
+      admin_notes: null,
+      corrections: null,
+      source: "dlq",
+      errorMessage: JSON.stringify(event),
+    });
+  });
+
   it("leaves a live grant up when its new version's pipeline run landed in the DLQ", async () => {
     ENV.ARTIFACTS_BUCKET = "grant-artifacts";
     try {

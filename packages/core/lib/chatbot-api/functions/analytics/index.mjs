@@ -3,16 +3,19 @@ import {
   QueryCommand,
   ScanCommand,
 } from "@aws-sdk/client-dynamodb";
-import {
-  CognitoIdentityProviderClient,
-  ListUsersCommand,
-} from "@aws-sdk/client-cognito-identity-provider";
+import { CognitoIdentityProviderClient } from "@aws-sdk/client-cognito-identity-provider";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import {
+  effectiveStateCode,
+  getSupportedStateCodes,
+  jsonResponse,
+  listCognitoUsers,
+  PROFILE_SK,
   requireAdmin,
   resolveCallerScope,
-  getSupportedStateCodes,
   stateNameFromCode,
+  supportedStateCode,
+  usStateCode,
 } from "grantwell-shared";
 
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || "us-east-1" });
@@ -37,40 +40,24 @@ const DRAFT_FUNNEL_STAGES = [
   "submitted",
 ];
 
-const headers = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token",
-  "Access-Control-Allow-Methods": "OPTIONS,GET",
-  "Content-Type": "application/json",
-};
-
 export const handler = async (event) => {
-  if (event.requestContext?.http?.method === "OPTIONS") {
-    return respond(200, {});
-  }
   const forbidden = requireAdmin(event);
   if (forbidden) return forbidden;
 
   if (!TABLE_NAME) {
-    return respond(500, { message: "Analytics is not configured" });
+    return jsonResponse(500, { message: "Analytics is not configured" });
   }
 
   try {
     const scope = resolveCallerScope(event);
     const windowDays = normalizeWindow(event.queryStringParameters?.window);
-    // A state admin is always locked to their own state. Developers/regular admins default to all
+    // A state admin is always locked to their own state. Developers and moderators default to all
     // states, but may narrow to one via ?state=XX (ignored if not a supported code).
-    const supported = getSupportedStateCodes();
-    const requestedState = String(event.queryStringParameters?.state || "").trim().toUpperCase();
     const stateFilter =
-      scope.role === "stateAdmin"
-        ? scope.state
-        : supported.has(requestedState)
-        ? requestedState
-        : null;
+      scope.role === "stateAdmin" ? scope.state : supportedStateCode(event.queryStringParameters?.state) || null;
 
     // Each slice is independently guarded so one failing read degrades to empty rather than 500ing
-    // the whole tab (matches nofo-pipeline/admin getMetrics resilience).
+    // the whole tab.
     const [profiles, events, registered, drafts] = await Promise.all([
       safe(() => scanProfiles(), []),
       safe(() => queryEventsWithin(windowDays), []),
@@ -78,21 +65,20 @@ export const handler = async (event) => {
       safe(() => scanDraftStatuses(), []),
     ]);
 
+    const profileByUser = new Map(profiles.map((p) => [p.user_id, p]));
     const scopedProfiles = stateFilter
       ? profiles.filter((p) => p.state === stateFilter)
       : profiles;
     const scopedEvents = stateFilter
-      ? events.filter((e) => (e.state || profileStateOf(profiles, e.user_id)) === stateFilter)
+      ? events.filter((e) => (e.state || profileByUser.get(e.user_id)?.state) === stateFilter)
       : events;
-
-    const profileByUser = new Map(profiles.map((p) => [p.user_id, p]));
 
     // Draft funnel is point-in-time (current status per draft). Scope by the draft owner's state.
     const scopedDrafts = stateFilter
       ? drafts.filter((d) => (profileByUser.get(d.user_id)?.state || "") === stateFilter)
       : drafts;
 
-    return respond(200, {
+    return jsonResponse(200, {
       window: windowDays,
       generatedAt: new Date().toISOString(),
       usersByState: buildUsersByState(registered, scopedProfiles, windowDays, stateFilter),
@@ -104,13 +90,13 @@ export const handler = async (event) => {
       draftsCreated: countType(scopedEvents, "draft_created"),
       draftsDownloaded: countType(scopedEvents, "draft_downloaded"),
       draftsCompleted: countType(scopedEvents, "draft_completed"),
-      usageByAgency: buildUsageByAgency(scopedEvents, profileByUser),
-      usageByApplicantType: buildUsageByApplicantType(scopedEvents, profileByUser),
+      usageByAgency: usageBy(scopedEvents, profileByUser, "agency", "agency"),
+      usageByApplicantType: usageBy(scopedEvents, profileByUser, "applicant_type", "applicantType"),
       draftFunnel: buildDraftFunnel(scopedDrafts),
     });
   } catch (error) {
     console.error("Analytics error:", error);
-    return respond(500, { message: error?.message || "Analytics request failed" });
+    return jsonResponse(500, { message: error?.message || "Analytics request failed" });
   }
 };
 
@@ -128,10 +114,8 @@ function normalizeWindow(value) {
   return ALLOWED_WINDOWS.has(parsed) ? parsed : 30;
 }
 
-// --- DynamoDB reads ---
-
 // Profile rows: pk=USER#<id>, sk=PROFILE. Scanned once (there is one per user); the FilterExpression
-// keeps event rows out. This mirrors the getMetrics scan approach and is fine at admin-console scale.
+// keeps event rows out. Fine at admin-console scale.
 async function scanProfiles() {
   const profiles = [];
   let lastKey;
@@ -140,7 +124,7 @@ async function scanProfiles() {
       new ScanCommand({
         TableName: TABLE_NAME,
         FilterExpression: "sk = :p",
-        ExpressionAttributeValues: marshall({ ":p": "PROFILE" }),
+        ExpressionAttributeValues: marshall({ ":p": PROFILE_SK }),
         ExclusiveStartKey: lastKey,
       })
     );
@@ -228,38 +212,18 @@ async function scanDraftStatuses() {
 async function countRegisteredByState() {
   if (!USER_POOL_ID) return {};
   const counts = {};
-  let paginationToken;
-  let pages = 0;
-  do {
-    const response = await cognitoClient.send(
-      new ListUsersCommand({
-        UserPoolId: USER_POOL_ID,
-        Limit: 60,
-        ...(paginationToken ? { PaginationToken: paginationToken } : {}),
-      })
+  const { users, truncated } = await listCognitoUsers(cognitoClient, USER_POOL_ID, { maxPages: MAX_LIST_PAGES });
+  for (const user of users) {
+    const attrs = Object.fromEntries(
+      (user.Attributes || []).map((a) => [a.Name, a.Value || ""])
     );
-    for (const user of response.Users || []) {
-      const attrs = Object.fromEntries(
-        (user.Attributes || []).map((a) => [a.Name, a.Value || ""])
-      );
-      const state = String(attrs["custom:state"] || "").trim().toUpperCase();
-      const key = state || "UNASSIGNED";
-      counts[key] = (counts[key] || 0) + 1;
-    }
-    paginationToken = response.PaginationToken;
-    pages += 1;
-  } while (paginationToken && pages < MAX_LIST_PAGES);
-  if (pages >= MAX_LIST_PAGES && paginationToken) {
+    const key = effectiveStateCode(attrs["custom:state"]) || usStateCode(attrs["custom:state"]) || "UNASSIGNED";
+    counts[key] = (counts[key] || 0) + 1;
+  }
+  if (truncated) {
     console.warn(`countRegisteredByState hit the ${MAX_LIST_PAGES}-page cap; counts may be truncated.`);
   }
   return counts;
-}
-
-// --- Aggregations ---
-
-function profileStateOf(profiles, userId) {
-  const p = profiles.find((x) => x.user_id === userId);
-  return p ? p.state : "";
 }
 
 function isActiveWithin(lastActiveAt, windowDays) {
@@ -321,37 +285,20 @@ function topBy(events, type, keyOf) {
     .slice(0, TOP_N);
 }
 
-// Usage (event volume) grouped by the acting user's agency, joined from their profile row.
-function buildUsageByAgency(events, profileByUser) {
-  const byAgency = new Map();
+// Usage (event volume) grouped by a field of the acting user's profile row (agency, applicant type).
+function usageBy(events, profileByUser, profileField, outKey) {
+  const groups = new Map();
   for (const e of events) {
     const profile = profileByUser.get(e.user_id);
-    const agency = (profile?.agency || "").trim() || "Unknown";
+    const value = (profile?.[profileField] || "").trim() || "Unknown";
     const state = profile?.state || e.state || "";
-    const key = `${state}::${agency}`;
-    const entry = byAgency.get(key) || { agency, state, events: 0 };
+    const key = `${state}::${value}`;
+    const entry = groups.get(key) || { [outKey]: value, state, events: 0 };
     entry.events += 1;
-    byAgency.set(key, entry);
+    groups.set(key, entry);
   }
-  return [...byAgency.values()]
-    .sort((a, b) => b.events - a.events || a.agency.localeCompare(b.agency))
-    .slice(0, TOP_N);
-}
-
-// The same, grouped by applicant type, for deployments with the structured profile step.
-function buildUsageByApplicantType(events, profileByUser) {
-  const byType = new Map();
-  for (const e of events) {
-    const profile = profileByUser.get(e.user_id);
-    const applicantType = (profile?.applicant_type || "").trim() || "Unknown";
-    const state = profile?.state || e.state || "";
-    const key = `${state}::${applicantType}`;
-    const entry = byType.get(key) || { applicantType, state, events: 0 };
-    entry.events += 1;
-    byType.set(key, entry);
-  }
-  return [...byType.values()]
-    .sort((a, b) => b.events - a.events || a.applicantType.localeCompare(b.applicantType))
+  return [...groups.values()]
+    .sort((a, b) => b.events - a.events || a[outKey].localeCompare(b[outKey]))
     .slice(0, TOP_N);
 }
 
@@ -389,8 +336,4 @@ function lastNDays(n) {
     days.push(d.toISOString().slice(0, 10));
   }
   return days;
-}
-
-function respond(statusCode, body) {
-  return { statusCode, headers, body: JSON.stringify(body) };
 }

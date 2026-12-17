@@ -6,7 +6,7 @@ import {
   pollForExportUrl,
   questionnaireAnswers,
   readDraftCache,
-  resolveQuestionnaireAnswers,
+  resolveQuestionnaire,
   statusToStep,
   stepToIndex,
   stepToStatus,
@@ -136,12 +136,12 @@ describe("questionnaire answers for the drafter", () => {
 
   it("still sends the answers when the questions can't be loaded", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    const answers = await resolveQuestionnaireAnswers(() => Promise.reject(new Error("offline")), { question_1: "Rural seniors" });
+    const { answers } = await resolveQuestionnaire(() => Promise.reject(new Error("offline")), { question_1: "Rural seniors" });
     expect(answers).toEqual([{ question: "", answer: "Rural seniors" }]);
   });
 
   it("reads the questions from the questions endpoint's response", async () => {
-    const answers = await resolveQuestionnaireAnswers(
+    const { answers } = await resolveQuestionnaire(
       async () => ({ data: { questions } }),
       { question_1: "Rural seniors" },
     );

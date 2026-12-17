@@ -5,7 +5,7 @@
 
 export const RATE_LIMIT_DELAY = 250;
 export const OPPORTUNITIES_PER_PAGE = 25;
-export const CLAUDE_MODEL_ID = process.env.HAIKU_MODEL_ID;
+export const HAIKU_MODEL_ID = process.env.HAIKU_MODEL_ID;
 
 export const FUNDING_CATEGORY_MAP = {
   'recovery_act': 'Recovery Act',
@@ -41,8 +41,7 @@ export const FUNDING_CATEGORY_MAP = {
 export function normalizeNofoFolderName(name) {
   return (name || '')
     // Source titles carry non-breaking spaces and other unicode whitespace.
-    // Untrimmed, "Foo " and "Foo" become distinct records/folders,
-    // producing duplicate grants and false self-duplicate quarantines.
+    // Untrimmed, "Foo " and "Foo" would become separate grants.
     .replace(/[  -   　﻿]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()

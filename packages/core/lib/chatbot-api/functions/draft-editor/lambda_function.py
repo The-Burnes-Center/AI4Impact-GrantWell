@@ -1,8 +1,4 @@
-"""
-This Lambda function handles draft management for the draft editor application.
-It supports creating, retrieving, updating, and deleting drafts stored in a DynamoDB table.
-The function also lists drafts by user ID and deletes all drafts for a user.
-"""
+"""Draft API: draft rows, their versions and AI undo slots, and the user's draft lists."""
 
 import gzip
 import hashlib
@@ -16,29 +12,45 @@ from boto3.dynamodb.conditions import Key, Attr
 from pydantic import ValidationError
 from shared.models import DraftOperationRequest, parse_lambda_event_body
 from shared import draft_sections as ds
+from shared.api_gateway import caller_from_event, json_response, unauthorized_response
+from shared.document_keys import own_document_keys
 from shared import draft_versions as dv
 
-# Retrieve DynamoDB table name from environment variables
 DDB_TABLE_NAME = os.environ["DRAFT_TABLE_NAME"]
 
-# Initialize a DynamoDB resource using boto3 with a specific AWS region
 dynamodb = boto3.resource("dynamodb", region_name=os.environ.get("AWS_REGION", "us-east-1"))
-# Connect to the specified DynamoDB table
 table = dynamodb.Table(DDB_TABLE_NAME)
 
 DRAFT_VERSION_TABLE_NAME = os.environ.get("DRAFT_VERSION_TABLE_NAME")
 _version_table = dynamodb.Table(DRAFT_VERSION_TABLE_NAME) if DRAFT_VERSION_TABLE_NAME else None
 
 
+def _supported_state_codes():
+    try:
+        states = json.loads(os.environ.get("SUPPORTED_STATES") or "[]")
+    except ValueError:
+        return set()
+    if not isinstance(states, list):
+        return set()
+    return {s["code"] for s in states if isinstance(s, dict) and isinstance(s.get("code"), str)}
+
+
+SUPPORTED_STATE_CODES = _supported_state_codes()
+SINGLE_STATE = (os.environ.get("SINGLE_STATE") or "").strip().upper()
+
+
+def effective_state_code(raw):
+    """Same check as effectiveStateCode in grantwell-shared."""
+    if SINGLE_STATE:
+        return SINGLE_STATE
+    code = str(raw or "").strip().upper()
+    return code if code in SUPPORTED_STATE_CODES else ""
+
+
 def _now_iso():
     """ISO-8601 UTC. last_modified is the LastModifiedIndex sort key, so it has
     to sort lexicographically against the ISO values clients send."""
     return datetime.now(timezone.utc).isoformat()
-
-
-def _dumps(payload):
-    """json.dumps that survives the Decimal/Binary values DynamoDB returns."""
-    return json.dumps(payload, default=dv.json_default)
 
 
 AI_WRITE_SOURCES = ("ai_generated", "ai_regenerated")
@@ -87,7 +99,7 @@ def _is_too_large(error):
 
 
 def _too_large_response():
-    return _json_response(413, {
+    return json_response(413, {
         'error': 'too_large',
         'message': 'This application is too large to save. Shorten a long section and try again.',
         'itemLimitBytes': ITEM_LIMIT_BYTES,
@@ -95,7 +107,7 @@ def _too_large_response():
 
 
 def _conflict_response(current):
-    return _json_response(409, {
+    return json_response(409, {
         'error': 'conflict',
         'message': 'Draft was modified elsewhere',
         'current': _client_draft(current),
@@ -123,19 +135,6 @@ def _sections_for_write(current, sections, section_order, source):
                 saved_at[section_id] = now
     return sections, section_order, saved_at
 
-
-def _json_response(status_code, payload, extra=None):
-    body = {
-        'statusCode': status_code,
-        'headers': {
-            'Access-Control-Allow-Origin': '*',
-            'Content-Type': 'application/json'
-        },
-        'body': _dumps(payload)
-    }
-    if extra:
-        body.update(extra)
-    return body
 
 # Analytics tracking (mirrors grantwell-shared recordEvent in JS; see functions/analytics).
 # Best-effort: any failure is swallowed so tracking never breaks a draft operation.
@@ -167,29 +166,22 @@ def record_event(event_type, user_id, state=None, nofo_name=None):
     except Exception as e:  # noqa: BLE001 - tracking must never fail the caller
         print(f"record_event failed (non-fatal): {e}")
 
-# Define a function to add a draft or update an existing one in the DynamoDB table
-def _own_document_keys(keys, owner):
-    """The caller's own library keys, deduplicated; None (leave the stored selection alone) stays None."""
-    if keys is None:
-        return None
-    return [k for k in dict.fromkeys(keys)
-            if isinstance(k, str) and k.startswith(f"{owner}/") and not any(s in ('.', '..') for s in k.split('/'))]
+def _derived_status(document_identifier, project_basics, sections, fallback):
+    """The step a draft is on, from what it holds."""
+    if document_identifier and not project_basics:
+        return "project_basics"
+    if project_basics and not sections:
+        return "questionnaire"
+    if sections:
+        return "editing_sections"
+    return fallback
 
 
 def add_draft(session_id, user_id, sections, title, document_identifier, project_basics=None, questionnaire=None, last_modified=None, status=None, additional_info=None, uploaded_files=None, last_write_source=None, reached_step=None, section_order=None, document_keys=None):
     try:
-        # Determine default status based on what data exists
         if status is None:
-            if document_identifier and not project_basics:
-                status = "project_basics"
-            elif project_basics and not sections:
-                status = "questionnaire"
-            elif sections:
-                status = "editing_sections"
-            else:
-                status = "project_basics"
+            status = _derived_status(document_identifier, project_basics, sections, "project_basics")
 
-        # Create a new item in DynamoDB
         item = {
             "user_id": user_id,
             "session_id": session_id,
@@ -214,10 +206,8 @@ def add_draft(session_id, user_id, sections, title, document_identifier, project
         elif not sections:
             item["section_order"] = []
 
-        # Put the item in DynamoDB
         table.put_item(Item=item)
 
-        # Return only the fields we project in queries
         response_item = {
             "sessionId": session_id,
             "title": item["title"],
@@ -227,59 +217,30 @@ def add_draft(session_id, user_id, sections, title, document_identifier, project
             "rev": item["rev"]
         }
 
-        return _json_response(200, response_item)
+        return json_response(200, response_item)
     except ClientError as error:
-        print("Caught error: DynamoDB error - could not add draft")
+        print(f"Caught error: DynamoDB error - could not add draft - {error}")
         if _is_too_large(error):
             return _too_large_response()
-        return {
-            'statusCode': 500,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'error': str(error),
-            'body': 'Failed to add the draft due to a database error.'
-        }
+        return json_response(500, {'error': 'Failed to add the draft due to a database error.'})
     except Exception as general_error:
-        print("Caught error: DynamoDB error - could not add draft")
-        return {
-            'statusCode': 500,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'error': str(general_error),
-            'body': 'An unexpected error occurred while adding the draft.'
-        }
+        print(f"Caught error: could not add draft - {general_error}")
+        return json_response(500, {'error': 'An unexpected error occurred while adding the draft.'})
 
-# A function to retrieve a draft from DynamoDB based on session_id and user_id
 def get_draft(session_id, user_id):
-    # Initialize a variable to hold the response from DynamoDB
     response = {}
     try:
-        # Attempt to retrieve an item using the session_id and user_id as keys
         response = table.get_item(Key={"user_id": user_id, "session_id": session_id})
     except ClientError as error:
         print("Caught error: DynamoDB error - could not get draft")
-        # Handle specific error when the specified resource is not found in DynamoDB
         if error.response["Error"]["Code"] == "ResourceNotFoundException":
-            # Return a 404 Not Found status code and message when the item is not found
-            return {
-                'statusCode': 404,
-                'headers': {'Access-Control-Allow-Origin': '*'},  # Allow all domains for CORS
-                'body': json.dumps(f"No record found with session id: {session_id}")
-            }
-        else:
-            # Return a 500 Internal Server Error status for all other DynamoDB errors
-            return {
-                'statusCode': 500,
-                'headers': {'Access-Control-Allow-Origin': '*'},  # Allow all domains for CORS
-                'body': json.dumps('An unexpected error occurred')
-            }
+            return json_response(404, {'error': f"No record found with session id: {session_id}"})
+        return json_response(500, {'error': 'An unexpected error occurred'})
 
-    # Prepare the response to the client with a 200 OK status if the item is successfully retrieved
-    # Return the prepared response to the client
-    return _json_response(200, _client_draft(response.get("Item")))
+    return json_response(200, _client_draft(response.get("Item")))
 
-# Define a function to update a draft in the DynamoDB table
 def update_draft(session_id, user_id, sections=None, title=None, document_identifier=None, project_basics=None, questionnaire=None, last_modified=None, status=None, additional_info=None, uploaded_files=None, expected_rev=None, last_write_source=None, section_order=None, document_keys=None, current_item=None, restored_from=None):
     try:
-        # Prepare update expression and attribute values
         update_parts = []
         expression_values = {}
         expression_names = {}
@@ -381,34 +342,19 @@ def update_draft(session_id, user_id, sections=None, title=None, document_identi
             expression_values[":status"] = status
             expression_names["#st"] = "status"
         else:
-            # Auto-update status based on content if not explicitly provided
-            try:
-                if current_item is None:
-                    raise ValueError("current draft unavailable")
-                current_sections = sections if sections is not None else current_item.get("sections", {})
-                current_project_basics = project_basics if project_basics is not None else current_item.get("project_basics", {})
-                current_doc_id = document_identifier if document_identifier is not None else current_item.get("document_identifier")
-                
-                # Determine status based on content
-                if current_doc_id and not current_project_basics:
-                    auto_status = "project_basics"
-                elif current_project_basics and not current_sections:
-                    auto_status = "questionnaire"
-                elif current_sections:
-                    auto_status = "editing_sections"
-                else:
-                    auto_status = current_item.get("status", "project_basics")
-                
-                update_parts.append("#st = :status")
-                expression_values[":status"] = auto_status
-                expression_names["#st"] = "status"
-            except:
-                # If we can't get current item, default to project_basics
-                update_parts.append("#st = :status")
-                expression_values[":status"] = "project_basics"
-                expression_names["#st"] = "status"
+            if current_item is None:
+                auto_status = "project_basics"
+            else:
+                auto_status = _derived_status(
+                    document_identifier if document_identifier is not None else current_item.get("document_identifier"),
+                    project_basics if project_basics is not None else current_item.get("project_basics", {}),
+                    sections if sections is not None else current_item.get("sections", {}),
+                    current_item.get("status", "project_basics"),
+                )
+            update_parts.append("#st = :status")
+            expression_values[":status"] = auto_status
+            expression_names["#st"] = "status"
             
-        # Always update last_modified
         update_parts.append("#lm = :last_modified")
         expression_values[":last_modified"] = last_modified or _now_iso()
         expression_names["#lm"] = "last_modified"
@@ -424,7 +370,6 @@ def update_draft(session_id, user_id, sections=None, title=None, document_identi
             update_kwargs["ConditionExpression"] = "attribute_not_exists(#rev) OR #rev = :expected_rev"
             expression_values[":expected_rev"] = expected_rev
 
-        # Update the item in DynamoDB
         response = table.update_item(
             Key={"user_id": user_id, "session_id": session_id},
             UpdateExpression="set " + ", ".join(update_parts) + (" remove " + ", ".join(remove_parts) if remove_parts else ""),
@@ -434,7 +379,6 @@ def update_draft(session_id, user_id, sections=None, title=None, document_identi
             **update_kwargs
         )
 
-        # Return the complete updated item
         updated_item = response.get("Attributes", {})
         response_item = {
             "sessionId": session_id,
@@ -457,7 +401,7 @@ def update_draft(session_id, user_id, sections=None, title=None, document_identi
             "itemLimitBytes": ITEM_LIMIT_BYTES,
         }
 
-        return _json_response(200, response_item)
+        return json_response(200, response_item)
     except ClientError as error:
         error_code = error.response['Error']['Code']
         too_large = _is_too_large(error)
@@ -472,28 +416,11 @@ def update_draft(session_id, user_id, sections=None, title=None, document_identi
                 print(f"Conflict read-back failed: {read_error}")
             return _conflict_response(current)
         if error_code == "ResourceNotFoundException":
-            return {
-                'statusCode': 404,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                'error': str(error),
-                'body': f"No record found with session id: {session_id}"
-            }
-        else:
-            return {
-                'statusCode': 500,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                'error': str(error),
-                'body': 'Failed to update the draft due to a database error.'
-            }
+            return json_response(404, {'error': f"No record found with session id: {session_id}"})
+        return json_response(500, {'error': 'Failed to update the draft due to a database error.'})
     except Exception as general_error:
         print(f"update_draft failed: {type(general_error).__name__}: {general_error}")
-        # Return a generic error response for unexpected errors
-        return {
-            'statusCode': 500,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'error': str(general_error),
-            'body': 'An unexpected error occurred while updating the draft.'
-        }
+        return json_response(500, {'error': 'An unexpected error occurred while updating the draft.'})
 
 def mark_step_reached(session_id, user_id, reached_step):
     """Leaves `rev` alone (a bump makes the next save a spurious 409) and `last_modified` alone (index sort key)."""
@@ -507,10 +434,10 @@ def mark_step_reached(session_id, user_id, reached_step):
         )
     except ClientError as error:
         if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
-            return _json_response(404, {"error": "Application not found"})
+            return json_response(404, {"error": "Application not found"})
         print(f"Caught error: could not mark step reached - {error}")
-        return _json_response(500, {"error": "could not record reached step"})
-    return _json_response(200, {"reachedStep": reached_step})
+        return json_response(500, {"error": "could not record reached step"})
+    return json_response(200, {"reachedStep": reached_step})
 
 
 def delete_draft_versions(session_id, user_id):
@@ -546,88 +473,29 @@ def delete_draft_versions(session_id, user_id):
     return deleted
 
 
-# Define a function to delete a draft from the DynamoDB table
 def delete_draft(session_id, user_id):
     try:
-        # Attempt to delete an item from the DynamoDB table based on the provided session_id and user_id.
         table.delete_item(Key={"user_id": user_id, "session_id": session_id})
         delete_draft_versions(session_id, user_id)
 
-        # If no exceptions are raised, return a response indicating that the deletion was successful.
-        return {
-            'statusCode': 200,
-            'headers': {
-                'Access-Control-Allow-Origin': '*',
-                'Content-Type': 'application/json'
-            },
-            'body': json.dumps({
-                'id': session_id,
-                'deleted': True,
-                'message': 'Draft deleted successfully'
-            })
-        }
+        return json_response(200, {'id': session_id, 'deleted': True, 'message': 'Draft deleted successfully'})
     except ClientError as error:
         print("Caught error: DynamoDB error - could not delete draft")
-        # Handle specific DynamoDB client errors. If the item cannot be found or another error occurs, return the appropriate message.
         error_code = error.response['Error']['Code']
         if error_code == "ResourceNotFoundException":
-            return {
-                'statusCode': 404,
-                'headers': {
-                    'Access-Control-Allow-Origin': '*',
-                    'Content-Type': 'application/json'
-                },
-                'body': json.dumps({
-                    'id': session_id,
-                    'deleted': False,
-                    'message': f"No record found with session id: {session_id}"
-                })
-            }
-        else:
-            return {
-                'statusCode': 500,
-                'headers': {
-                    'Access-Control-Allow-Origin': '*',
-                    'Content-Type': 'application/json'
-                },
-                'body': json.dumps({
-                    'id': session_id,
-                    'deleted': False,
-                    'message': f"Error occurred: {error}"
-                })
-            }
+            return json_response(404, {
+                'id': session_id,
+                'deleted': False,
+                'message': f"No record found with session id: {session_id}",
+            })
+        return json_response(500, {'id': session_id, 'deleted': False, 'message': f"Error occurred: {error}"})
 
-# Define a function to delete all drafts for a user from the DynamoDB table
-def delete_user_drafts(user_id):
-    try:
-        listing = list_drafts_by_user_id(user_id, limit=200)
-        drafts = json.loads(listing['body']) if isinstance(listing.get('body'), str) else listing.get('body') or []
-        ret_value = []
-
-        for draft in drafts:
-            session_id = draft.get("sessionId")
-            if not session_id:
-                continue
-            result = delete_draft(session_id, user_id)
-            deleted = json.loads(result['body']).get('deleted', False)
-            ret_value.append({"id": session_id, "deleted": deleted})
-
-        # Return a list of dictionaries, each containing the session ID and deletion result.
-        return ret_value
-
-    except Exception as error:
-        # Handle any unexpected errors that might occur during the process.
-        # Return a list containing a single dictionary with an error message.
-        return [{"error": str(error)}]
-
-# Define a function to list drafts by user ID from the DynamoDB table
 def list_drafts_by_user_id(user_id, document_identifier=None, limit=15):
-    items = []  # Initialize an empty list to store the fetched draft items
+    items = []
 
     try:
-        last_evaluated_key = None  # Initialize the key to control the pagination loop
+        last_evaluated_key = None
 
-        # Keep fetching until we have 15 items or there are no more items to fetch
         while len(items) < limit:
             query_params = {
                 'IndexName': 'LastModifiedIndex',
@@ -653,11 +521,10 @@ def list_drafts_by_user_id(user_id, document_identifier=None, limit=15):
             response = table.query(**query_params)
             items.extend(response.get("Items", []))
 
-            last_evaluated_key = response.get("LastEvaluatedKey")  # Update the pagination key
-            if not last_evaluated_key:  # Break the loop if there are no more items to fetch
+            last_evaluated_key = response.get("LastEvaluatedKey")
+            if not last_evaluated_key:
                 break
 
-        # Sort the items by 'last_modified' in descending order to ensure the latest drafts appear first
         sorted_items = sorted(items, key=lambda x: x.get('last_modified', ''), reverse=True)
         sorted_items = list(map(lambda x: {
             "sessionId": x.get("session_id"),
@@ -667,58 +534,25 @@ def list_drafts_by_user_id(user_id, document_identifier=None, limit=15):
             "status": x.get("status", "project_basics")
         }, sorted_items))
 
-        # Return the sorted items directly in the body
-        return {
-            'statusCode': 200,
-            'headers': {
-                'Access-Control-Allow-Origin': '*',
-                'Content-Type': 'application/json'
-            },
-            'body': json.dumps(sorted_items)
-        }
+        return json_response(200, sorted_items)
 
     except ClientError as error:
         print(f"DynamoDB ClientError: {str(error)}")
         error_code = error.response['Error']['Code']
         error_message = error.response['Error']['Message']
         if error_code == "ResourceNotFoundException":
-            return {
-                'statusCode': 404,
-                'headers': {'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json'},
-                'body': {"error": f"No record found for user id: {user_id}"}
-            }
-        elif error_code == "ProvisionedThroughputExceededException":
-            return {
-                'statusCode': 429,
-                'headers': {'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json'},
-                'body': {"error": "Request limit exceeded"}
-            }
-        elif error_code == "ValidationException":
-            return {
-                'statusCode': 400,
-                'headers': {'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json'},
-                'body': {"error": f"Invalid input parameters: {error_message}"}
-            }
-        else:
-            return {
-                'statusCode': 500,
-                'headers': {'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json'},
-                'body': {"error": f"Internal server error: {error_code} - {error_message}"}
-            }
+            return json_response(404, {"error": f"No record found for user id: {user_id}"})
+        if error_code == "ProvisionedThroughputExceededException":
+            return json_response(429, {"error": "Request limit exceeded"})
+        if error_code == "ValidationException":
+            return json_response(400, {"error": f"Invalid input parameters: {error_message}"})
+        return json_response(500, {"error": f"Internal server error: {error_code} - {error_message}"})
     except KeyError as key_error:
         print(f"KeyError: {str(key_error)}")
-        return {
-            'statusCode': 500,
-            'headers': {'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json'},
-            'body': {"error": f"Key error: {str(key_error)}"}
-        }
+        return json_response(500, {"error": f"Key error: {str(key_error)}"})
     except Exception as general_error:
         print(f"Unexpected error: {str(general_error)}")
-        return {
-            'statusCode': 500,
-            'headers': {'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json'},
-            'body': {"error": f"An unexpected error occurred: {str(general_error)}"}
-        }
+        return json_response(500, {"error": f"An unexpected error occurred: {str(general_error)}"})
 
 # Version rows are produced by the draft-table stream consumer; see
 # shared/draft_versions.py for the rev invariant.
@@ -729,7 +563,7 @@ VERSION_META_NAMES = {'#r': 'rev', '#src': 'source', '#lbl': 'label'}
 
 
 def _version_unavailable():
-    return _json_response(503, {'error': 'Version history is not configured'})
+    return json_response(503, {'error': 'Version history is not configured'})
 
 
 def list_draft_versions(session_id, user_id, limit=None):
@@ -765,10 +599,10 @@ def list_draft_versions(session_id, user_id, limit=None):
                     kept.append(version)
                     unlabeled += 1
             versions = kept
-        return _json_response(200, {'versions': versions})
+        return json_response(200, {'versions': versions})
     except ClientError as error:
         print(f"Caught error: could not list draft versions - {error}")
-        return _json_response(500, {'error': 'Failed to list versions'})
+        return json_response(500, {'error': 'Failed to list versions'})
 
 
 def get_draft_version(session_id, user_id, rev):
@@ -780,10 +614,10 @@ def get_draft_version(session_id, user_id, rev):
         ).get('Item')
     except ClientError as error:
         print(f"Caught error: could not get draft version - {error}")
-        return _json_response(500, {'error': 'Failed to read this version'})
+        return json_response(500, {'error': 'Failed to read this version'})
 
     if not item:
-        return _json_response(404, {'error': f'No version {rev} for session {session_id}'})
+        return json_response(404, {'error': f'No version {rev} for session {session_id}'})
 
     payload = {
         'rev': item.get('rev'),
@@ -801,7 +635,7 @@ def get_draft_version(session_id, user_id, rev):
             print(f"Corrupt version body for rev {rev}: {error}")
             payload['oversize'] = True
 
-    return _json_response(200, payload)
+    return json_response(200, payload)
 
 
 def _restore_write(current, snapshot, sections_only):
@@ -818,7 +652,7 @@ def _restore_write(current, snapshot, sections_only):
         restored = [section_id for section_id in wanted if snapshot_sections.get(section_id)]
         if not restored:
             named = ', '.join(f'"{names.get(section_id, section_id)}"' for section_id in wanted)
-            return _json_response(422, {
+            return json_response(422, {
                 'error': 'section_not_in_version',
                 'message': (
                     f'This version has no saved text for {named}, so there is nothing to '
@@ -837,7 +671,7 @@ def _restore_write(current, snapshot, sections_only):
     # Restoring a snapshot taken before any narrative existed would erase the
     # whole draft, which is never what "restore" is asked to mean.
     if any(current_sections.values()) and not any(snapshot_sections.values()):
-        return _json_response(422, {
+        return json_response(422, {
             'error': 'empty_version',
             'message': (
                 'This version was saved before any section text existed, so restoring '
@@ -892,12 +726,12 @@ def restore_draft_version(session_id, user_id, rev, sections_only=None, expected
         ).get('Item')
     except ClientError as error:
         print(f"Caught error: could not read version for restore - {error}")
-        return _json_response(500, {'error': 'Failed to read this version'})
+        return json_response(500, {'error': 'Failed to read this version'})
 
     if not version:
-        return _json_response(404, {'error': f'No version {rev} for session {session_id}'})
+        return json_response(404, {'error': f'No version {rev} for session {session_id}'})
     if version.get('oversize') or version.get('body_gz') is None:
-        return _json_response(422, {
+        return json_response(422, {
             'error': 'oversize',
             'message': 'This version was too large to store and cannot be restored.'
         })
@@ -906,7 +740,7 @@ def restore_draft_version(session_id, user_id, rev, sections_only=None, expected
         snapshot = dv.decompress_body(version['body_gz'])
     except (OSError, ValueError) as error:
         print(f"Corrupt version body for rev {rev}: {error}")
-        return _json_response(422, {'error': 'Stored version could not be read'})
+        return json_response(422, {'error': 'Stored version could not be read'})
 
     # Without a client rev, a write that lands between the read and the restore is retried over once.
     for _ in range(1 if expected_rev is not None else 2):
@@ -915,9 +749,9 @@ def restore_draft_version(session_id, user_id, rev, sections_only=None, expected
                                      ConsistentRead=True).get("Item")
         except ClientError as error:
             print(f"Caught error: could not read draft for restore - {error}")
-            return _json_response(500, {'error': 'Failed to read application'})
+            return json_response(500, {'error': 'Failed to read application'})
         if not current:
-            return _json_response(404, {'error': f'No record found with session id: {session_id}'})
+            return json_response(404, {'error': f'No record found with session id: {session_id}'})
 
         current_rev = int(current.get('rev') or 0)
         if expected_rev is not None and int(expected_rev) != current_rev:
@@ -931,7 +765,7 @@ def restore_draft_version(session_id, user_id, rev, sections_only=None, expected
             _ensure_version_row(user_id, session_id, current, current_rev)
         except ClientError as error:
             print(f"Caught error: could not keep the current text before restoring - {error}")
-            return _json_response(500, {'error': 'Failed to save the current version before restoring'})
+            return json_response(500, {'error': 'Failed to save the current version before restoring'})
 
         result = update_draft(
             session_id=session_id,
@@ -952,7 +786,7 @@ def restore_draft_version(session_id, user_id, rev, sections_only=None, expected
     body = json.loads(result['body'])
     body['restoredFrom'] = int(rev)
     body['restoredSections'] = restored
-    return _json_response(200, body)
+    return json_response(200, body)
 
 
 def swap_ai_text(session_id, user_id, section_id, expected_rev):
@@ -962,9 +796,9 @@ def swap_ai_text(session_id, user_id, section_id, expected_rev):
         current = table.get_item(Key=key, ConsistentRead=True).get("Item")
     except ClientError as error:
         print(f"Caught error: could not read draft for AI swap - {error}")
-        return _json_response(500, {'error': 'Failed to read application'})
+        return json_response(500, {'error': 'Failed to read application'})
     if not current:
-        return _json_response(404, {'error': f'No record found with session id: {session_id}'})
+        return json_response(404, {'error': f'No record found with session id: {session_id}'})
 
     current_rev = int(current.get('rev') or 0)
     if int(expected_rev) != current_rev:
@@ -973,7 +807,7 @@ def swap_ai_text(session_id, user_id, section_id, expected_rev):
     slot = (current.get('ai_swap') or {}).get(section_id)
     text = (current.get('sections') or {}).get(section_id)
     if not slot or slot.get('other_gz') is None or _text_hash(text) != slot.get('current_hash'):
-        return _json_response(409, {
+        return json_response(409, {
             'error': 'ai_text_changed',
             'message': 'This section has changed since the AI wrote it, so it cannot be switched back.',
         })
@@ -1022,10 +856,10 @@ def swap_ai_text(session_id, user_id, section_id, expected_rev):
             return _conflict_response(latest)
         if _is_too_large(error):
             return _too_large_response()
-        return _json_response(500, {'error': 'Failed to switch the text'})
+        return json_response(500, {'error': 'Failed to switch the text'})
 
     updated = response.get('Attributes', {})
-    return _json_response(200, {
+    return json_response(200, {
         'draft': _client_draft(updated),
         'rev': updated.get('rev'),
         'aiSwap': _ai_swap_view(updated),
@@ -1059,11 +893,11 @@ def label_draft_version(session_id, user_id, rev, label):
             )
     except ClientError as error:
         if error.response['Error']['Code'] == 'ConditionalCheckFailedException':
-            return _json_response(404, {'error': f'No version {rev} for session {session_id}'})
+            return json_response(404, {'error': f'No version {rev} for session {session_id}'})
         print(f"Caught error: could not label draft version - {error}")
-        return _json_response(500, {'error': 'Failed to label this version'})
+        return json_response(500, {'error': 'Failed to label this version'})
 
-    return _json_response(200, {'rev': int(rev), 'label': label or None})
+    return json_response(200, {'rev': int(rev), 'label': label or None})
 
 
 def create_draft_version(session_id, user_id, label=None):
@@ -1077,10 +911,10 @@ def create_draft_version(session_id, user_id, label=None):
         item = table.get_item(Key={"user_id": user_id, "session_id": session_id}, ConsistentRead=True).get("Item")
     except ClientError as error:
         print(f"Caught error: could not read draft for snapshot - {error}")
-        return _json_response(500, {'error': 'Failed to read application'})
+        return json_response(500, {'error': 'Failed to read application'})
 
     if not item:
-        return _json_response(404, {'error': f'No record found with session id: {session_id}'})
+        return json_response(404, {'error': f'No record found with session id: {session_id}'})
 
     rev = int(item.get('rev') or 0)
     content = dv.snapshot_content(item)
@@ -1102,7 +936,7 @@ def create_draft_version(session_id, user_id, label=None):
     except ClientError as error:
         if error.response['Error']['Code'] != 'ConditionalCheckFailedException':
             print(f"Caught error: could not snapshot draft - {error}")
-            return _json_response(500, {'error': 'Failed to save version'})
+            return json_response(500, {'error': 'Failed to save version'})
         if label:
             return label_draft_version(session_id, user_id, rev, label)
         # Saving without a name must not strip a name the row already has.
@@ -1116,12 +950,11 @@ def create_draft_version(session_id, user_id, label=None):
         except ClientError as read_error:
             print(f"Caught error: could not read the existing version - {read_error}")
             existing = {}
-        return _json_response(200, {'rev': rev, 'label': existing.get('label'), 'oversize': bool(existing.get('oversize'))})
+        return json_response(200, {'rev': rev, 'label': existing.get('label'), 'oversize': bool(existing.get('oversize'))})
 
-    return _json_response(200, {'rev': rev, 'label': label or None, 'oversize': bool(row.get('oversize'))})
+    return json_response(200, {'rev': rev, 'label': label or None, 'oversize': bool(row.get('oversize'))})
 
 
-# Main Lambda handler function
 def lambda_handler(event, context):
     try:
         request_context = event.get('requestContext') or {}
@@ -1130,32 +963,14 @@ def lambda_handler(event, context):
         caller_state = None
         document_owner = None
         if is_apigw_invocation:
-            try:
-                claims = request_context['authorizer']['jwt']['claims']
-                authenticated_user_id = claims['sub']
-                caller_state = str(claims.get('custom:state') or '').strip().upper()
-                document_owner = claims.get('cognito:username') or claims.get('username') or authenticated_user_id
-            except (KeyError, TypeError):
-                return {
-                    'statusCode': 401,
-                    'headers': {'Access-Control-Allow-Origin': '*'},
-                    'body': json.dumps({'error': 'Unauthorized: missing JWT claims'})
-                }
+            caller = caller_from_event(event)
+            if caller is None:
+                return unauthorized_response()
+            authenticated_user_id, document_owner, claims, event = caller
+            caller_state = effective_state_code(claims.get('custom:state'))
 
-            if isinstance(event.get('body'), str):
-                try:
-                    body_data = json.loads(event['body'])
-                except json.JSONDecodeError:
-                    body_data = {}
-            else:
-                body_data = dict(event.get('body') or {})
-            body_data['user_id'] = authenticated_user_id
-            event = {**event, 'body': body_data}
-
-        # Parse and validate request using Pydantic
         request = parse_lambda_event_body(event, DraftOperationRequest)
 
-        # Extract validated fields
         operation = request.operation
         user_id = authenticated_user_id if is_apigw_invocation else request.user_id
         session_id = request.session_id
@@ -1169,12 +984,11 @@ def lambda_handler(event, context):
         status = request.status
         additional_info = request.additional_info
         uploaded_files = request.uploaded_files
-        document_keys = _own_document_keys(request.document_keys, document_owner or user_id)
+        document_keys = own_document_keys(request.document_keys, document_owner or user_id)
         expected_rev = request.expected_rev
         last_write_source = request.last_write_source
         reached_step = request.reached_step
 
-        # Route to appropriate operation handler
         if operation == 'add_draft':
             new_title = title or f"Draft on {_now_iso()}"
             result = add_draft(session_id, user_id, sections, new_title, document_identifier, project_basics, questionnaire, last_modified, status, additional_info, uploaded_files, last_write_source, reached_step, section_order, document_keys)
@@ -1225,53 +1039,21 @@ def lambda_handler(event, context):
         elif operation == 'create_draft_version':
             return create_draft_version(session_id, user_id, request.label)
         elif operation == 'list_drafts_by_user_id':
-            # Convert undefined to None for document_identifier
-            doc_id = None if document_identifier == 'undefined' else document_identifier
-            return list_drafts_by_user_id(user_id, document_identifier=doc_id)
+            return list_drafts_by_user_id(user_id, document_identifier=document_identifier)
         elif operation == 'list_all_drafts_by_user_id':
-            # Convert undefined to None for document_identifier
-            doc_id = None if document_identifier == 'undefined' else document_identifier
-            return list_drafts_by_user_id(user_id, document_identifier=doc_id, limit=100)
+            return list_drafts_by_user_id(user_id, document_identifier=document_identifier, limit=100)
         elif operation == 'delete_draft':
             return delete_draft(session_id, user_id)
-        elif operation == 'delete_user_drafts':
-            return delete_user_drafts(user_id)
         else:
-            return {
-                'statusCode': 400,
-                'headers': {'Access-Control-Allow-Origin': '*'},
-                'body': json.dumps(f'Operation not found/allowed! Operation Sent: {operation}')
-            }
+            return json_response(400, {'error': f'Operation not found/allowed! Operation Sent: {operation}'})
     except ValidationError as e:
-        # A model-level validator reports loc=(), and an unguarded err['loc'][0] made that a 500.
+        # A model-level validator reports loc=().
         error_messages = [
             f"{err['loc'][0] if err.get('loc') else 'request'}: {err['msg']}" for err in e.errors()
         ]
-        return {
-            'statusCode': 400,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'body': json.dumps({
-                'error': 'Validation error',
-                'details': error_messages
-            })
-        }
+        return json_response(400, {'error': 'Validation error', 'details': error_messages})
     except ValueError as e:
-        # Handle custom validation errors
-        return {
-            'statusCode': 400,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'body': json.dumps({'error': str(e)})
-        }
-    except json.JSONDecodeError:
-        return {
-            'statusCode': 400,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'body': json.dumps('Invalid JSON in request body')
-        }
+        return json_response(400, {'error': str(e)})
     except Exception as e:
         print(f"Unexpected error: {str(e)}")
-        return {
-            'statusCode': 500,
-            'headers': {'Access-Control-Allow-Origin': '*'},
-            'body': json.dumps('An unexpected error occurred')
-        }
+        return json_response(500, {'error': 'An unexpected error occurred'})

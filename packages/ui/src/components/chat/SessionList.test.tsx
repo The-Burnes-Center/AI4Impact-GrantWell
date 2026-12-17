@@ -4,6 +4,8 @@ import { json, stubFetch } from "../../test/fetch-routes";
 import { renderApp } from "../../test/render";
 import { NotificationProvider } from "../notifications/NotificationManager";
 import SessionList from "./SessionList";
+import { stubMatchMedia } from "../../test/stub-match-media";
+import { CARD_LIST_QUERY } from "../../hooks/use-media-query";
 
 const sessions = Array.from({ length: 25 }, (_, i) => ({
   session_id: `s${i}`,
@@ -15,7 +17,7 @@ function renderList() {
   stubFetch({ "POST /user-session": json(sessions) });
   return renderApp(
     <NotificationProvider>
-      <SessionList toolsOpen={false} documentIdentifier={null} />
+      <SessionList documentIdentifier={null} />
     </NotificationProvider>
   );
 }
@@ -55,10 +57,10 @@ describe("SessionList", () => {
   });
 
   it("offers New chat in the empty list, as in the page header", async () => {
-    stubFetch({ "POST /user-session": json([]), "GET /s3-nofo-bucket-data": json({ nofoData: [] }) });
+    stubFetch({ "POST /user-session": json([]), "GET /s3-nofo-bucket-data": json({ nofoData: [] }), "GET /user-profile/recently-viewed": json({ items: [] }) });
     const { user } = renderApp(
       <NotificationProvider>
-        <SessionList toolsOpen={false} documentIdentifier={null} />
+        <SessionList documentIdentifier={null} />
       </NotificationProvider>
     );
     const empty = (await screen.findByText("No chats", { selector: "p" })).closest("td")!;
@@ -70,7 +72,7 @@ describe("SessionList", () => {
     stubFetch({ "POST /user-session": json([{ session_id: "a", title: "Chat A", time_stamp: "2026-11-23 22:56:12.123456" }]) });
     renderApp(
       <NotificationProvider>
-        <SessionList toolsOpen={false} documentIdentifier={null} />
+        <SessionList documentIdentifier={null} />
       </NotificationProvider>
     );
     const row = (await screen.findByText("Chat A")).closest("tr")!;
@@ -90,7 +92,7 @@ describe("SessionList", () => {
 
 describe("SessionList on a phone", () => {
   it("lists chats as cards with a linked title, its time and a select box, sorted from Sort by", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 767px)" }));
+    stubMatchMedia((query) => query === CARD_LIST_QUERY);
     try {
       const { user } = renderList();
       const list = await screen.findByRole("list", { name: "Chats" });

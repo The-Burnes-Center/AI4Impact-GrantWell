@@ -4,6 +4,7 @@ import Button from "../ui/Button";
 import Modal from "../common/Modal";
 import MfaSetupPanel from "./MfaSetupPanel";
 import { isMfaPromptSnoozed, snoozeMfaPrompt } from "../../common/mfa-snooze";
+import { isTotpEnrolled } from "../../common/mfa";
 import { MFA_DEADLINE, MFA_DEADLINE_ISO } from "../../common/instance";
 import {
   daysLeftText,
@@ -21,8 +22,8 @@ import "../../styles/totp.css";
  * dialog snoozes the prompt for 30 days. Enrolment stays available from the profile page
  * either way. On a deployment with an MFA deadline the prompt names the date and returns at
  * every sign-in instead; from the deadline, or on a pool that requires MFA, MfaGate takes over.
+ * onDone fires once: when the prompt decides not to show, or when it is closed.
  */
-/** onDone fires once: when the prompt decides not to show, or when it is closed. */
 export default function MfaPrompt({ onDone }: { onDone?: () => void }) {
   const [visible, setVisible] = useState(false);
   const [userId, setUserId] = useState("");
@@ -63,8 +64,7 @@ export default function MfaPrompt({ onDone }: { onDone?: () => void }) {
         if (phase === "none" && isMfaPromptSnoozed(sub)) return;
         if (phase === "before" && deadlinePromptSeen(sub, signedInAt)) return;
 
-        const pref = await fetchMFAPreference();
-        const enrolled = pref.enabled?.includes("TOTP") || pref.preferred === "TOTP";
+        const enrolled = isTotpEnrolled(await fetchMFAPreference());
         if (cancelled || enrolled) return;
 
         setUserId(sub);
@@ -168,7 +168,7 @@ export default function MfaPrompt({ onDone }: { onDone?: () => void }) {
           <Button ref={setUpButton} type="button" onClick={() => setExpanded(true)}>
             Set it up
           </Button>
-          <Button type="button" variant="ghost" onClick={dismiss}>
+          <Button type="button" variant="secondary" onClick={dismiss}>
             Not now
           </Button>
         </div>

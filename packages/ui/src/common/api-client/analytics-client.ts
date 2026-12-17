@@ -1,6 +1,5 @@
-import { Utils } from "../utils";
 import { AppConfig } from "../types/app";
-import { apiFetch } from "../session-ended";
+import { requestJson } from "./request";
 
 export type AnalyticsWindow = 7 | 30 | 90;
 
@@ -70,19 +69,11 @@ export class AnalyticsClient {
     windowDays: AnalyticsWindow,
     state?: string
   ): Promise<AnalyticsData> {
-    const token = await Utils.authenticate();
     const url = new URL(`${this.API}/admin/analytics`);
     url.searchParams.append("window", String(windowDays));
     if (state) {
       url.searchParams.append("state", state);
     }
-    const response = await apiFetch(url, {
-      method: "GET",
-      headers: { "Content-Type": "application/json", Authorization: token },
-    });
-    if (!response.ok) {
-      throw new Error(`Error: ${response.status}`);
-    }
-    return response.json();
+    return requestJson(url, { messageFrom: ["message", "error"] });
   }
 }

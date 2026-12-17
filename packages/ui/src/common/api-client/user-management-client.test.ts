@@ -8,7 +8,7 @@ const client = () => new UserManagementClient(testConfig);
 
 describe("UserManagementClient.listUsers", () => {
   it("sends the page size, token and trimmed query with the bearer token", async () => {
-    const net = stubFetch({ [USERS]: json({ users: [], nextPaginationToken: null, pageSize: 25 }) });
+    const net = stubFetch({ [USERS]: json({ users: [] }) });
     await client().listUsers({ limit: 25, paginationToken: "tok", query: "  ann " });
     const { url, headers } = net.to(USERS)[0];
     expect(Object.fromEntries(url.searchParams)).toEqual({ limit: "25", paginationToken: "tok", query: "ann" });

@@ -18,5 +18,3 @@ export function useInert<T extends HTMLElement = HTMLDivElement>(active: boolean
 
   return ref;
 }
-
-export default useInert;

@@ -1,4 +1,6 @@
-const KEY_PREFIX = "gw.mfaPromptSnoozedUntil.";
+import { STORAGE_PREFIXES } from "./storage-keys";
+
+const KEY_PREFIX = STORAGE_PREFIXES.mfaPromptSnoozedUntil;
 const SNOOZE_DAYS = 30;
 
 // Keyed per user so a shared browser does not silence the prompt for someone else.

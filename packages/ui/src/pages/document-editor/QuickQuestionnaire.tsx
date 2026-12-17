@@ -89,7 +89,7 @@ const QuickQuestionnaire: React.FC<QuickQuestionnaireProps> = ({
           return;
         }
 
-        const result = await apiClient.landingPage.getNOFOQuestions(selectedNofo);
+        const result = await apiClient.grants.getNOFOQuestions(selectedNofo);
         const fetched = result?.data?.questions;
         if (Array.isArray(fetched) && fetched.length > 0) {
           setQuestions(fetched);

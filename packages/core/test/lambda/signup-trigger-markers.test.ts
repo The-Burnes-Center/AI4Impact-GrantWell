@@ -6,14 +6,13 @@ import {
 } from "@aws-sdk/client-cognito-identity-provider";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { LOG_MARKERS } from "../../lib/monitoring/monitoring-stack";
+import { BOT_REJECTED as REJECTED, confirm as confirmEvent, loadSignupTrigger, signUp as signUpEvent, type TriggerHandler } from "./signup-trigger-events";
 
 const cognito = mockClient(CognitoIdentityProviderClient);
-const REJECTED = "Bot verification failed. Reload the page and try again.";
 
-let handler: (event: any) => Promise<any>;
+let handler: TriggerHandler;
 beforeAll(async () => {
-  vi.stubEnv("SUPPORTED_STATES", JSON.stringify([{ code: "MA", name: "Massachusetts" }]));
-  ({ handler } = await import("../../lib/authorization/signup-triggers/index.mjs"));
+  handler = await loadSignupTrigger({ SUPPORTED_STATES: JSON.stringify([{ code: "MA", name: "Massachusetts" }]) });
 });
 
 let errors: ReturnType<typeof vi.spyOn>;
@@ -24,12 +23,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-const signUp = (token = "tok", state = "MA") => ({
-  triggerSource: "PreSignUp_SignUp",
-  userPoolId: "pool",
-  userName: "sub-1",
-  request: { clientMetadata: { turnstileToken: token, state }, userContextData: { ipAddress: "203.0.113.9" } },
-});
+const signUp = (token = "tok", state = "MA") => signUpEvent({ turnstileToken: token, state }, "203.0.113.9");
 
 /** The first argument of every console.error call, i.e. the line the alarm's metric filter sees. */
 const loggedLines = () => errors.mock.calls.map(([line]) => String(line));
@@ -68,12 +62,7 @@ describe("Turnstile alarm markers", () => {
 });
 
 describe("account setup alarm markers", () => {
-  const confirm = (triggerSource: string) => ({
-    triggerSource,
-    userPoolId: "pool",
-    userName: "sub-1",
-    request: { clientMetadata: { state: "ma" }, userAttributes: {} },
-  });
+  const confirm = (triggerSource: string) => confirmEvent({ state: "ma" }, {}, triggerSource);
 
   it("saves the chosen state at confirmation", async () => {
     cognito.on(AdminUpdateUserAttributesCommand).resolves({});

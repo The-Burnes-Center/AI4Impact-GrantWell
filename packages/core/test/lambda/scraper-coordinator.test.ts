@@ -203,10 +203,10 @@ describe("grants.gov scraper coordinator", () => {
       expect(api).not.toHaveBeenCalled();
     });
 
-    it("runs for a Developer, a platform admin, and a single-state site's admin", async () => {
+    it("runs for a Developer, a moderator, and a single-state site's admin", async () => {
       vi.stubGlobal("fetch", grantsApi());
       expect((await run({ "custom:role": '["Developer"]' })).statusCode).toBe(200);
-      expect((await run({ "custom:role": '["PlatformAdmin"]' })).statusCode).toBe(200);
+      expect((await run({ "custom:role": '["Moderator"]' })).statusCode).toBe(200);
       expect((await run(stateAdmin, "MA")).statusCode).toBe(200);
     });
   });

@@ -13,46 +13,19 @@ import { marshall } from '@aws-sdk/util-dynamodb';
 import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
 import { randomUUID } from 'crypto';
 import {
+  jsonResponse,
   markdownToContentHtml,
   sanitizeContentHtml,
   recordEvent,
   touchLastActive,
   orderedSections,
+  effectiveStateCode,
+  redactEvent,
+  coverDraftData,
+  escapeHtml,
+  exportTitles,
+  fieldLabel,
 } from 'grantwell-shared';
-
-const SENSITIVE_HEADERS = new Set(['authorization', 'cookie', 'x-amz-security-token']);
-
-function redactEvent(event) {
-  const e = { ...event };
-  if (e.headers) {
-    e.headers = Object.fromEntries(
-      Object.entries(e.headers).map(([k, v]) =>
-        SENSITIVE_HEADERS.has(k.toLowerCase()) ? [k, '[REDACTED]'] : [k, v]
-      )
-    );
-  }
-  if (typeof e.body === 'string') e.body = `[${e.body.length} chars omitted]`;
-  else if (e.body) e.body = '[omitted]';
-  const claims = e.requestContext?.authorizer?.jwt?.claims;
-  if (claims) {
-    e.requestContext = {
-      ...e.requestContext,
-      authorizer: { jwt: { claims: { ...claims, email: '[REDACTED]' } } },
-    };
-  }
-  return e;
-}
-
-const CONTACT_FIELDS = new Set(['contactName', 'contactEmail', 'contact_name', 'contact_email']);
-
-/** Contact details go on the cover only when the request opts in. */
-function coverDraftData(draftData, includeContactDetails) {
-  if (includeContactDetails === true || !draftData.projectBasics) return draftData;
-  const projectBasics = Object.fromEntries(
-    Object.entries(draftData.projectBasics).filter(([key]) => !CONTACT_FIELDS.has(key))
-  );
-  return { ...draftData, projectBasics };
-}
 
 /**
  * Generate HTML content from draft data for PDF conversion.
@@ -66,73 +39,22 @@ function coverDraftData(draftData, includeContactDetails) {
  * @returns {string} HTML string ready for PDF conversion
  */
 function generateHtmlFromDraft(draftData) {
-  let title = draftData.title || 'Grant Application';
+  const { title, grantName } = exportTitles(draftData);
   const projectBasics = draftData.projectBasics || {};
   const sections = orderedSections(draftData);
   
-  // Clean title: remove slashes that might come from path-like structures
-  title = title.replace(/\//g, ' ').replace(/\s+/g, ' ').trim();
-  
-  // Extract grant name from draftData.grantName, or try to extract from title
-  // Title format is often "Application for [Grant Name]" or just use grantName if provided
-  let grantName = draftData.grantName;
-  if (!grantName && title) {
-    // Try to extract grant name from title if it follows "Application for [Grant Name]" pattern
-    const match = title.match(/Application for (.+)/i);
-    if (match) {
-      grantName = match[1].trim();
-    } else {
-      // If title doesn't match pattern, use the title itself as grant name
-      grantName = title;
-    }
-  }
-  // Fallback to generic grant application if no grant name found
-  grantName = grantName || 'Grant Application';
-  
-  // Clean grant name: remove slashes and other path-like characters
-  // Replace forward slashes with spaces for better readability in PDF
-  grantName = grantName.replace(/\//g, ' ').replace(/\s+/g, ' ').trim();
-  
-  // Map database field names to human-readable labels
-  const fieldLabelMap = {
-    'projectName': 'Project Name',
-    'organizationName': 'Organization Name',
-    'requestedAmount': 'Requested Amount',
-    'location': 'Location',
-    'zipCode': 'Zip Code',
-    'contactName': 'Primary Contact Name',
-    'contactEmail': 'Contact Email',
-    // Handle snake_case variants
-    'project_name': 'Project Name',
-    'organization_name': 'Organization Name',
-    'requested_amount': 'Requested Amount',
-    'zip_code': 'Zip Code',
-    'contact_name': 'Primary Contact Name',
-    'contact_email': 'Contact Email',
-  };
-  
-  // Helper function to convert field name to human-readable label
-  const getFieldLabel = (fieldName) => {
-    return fieldLabelMap[fieldName] || fieldName
-      .replace(/([A-Z])/g, ' $1') // Add space before capital letters
-      .replace(/^./, str => str.toUpperCase()) // Capitalize first letter
-      .trim();
-  };
-  
-  // Build project basics HTML
   let projectBasicsHtml = '';
   if (Object.keys(projectBasics).length > 0) {
     projectBasicsHtml = '<div class="project-basics">';
     for (const [key, value] of Object.entries(projectBasics)) {
       if (value) {
-        const label = getFieldLabel(key);
+        const label = fieldLabel(key);
         projectBasicsHtml += `<p><strong>${escapeHtml(label)}:</strong> ${escapeHtml(value)}</p>`;
       }
     }
     projectBasicsHtml += '</div>';
   }
   
-  // Build table of contents
   let tocHtml = '';
   if (sections.length > 0) {
     tocHtml = '<div class="toc"><h2>Table of Contents</h2><ol>';
@@ -144,7 +66,6 @@ function generateHtmlFromDraft(draftData) {
     tocHtml += '</ol></div>';
   }
   
-  // Build sections HTML
   let sectionsHtml = '';
   let idx = 1;
   for (const { name: sectionName, content } of sections) {
@@ -157,9 +78,6 @@ function generateHtmlFromDraft(draftData) {
     idx++;
   }
   
-  // Complete HTML document with semantic structure for accessibility
-  // Using semantic HTML5 elements (header, main, footer, section) and proper heading hierarchy
-  // helps screen readers and assistive technologies navigate the document
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -310,23 +228,6 @@ function generateHtmlFromDraft(draftData) {
   return html;
 }
 
-/**
- * Escape HTML special characters to prevent XSS
- */
-function escapeHtml(text) {
-  if (typeof text !== 'string') {
-    text = String(text);
-  }
-  const map = {
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#039;'
-  };
-  return text.replace(/[&<>"']/g, m => map[m]);
-}
-
 const UNSAFE_CHROMIUM_ARGS = new Set(['--disable-web-security', '--allow-running-insecure-content']);
 const LOCAL_URL_RE = /^(data|about|blob):/i;
 
@@ -361,17 +262,12 @@ async function generatePdfBuffer(html) {
     console.log('Browser launched');
     const page = await openOfflinePage(browser);
     
-    // Set content and wait for it to load
     await page.setContent(html, {
       waitUntil: ['domcontentloaded', 'networkidle0', 'load'],
     });
     
-    // Scroll to ensure all content is rendered
     await page.evaluate('window.scrollTo(0, document.body.scrollHeight)');
     
-    // Generate PDF with accessibility features
-    // The HTML uses semantic structure (header, main, footer, sections, headings, ARIA roles)
-    // which Chromium preserves in the PDF structure for better accessibility
     const pdfBytes = await page.pdf({
       format: 'A4',
       printBackground: true,
@@ -395,29 +291,26 @@ async function generatePdfBuffer(html) {
 }
 
 /**
- * Lambda handler for PDF generation.
- * 
- * Expected event structure:
+ * Expected request body:
  * {
- *   "body": {
- *     "draftData": {
- *       "title": "...",
- *       "grantName": "Grant Name" (optional, will be extracted from title if not provided),
- *       "projectBasics": {...},
- *       "sections": {...},
- *       "sectionOrder": [{ "id": "...", "name": "..." }] (optional)
- *     },
- *     "includeContactDetails": true (optional; contact fields are left off the cover otherwise)
- *   }
+ *   "async": true (required; the PDF is rendered by a background invocation of this function),
+ *   "draftData": {
+ *     "title": "...",
+ *     "grantName": "Grant Name" (optional, will be extracted from title if not provided),
+ *     "projectBasics": {...},
+ *     "sections": {...},
+ *     "sectionOrder": [{ "id": "...", "name": "..." }] (optional)
+ *   },
+ *   "includeContactDetails": true (optional; contact fields are left off the cover otherwise)
  * }
+ * Chromium runs do not fit API Gateway's 30s integration timeout, hence the background job.
  */
-/** Async export: Chromium runs do not fit API Gateway's 30s integration timeout. */
 const s3Client = new S3Client({ region: process.env.AWS_REGION || 'us-east-1' });
 const dynamoClient = new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1' });
 const lambdaClient = new LambdaClient({ region: process.env.AWS_REGION || 'us-east-1' });
 
 const EXPORTS_BUCKET = process.env.EXPORTS_BUCKET;
-const EXPORT_JOBS_TABLE_NAME = process.env.EXPORT_JOBS_TABLE_NAME;
+const EXPORT_JOBS_TABLE_NAME = process.env.DRAFT_GENERATION_JOBS_TABLE_NAME || process.env.EXPORT_JOBS_TABLE_NAME;
 /** Matches the exports bucket lifecycle, so a row never outlives its object. */
 const JOB_TTL_SECONDS = 24 * 60 * 60;
 
@@ -467,18 +360,10 @@ async function updateExportJob(jobId, status, extra = {}) {
 async function startExportJob(event, draftData) {
   const claims = event?.requestContext?.authorizer?.jwt?.claims || {};
   if (!claims.sub) {
-    return {
-      statusCode: 401,
-      headers: { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ error: 'Unauthorized' }),
-    };
+    return jsonResponse(401, { error: 'Unauthorized' });
   }
   if (!EXPORTS_BUCKET || !EXPORT_JOBS_TABLE_NAME) {
-    return {
-      statusCode: 500,
-      headers: { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ error: 'Async export is not configured' }),
-    };
+    return jsonResponse(500, { error: 'Async export is not configured' });
   }
 
   const jobId = randomUUID();
@@ -503,16 +388,7 @@ async function startExportJob(event, draftData) {
   );
 
   console.log(`Export job ${jobId} started for user ${claims.sub}`);
-  return {
-    statusCode: 202,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Headers': 'Content-Type',
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ jobId, status: 'in_progress' }),
-  };
+  return jsonResponse(202, { jobId, status: 'in_progress' });
 }
 
 async function runExportWorker({ jobId, userId, claims, draftData }) {
@@ -547,7 +423,7 @@ async function runExportWorker({ jobId, userId, claims, draftData }) {
 async function recordExportAnalytics(claims, draftData) {
   if (!claims?.sub) return;
   try {
-    const state = String(claims['custom:state'] || '').trim().toUpperCase();
+    const state = effectiveStateCode(claims['custom:state']);
     await recordEvent({
       eventType: 'draft_downloaded',
       userId: claims.sub,
@@ -569,7 +445,6 @@ export const handler = async (event) => {
   try {
     console.log('Event received:', JSON.stringify(redactEvent(event)));
 
-    // Parse request body
     let body;
     if (typeof event.body === 'string') {
       body = JSON.parse(event.body);
@@ -580,97 +455,22 @@ export const handler = async (event) => {
     const draftData = coverDraftData(body.draftData || {}, body.includeContactDetails);
     
     if (!draftData || Object.keys(draftData).length === 0) {
-      return {
-        statusCode: 400,
-        headers: {
-          'Access-Control-Allow-Origin': '*',
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          error: 'draftData is required'
-        })
-      };
+      return jsonResponse(400, { error: 'draftData is required' });
     }
     
-    // Validate required fields
     if (!draftData.sections || Object.keys(draftData.sections).length === 0) {
-      return {
-        statusCode: 400,
-        headers: {
-          'Access-Control-Allow-Origin': '*',
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          error: 'draftData.sections is required'
-        })
-      };
+      return jsonResponse(400, { error: 'draftData.sections is required' });
     }
 
-    if (body.async === true) {
-      return await startExportJob(event, draftData);
+    if (body.async !== true) {
+      return jsonResponse(400, { error: 'PDF exports run as background jobs: send async: true' });
     }
-
-    // Generate HTML from draft data
-    console.log('Generating HTML from draft data');
-    const htmlContent = generateHtmlFromDraft(draftData);
-    
-    // Generate PDF
-    console.log('Generating PDF from HTML');
-    const pdfBuffer = await generatePdfBuffer(htmlContent);
-    
-    // Return PDF as base64 encoded string
-    const pdfBase64 = pdfBuffer.toString('base64');
-    
-    console.log(`PDF generated successfully, size: ${pdfBuffer.length} bytes, base64 length: ${pdfBase64.length}`);
-
-    // Successful export = a download. Best-effort tracking; never blocks the response.
-    const claims = event?.requestContext?.authorizer?.jwt?.claims || {};
-    if (claims.sub) {
-      const state = String(claims["custom:state"] || "").trim().toUpperCase();
-      await recordEvent({
-        eventType: "draft_downloaded",
-        userId: claims.sub,
-        state,
-        nofoName: draftData.documentIdentifier || draftData.document_identifier || "",
-      });
-      await touchLastActive(claims.sub, state);
-    }
-
-
-    // API Gateway HTTP API v2 response format
-    // Note: isBase64Encoded must be true for binary content
-    // API Gateway will automatically decode the base64 body before sending to client
-    const response = {
-      statusCode: 200,
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': 'Content-Type',
-        'Access-Control-Allow-Methods': 'POST, OPTIONS',
-        'Content-Type': 'application/pdf',
-        'Content-Disposition': 'attachment; filename="grant-application.pdf"'
-      },
-      body: pdfBase64,
-      isBase64Encoded: true
-    };
-    
-    console.log('Returning response with statusCode:', response.statusCode, 'body length:', response.body.length);
-    return response;
-    
+    return await startExportJob(event, draftData);
   } catch (error) {
     console.error('Error generating PDF:', error);
     console.error('Stack trace:', error.stack);
     
-    return {
-      statusCode: 500,
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        error: 'Failed to generate PDF',
-        message: error.message
-      })
-    };
+    return jsonResponse(500, { error: 'Failed to generate PDF', message: error.message });
   }
 };
 

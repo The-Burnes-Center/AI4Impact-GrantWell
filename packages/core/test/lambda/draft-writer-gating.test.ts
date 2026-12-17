@@ -29,7 +29,7 @@ beforeAll(async () => {
   vi.stubEnv("DRAFT_GENERATION_STATE_MACHINE_ARN", "arn:aws:states:us-east-1:111111111111:stateMachine:draft");
   vi.stubEnv("SONNET_MODEL_ID", "sonnet-1");
   vi.stubEnv("MATCH_MODEL_ID", "haiku-1");
-  ({ handler: start } = await import("../../lib/chatbot-api/gateway/api-routes/draft-generation/index.mjs"));
+  ({ handler: start } = await import("../../lib/chatbot-api/functions/draft-generation-api/index.mjs"));
   ({ handler: generateSection } = await import("../../lib/chatbot-api/functions/draft-pipeline/generate-section/index.mjs"));
   ({ handler: assemble } = await import("../../lib/chatbot-api/functions/draft-pipeline/assemble/index.mjs"));
   match = await import("../../lib/chatbot-api/functions/draft-pipeline/generate-section/material-match.mjs");
@@ -60,11 +60,11 @@ beforeEach(() => {
 });
 
 const SECTIONS = [
-  { id: "abstract", item: "Abstract", description: "Summarize the project.", index: 0 },
-  { id: "need", item: "Statement of Need", description: "Describe the need.", index: 1 },
-  { id: "budget", item: "Budget Narrative", description: "Justify each cost.", index: 2 },
+  { id: "abstract", name: "Abstract", description: "Summarize the project.", index: 0 },
+  { id: "need", name: "Statement of Need", description: "Describe the need.", index: 1 },
+  { id: "budget", name: "Budget Narrative", description: "Justify each cost.", index: 2 },
 ];
-const OUTLINE = SECTIONS.map((s) => ({ id: s.id, name: s.item }));
+const OUTLINE = SECTIONS.map((s) => ({ id: s.id, name: s.name }));
 
 const verdict = (id: string, fields: object = {}) => ({ id, summary: false, material: true, sources: [], missing: "", ...fields });
 
@@ -118,12 +118,24 @@ describe("which sections have material", () => {
     expect(sent).toContain('<field name="Project name">(empty)</field>');
 
     const saved = updates("jobs").at(-1)!;
+    expect(saved.ExpressionAttributeNames!["#sn"]).toBe("sectionNames");
+    expect(saved.ExpressionAttributeValues![":sn"]).toEqual({ L: [{ S: "Abstract" }, { S: "Statement of Need" }, { S: "Budget Narrative" }] });
     expect(saved.ExpressionAttributeValues![":si"]).toEqual({ L: [{ S: "abstract" }, { S: "need" }, { S: "budget" }] });
     expect(saved.ExpressionAttributeValues![":ts"]).toEqual({ N: "2" });
     expect(saved.ExpressionAttributeValues![":sk"].M).toEqual({
       budget: { S: "Not drafted: answer question 2 or add your budget to Additional information" },
     });
     expect(saved.ExpressionAttributeValues![":ss"]).toEqual({ L: [{ S: "abstract" }] });
+  });
+
+  it("plans sections from an execution started before items carried a name", async () => {
+    bedrock.on(InvokeModelCommand).rejects(Object.assign(new Error("slow down"), { name: "ThrottlingException" }));
+    const old = SECTIONS.map(({ name, ...rest }) => ({ ...rest, item: name }));
+    const out = await plan({ sections: old, warmSections: old.slice(0, 1), remainingSections: old.slice(1) });
+    expect(out.summarySections.map((s: any) => s.id)).toEqual(["abstract"]);
+    expect(updates("jobs").at(-1)!.ExpressionAttributeValues![":sn"]).toEqual({
+      L: [{ S: "Abstract" }, { S: "Statement of Need" }, { S: "Budget Narrative" }],
+    });
   });
 
   it("does not write a summary when no other section has material", async () => {
@@ -174,7 +186,7 @@ describe("which sections have material", () => {
 
   it("escapes quotes in attribute values, so a file name can't close its tag", () => {
     const body = match.matchRequest({
-      sections: [{ id: 'need"x', item: "Need", description: "" }],
+      sections: [{ id: 'need"x', name: "Need", description: "" }],
       questions: [],
       projectBasics: {},
       additionalInfo: "",
@@ -260,7 +272,6 @@ describe("writing a section", () => {
       userId: "user-1",
       sessionId: "s1",
       totalSections: 3,
-      sectionNames: SECTIONS.map((s) => s.item),
       outline: OUTLINE,
       ...fields,
     });

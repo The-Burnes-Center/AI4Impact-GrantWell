@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { useApiClient } from "../../hooks/use-api-client";
-import { useDraftsClient } from "../../hooks/use-drafts-client";
 import { useDraftSave } from "../../hooks/use-draft-save";
 import { applicationPath, useFindApplications, useStartDraft, type ExistingApplication } from "../../hooks/use-start-draft";
 import {
@@ -12,24 +11,25 @@ import {
   readDraftCache,
   sweepLegacyDraftCache,
 } from "../../common/helpers/document-editor-utils";
-import UnifiedNavigation from "../../components/navigation/UnifiedNavigation";
+import { useRegisterNavigation } from "../../components/navigation/navigation-context";
 import ProjectBasics from "./ProjectBasics";
 import QuickQuestionnaire from "./QuickQuestionnaire";
 import SectionEditor from "./SectionsEditor";
 import ReviewApplication from "./ReviewApplication";
 import UploadDocuments from "./UploadDocuments";
 import WelcomeModal from "./components/WelcomeModal";
-import GrantPickerModal, { type PickedGrant } from "../../components/common/GrantPickerModal";
+import GrantPickerModal from "../../components/common/GrantPickerModal";
 import ExistingApplicationDialog from "../../components/document-editor/ExistingApplicationDialog";
 import { addToRecentlyViewed } from "../../common/helpers/recently-viewed-nofos";
+import type { GrantOption } from "../../common/types/nofo";
 import ProgressStepper from "../../components/document-editor/ProgressStepper";
 import { LiveStatus } from "../../components/common/LiveStatus";
 import PageMessage from "../../components/common/PageMessage";
 import GrantHeader from "../../components/common/GrantHeader";
-import { getCurrentUser } from "aws-amplify/auth";
 import type { DocumentDraft } from "../../common/api-client/drafts-client";
 import type { DocumentData } from "../../common/types/document";
 import { usePageTitle, useTitleDetail } from "../../common/page-title";
+import { grantParam } from "../../common/grant-pdf";
 import "../../styles/document-editor.css";
 
 const ERROR_MESSAGES = {
@@ -40,8 +40,7 @@ const ERROR_MESSAGES = {
 
 const FIRST_SECTION_STEP_INDEX = stepToIndex("sectionEditor");
 
-/** Custom hook: loads the document via DraftsClient */
-const useDocumentStorage = (nofoId: string | null) => {
+const useLoadedDraft = (nofoId: string | null) => {
   const [documentData, setDocumentData] = useState<DocumentData | null>(null);
   const [loadedDraft, setLoadedDraft] = useState<DocumentDraft | null | undefined>(undefined);
   const [isLoading, setIsLoading] = useState(false);
@@ -50,7 +49,7 @@ const useDocumentStorage = (nofoId: string | null) => {
   const [notFound, setNotFound] = useState(false);
   const { sessionId } = useParams();
   const [searchParams] = useSearchParams();
-  const draftsClient = useDraftsClient();
+  const draftsClient = useApiClient().drafts;
   const nofoIdRef = useRef(nofoId);
   nofoIdRef.current = nofoId;
   const openedStepRef = useRef(searchParams.get("step"));
@@ -63,44 +62,33 @@ const useDocumentStorage = (nofoId: string | null) => {
     setLoadingMessage("Loading application...");
 
     try {
-      const username = (await getCurrentUser()).username;
-      if (username) {
-        // Rows are created before the editor opens, so only a failed read is worth polling for.
-        let draft: DocumentDraft | null;
-        try {
-          draft = await draftsClient.getDraft({ sessionId, userId: username });
-        } catch {
-          draft = await draftsClient.waitForDraft({
-            sessionId,
-            userId: username,
-            onProgress: (message: string, attempt: number) => {
-              setLoadingMessage(message);
-              if (attempt === 15) setLoadingMessage("Draft generation is taking longer than expected. Please wait...");
-              if (attempt === 30) setLoadingMessage("Draft generation is still in progress. This may take up to 2 minutes...");
-            },
-          });
-        }
+      // Rows are created before the editor opens, so only a failed read is worth polling for.
+      let draft: DocumentDraft | null;
+      try {
+        draft = await draftsClient.getDraft({ sessionId });
+      } catch {
+        draft = await draftsClient.waitForDraft({ sessionId, onProgress: setLoadingMessage });
+      }
 
-        const openedStep = openedStepRef.current;
-        if (!draft && openedStep && stepToIndex(openedStep) > 0) {
-          setLoadedDraft(null);
-          setNotFound(true);
-        } else if (draft) {
-          // Cache wins: it holds edits whose save was still pending at exit.
-          const cachedSections = readDraftCache<Record<string, string>>(sessionId, "sections");
-          setDocumentData({
-            id: draft.sessionId,
-            nofoId: draft.documentIdentifier,
-            sections: { ...(draft.sections || {}), ...(cachedSections || {}) },
-            projectBasics: draft.projectBasics,
-            questionnaire: draft.questionnaire,
-            lastModified: draft.lastModified || new Date().toISOString(),
-          });
-          setLoadedDraft(draft);
-        } else {
-          setDocumentData({ id: sessionId, nofoId: nofoIdRef.current ?? "", sections: {}, lastModified: new Date().toISOString() });
-          setLoadedDraft(null);
-        }
+      const openedStep = openedStepRef.current;
+      if (!draft && openedStep && stepToIndex(openedStep) > 0) {
+        setLoadedDraft(null);
+        setNotFound(true);
+      } else if (draft) {
+        // Cache wins: it holds edits whose save was still pending at exit.
+        const cachedSections = readDraftCache<Record<string, string>>(sessionId, "sections");
+        setDocumentData({
+          id: draft.sessionId,
+          nofoId: draft.documentIdentifier,
+          sections: { ...(draft.sections || {}), ...(cachedSections || {}) },
+          projectBasics: draft.projectBasics,
+          questionnaire: draft.questionnaire,
+          lastModified: draft.lastModified || new Date().toISOString(),
+        });
+        setLoadedDraft(draft);
+      } else {
+        setDocumentData({ id: sessionId, nofoId: nofoIdRef.current ?? "", sections: {}, lastModified: new Date().toISOString() });
+        setLoadedDraft(null);
       }
     } catch (err) {
       console.error("Failed to load document:", err);
@@ -115,7 +103,7 @@ const useDocumentStorage = (nofoId: string | null) => {
   return { documentData, setDocumentData, loadedDraft, isLoading, loadingMessage, error, setError, notFound };
 };
 
-const DocumentEditor: React.FC = () => {
+const DocumentEditorPage: React.FC = () => {
   const [currentStep, setCurrentStep] = useState("projectBasics");
   const [selectedNofo, setSelectedNofo] = useState<string | null>(null);
   const [nofoName, setNofoName] = useState("");
@@ -135,12 +123,12 @@ const DocumentEditor: React.FC = () => {
   const [searchParams] = useSearchParams();
 
   const apiClient = useApiClient();
-  const draftsClient = useDraftsClient();
+  const draftsClient = apiClient.drafts;
   const startDraft = useStartDraft();
   const findApplications = useFindApplications();
 
   const { documentData, setDocumentData, loadedDraft, isLoading, loadingMessage, error, setError, notFound } =
-    useDocumentStorage(selectedNofo);
+    useLoadedDraft(selectedNofo);
 
   const draftSave = useDraftSave({
     sessionId,
@@ -191,9 +179,8 @@ const DocumentEditor: React.FC = () => {
 
   useEffect(() => { sweepLegacyDraftCache(); }, []);
 
-  // Extract NOFO and step from URL
   useEffect(() => {
-    const nofo = searchParams.get("grant") ?? searchParams.get("folder") ?? searchParams.get("nofo");
+    const nofo = grantParam(searchParams);
     const stepFromUrl = searchParams.get("step");
     if (nofo) setSelectedNofo(decodeURIComponent(nofo));
     if (stepFromUrl && EDITOR_STEPS.some((s) => s.id === stepFromUrl)) {
@@ -255,7 +242,6 @@ const DocumentEditor: React.FC = () => {
     void draftsClient.markStepReached({ sessionId, step }).catch((): void => undefined);
   }, [sessionId, draftsClient]);
 
-  // Show welcome modal only for new sessions
   useEffect(() => {
     if (!isLoading && !sessionId && !searchParams.get("step")) {
       setWelcomeModalOpen(true);
@@ -264,11 +250,10 @@ const DocumentEditor: React.FC = () => {
     }
   }, [isLoading, sessionId, searchParams]);
 
-  // Fetch NOFO name
   useEffect(() => {
     if (!selectedNofo) return;
     setIsNofoLoading(true);
-    apiClient.landingPage
+    apiClient.grants
       .getNOFOSummary(selectedNofo, { forApplication: true })
       .then((result) => setNofoName(result?.data?.GrantName || selectedNofo))
       .catch(() => setNofoName(selectedNofo))
@@ -307,10 +292,10 @@ const DocumentEditor: React.FC = () => {
     setExisting(null);
   }, [sessionId]);
 
-  const handleGrantPicked = useCallback(async (grant: PickedGrant) => {
-    addToRecentlyViewed(grant);
+  const handleGrantPicked = useCallback(async (grant: GrantOption) => {
+    addToRecentlyViewed(apiClient.userProfile, grant);
     await startNewDocument(grant.value);
-  }, [startNewDocument]);
+  }, [startNewDocument, apiClient]);
 
   const navigateToSectionEditor = useCallback((jobId: string) => {
     setActiveJobId(jobId);
@@ -418,6 +403,11 @@ const DocumentEditor: React.FC = () => {
     };
   }, [welcomeModalOpen, grantPickerOpen, existing, error]);
 
+  useRegisterNavigation(
+    notFound || error
+      ? {}
+      : { documentIdentifier: selectedNofo ?? undefined, currentStep, furthestStepIndex, onNavigate: navigateToStep }
+  );
   usePageTitle(notFound ? "Application not found" : null);
   useTitleDetail(nofoName ? nofoName.replace(/\/+$/, "") : null);
 
@@ -446,8 +436,6 @@ const DocumentEditor: React.FC = () => {
 
   return (
     <div ref={rootRef} className="document-editor-root" style={{ display: "flex", alignItems: "stretch", flex: "1 0 auto", width: "100%", margin: 0, padding: 0 }}>
-      <UnifiedNavigation documentIdentifier={selectedNofo} currentStep={currentStep} furthestStepIndex={furthestStepIndex} onNavigate={navigateToStep} />
-
       <div className="document-content" style={{ flex: 1, display: "flex", flexDirection: "column", margin: 0, padding: 0 }}>
         {!welcomeModalOpen && !grantPickerOpen && !existing && (
           <>
@@ -538,4 +526,4 @@ const DocumentEditor: React.FC = () => {
   );
 };
 
-export default DocumentEditor;
+export default DocumentEditorPage;

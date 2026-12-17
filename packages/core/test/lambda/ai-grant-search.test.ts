@@ -25,7 +25,7 @@ beforeAll(() => {
   vi.stubEnv("TITAN_MODEL_ID", TITAN_PROFILE);
   vi.stubEnv("FEATURE_ROLLOUT_TABLE_NAME", "rollouts");
   vi.stubEnv("NOFO_METADATA_TABLE_NAME", "nofos");
-  vi.stubEnv("SEARCH_INDEX_BUCKET", "grant-artifacts");
+  vi.stubEnv("ARTIFACTS_BUCKET", "grant-artifacts");
   vi.stubEnv("ANALYTICS_TABLE_NAME", "analytics");
   vi.stubEnv("SUPPORTED_STATES", JSON.stringify([{ code: "MA", name: "Massachusetts" }, { code: "NY", name: "New York" }, { code: "NC", name: "North Carolina" }]));
 });
@@ -83,6 +83,20 @@ describe("AI grant search", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0].args[0].input.modelId).toBe(TITAN_PROFILE);
     expect(JSON.parse(calls[0].args[0].input.body as string)).toEqual({ inputText: "bridge repair", dimensions: 1024, normalize: true });
+  });
+
+  it("reads the index bucket from SEARCH_INDEX_BUCKET on a function still configured with the old name", async () => {
+    publish([{ name: "Bridge Repair Program", topic: 1 }]);
+    vi.stubEnv("ARTIFACTS_BUCKET", "");
+    vi.stubEnv("SEARCH_INDEX_BUCKET", "grant-artifacts");
+    try {
+      await freshHandler();
+      await search({ query: "bridge repair" });
+      expect(s3.commandCalls(GetObjectCommand).map((c) => c.args[0].input.Bucket)).toContain("grant-artifacts");
+    } finally {
+      vi.stubEnv("ARTIFACTS_BUCKET", "grant-artifacts");
+      vi.stubEnv("SEARCH_INDEX_BUCKET", "");
+    }
   });
 
   it("answers in today's response shape", async () => {
@@ -229,6 +243,14 @@ describe("AI grant search", () => {
     expect(names(await search({ query: "mother" }))).not.toContain("Misc Fund");
   });
 
+  it("ignores query stop words that are not category names", async () => {
+    metadata({ nofo_name: "Shelter Fund", category: "Housing" });
+    await freshHandler();
+    expect(JSON.parse((await search({ query: "looking housing" })).body).results).toContainEqual(
+      expect.objectContaining({ name: "Shelter Fund", source: "category", reason: "In category: Housing" }),
+    );
+  });
+
   it("escapes regex characters in name matching", async () => {
     expect((await search({ query: "c++ (training" })).statusCode).toBe(200);
   });
@@ -283,14 +305,20 @@ describe("AI grant search", () => {
 
     it.each([
       ["a developer", { "custom:role": '["Developer"]', "custom:state": "MA" }],
-      ["a platform admin", { "custom:role": '["PlatformAdmin"]' }],
-      ["a legacy stateless admin", { "custom:role": '["Admin"]' }],
+      ["a moderator", { "custom:role": '["Moderator"]' }],
     ])("shows %s every grant", async (_label, extra) => {
       await stateFixture();
       const res = await search({ query: "bridge repair transportation" }, { email: "ana@example.org", sub: "u1", ...extra });
       expect(names(res).sort()).toEqual([
         "Bridge Repair NY", "Bridge Repair Program", "Coastal Resilience MA", "Coastal Resilience NY", "Highway Safety NY", "Orphan Grant",
       ]);
+    });
+
+    it("scopes an Admin with no state like a regular user", async () => {
+      await stateFixture();
+      const res = await search({ query: "bridge repair transportation" }, { email: "ana@example.org", sub: "u1", "custom:role": '["Admin"]' });
+      expect(names(res)).not.toContain("Coastal Resilience MA");
+      expect(names(res)).not.toContain("Bridge Repair NY");
     });
 
     it("hides a grant held for review or being processed from regular users", async () => {

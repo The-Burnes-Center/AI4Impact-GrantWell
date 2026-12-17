@@ -1,13 +1,6 @@
-/**
- * This module defines the ClaudeModel class, which interacts with the Bedrock Runtime API to generate AI responses.
- * It supports assembling chat history, parsing response chunks, and invoking the model for both streamed and non-streamed responses.
- */
+/** Streams one chat answer from Bedrock and reads it into text, citations and the stop reason. */
 
-import {
-  BedrockRuntimeClient,
-  InvokeModelWithResponseStreamCommand,
-  InvokeModelCommand
-} from "@aws-sdk/client-bedrock-runtime";
+import { BedrockRuntimeClient, InvokeModelWithResponseStreamCommand } from "@aws-sdk/client-bedrock-runtime";
 
 // Sonnet 5.5 rejects thinking "disabled"; between_tools is its lowest setting. With
 // between_tools the effort must not change within a conversation, so every request uses it.
@@ -21,23 +14,6 @@ export default class ClaudeModel {
       region: process.env.AWS_REGION || 'us-east-1',
     });
     this.modelId = process.env.SONNET_MODEL_ID;
-  }
-
-  /**
-   * Assembles the chat history into the required format for the model.
-   * 
-   * @param {Array} hist - The chat history.
-   * @param {string} prompt - The user prompt.
-   * @returns {Array} - The assembled history.
-   */
-  assembleHistory(hist, prompt) {
-    var history = [];
-    hist.forEach((element) => {
-      history.push({ "role": "user", "content": [{ "type": "text", "text": element.user }] });
-      history.push({ "role": "assistant", "content": [{ "type": "text", "text": element.chatbot }] });
-    });
-    history.push({ "role": "user", "content": [{ "type": "text", "text": prompt }] });
-    return history;
   }
 
   /**
@@ -157,43 +133,5 @@ export default class ClaudeModel {
     const command = new InvokeModelWithResponseStreamCommand({ body: JSON.stringify(payload), contentType: 'application/json', modelId: this.modelId });
     const apiResponse = await this.client.send(command);
     return apiResponse.body;
-  }
-
-  /**
-   * Invokes the model with a payload and returns a non-streamed response.
-   * 
-   * @param {string} system - The system prompt.
-   * @param {Array} history - The chat history.
-   * @param {string} message - The user message.
-   * @returns {string} - The model response.
-   */
-  async getResponse(system, history, message) {
-    const hist = this.assembleHistory(history, message);
-    const payload = {
-      "anthropic_version": "bedrock-2023-05-31",
-      "system": system,
-      "max_tokens": 8192,
-      "messages": hist,
-      "thinking": THINKING,
-      "output_config": OUTPUT_CONFIG,
-    };
-
-    try {
-      const command = new InvokeModelCommand({
-        contentType: "application/json",
-        body: JSON.stringify(payload),
-        modelId: this.modelId,
-      });
-      const apiResponse = await this.client.send(command);
-      const body = JSON.parse(new TextDecoder().decode(apiResponse.body));
-      console.log(JSON.stringify(body));
-      if (body.stop_reason == "refusal") {
-        console.warn(`Model refused the request (category: ${body.stop_details?.category ?? "none"})`);
-        return;
-      }
-      return body.content.filter((b) => b.type == "text").map((b) => b.text).join("");
-    } catch (e) {
-      console.error("Caught error: model invoke error", e);
-    }
   }
 }

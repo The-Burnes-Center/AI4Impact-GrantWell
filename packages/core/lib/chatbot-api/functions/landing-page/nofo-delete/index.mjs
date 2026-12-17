@@ -1,15 +1,7 @@
-/**
- * This Lambda function deletes a NOFO folder and all its contents from S3.
- * It accepts a folder name in the request body and deletes all objects with that prefix.
- * After deletion, it also removes the NOFO entry from DynamoDB (if enabled).
- */
-
-import { S3Client, ListObjectsV2Command, DeleteObjectCommand } from '@aws-sdk/client-s3';
-import { DynamoDBClient, DeleteItemCommand, GetItemCommand } from '@aws-sdk/client-dynamodb';
-import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { requireAdmin, assertCanEditNofoOr403, deleteArtifacts, deletePending } from 'grantwell-shared';
-
-const scopeDeps = { client: new DynamoDBClient(), GetItemCommand, marshall, unmarshall };
+import { S3Client, DeleteObjectCommand } from '@aws-sdk/client-s3';
+import { DynamoDBClient, DeleteItemCommand } from '@aws-sdk/client-dynamodb';
+import { marshall } from '@aws-sdk/util-dynamodb';
+import { requireAdmin, grantEditDenial, deleteArtifacts, deletePending, jsonResponse, listKeys } from 'grantwell-shared';
 
 export const handler = async (event) => {
   const s3Bucket = process.env.BUCKET;
@@ -18,59 +10,30 @@ export const handler = async (event) => {
   const forbidden = requireAdmin(event);
   if (forbidden) return forbidden;
 
+  const tableName = process.env.NOFO_METADATA_TABLE_NAME;
+
   try {
-    // Parse the request body to get the folder name to delete
     const requestBody = JSON.parse(event.body);
     const { nofoName } = requestBody;
 
-    // Validate input
     if (!nofoName) {
-      return {
-        statusCode: 400,
-        headers: { 'Access-Control-Allow-Origin': '*' },
-        body: JSON.stringify({ message: "Missing 'nofoName' in request body" }),
-      };
+      return jsonResponse(400, { message: "Missing 'nofoName' in request body" });
     }
 
-    const tableNameForAuth = process.env.NOFO_METADATA_TABLE_NAME;
-    const denied = await assertCanEditNofoOr403(event, scopeDeps, tableNameForAuth, nofoName);
+    const denied = await grantEditDenial(event, tableName, nofoName);
     if (denied) return denied;
 
-    // Collect S3 objects under this NOFO's folder prefix.
     // DynamoDB may store names with "/" but S3 uses "-", so try both.
-    let objects = [];
-
-    async function listAllObjects(prefix) {
-      const items = [];
-      let continuationToken;
-      do {
-        const response = await s3Client.send(new ListObjectsV2Command({
-          Bucket: s3Bucket,
-          Prefix: `${prefix}/`,
-          ContinuationToken: continuationToken,
-        }));
-        if (response.Contents) items.push(...response.Contents);
-        continuationToken = response.IsTruncated ? response.NextContinuationToken : undefined;
-      } while (continuationToken);
-      return items;
-    }
-
     let folder = nofoName;
-    objects = await listAllObjects(folder);
+    let keys = await listKeys(s3Client, s3Bucket, `${folder}/`);
 
-    if (objects.length === 0 && nofoName.includes('/')) {
+    if (keys.length === 0 && nofoName.includes('/')) {
       folder = nofoName.replace(/\//g, '-');
-      objects = await listAllObjects(folder);
+      keys = await listKeys(s3Client, s3Bucket, `${folder}/`);
     }
 
-    // Delete all objects in the folder (including metadata files)
-    for (const object of objects) {
-      const deleteCommand = new DeleteObjectCommand({
-        Bucket: s3Bucket,
-        Key: object.Key,
-      });
-
-      await s3Client.send(deleteCommand);
+    for (const key of keys) {
+      await s3Client.send(new DeleteObjectCommand({ Bucket: s3Bucket, Key: key }));
     }
 
     const artifactCount = await deleteArtifacts(s3Client, folder);
@@ -80,54 +43,30 @@ export const handler = async (event) => {
     // Always remove the DynamoDB row even when S3 has no objects: the dashboard
     // lists NOFOs from DynamoDB, so an orphaned metadata row (S3 already gone)
     // would otherwise be undeletable — every retry 404s before reaching this step.
-    const tableName = process.env.NOFO_METADATA_TABLE_NAME;
-    const enableDynamoDBCache = process.env.ENABLE_DYNAMODB_CACHE === 'true';
     let dynamoDeleted = false;
-
-    if (enableDynamoDBCache && tableName) {
-      try {
-        const dynamoClient = new DynamoDBClient();
-        const deleteCommand = new DeleteItemCommand({
-          TableName: tableName,
-          Key: marshall({
-            nofo_name: nofoName,
-          }),
-          ReturnValues: 'ALL_OLD',
-        });
-
-        const deleteResult = await dynamoClient.send(deleteCommand);
-        dynamoDeleted = Boolean(deleteResult.Attributes);
-        console.log(`Deleted NOFO '${nofoName}' from DynamoDB (existed: ${dynamoDeleted})`);
-      } catch (dynamoError) {
-        console.error(`Failed to delete from DynamoDB for '${nofoName}' (non-critical):`, dynamoError);
-      }
+    try {
+      const deleteResult = await new DynamoDBClient().send(new DeleteItemCommand({
+        TableName: tableName,
+        Key: marshall({ nofo_name: nofoName }),
+        ReturnValues: 'ALL_OLD',
+      }));
+      dynamoDeleted = Boolean(deleteResult.Attributes);
+      console.log(`Deleted NOFO '${nofoName}' from DynamoDB (existed: ${dynamoDeleted})`);
+    } catch (dynamoError) {
+      console.error(`Failed to delete from DynamoDB for '${nofoName}' (non-critical):`, dynamoError);
     }
 
-    if (objects.length === 0 && artifactCount === 0 && !dynamoDeleted) {
-      return {
-        statusCode: 404,
-        headers: { 'Access-Control-Allow-Origin': '*' },
-        body: JSON.stringify({ message: `Folder '${nofoName}' not found or already deleted` }),
-      };
+    if (keys.length === 0 && artifactCount === 0 && !dynamoDeleted) {
+      return jsonResponse(404, { message: `Grant '${nofoName}' not found or already deleted` });
     }
 
-    return {
-      statusCode: 200,
-      headers: { 'Access-Control-Allow-Origin': '*' },
-      body: JSON.stringify({
-        message: `Successfully deleted folder '${nofoName}' and all its contents (${objects.length} objects)`,
-      }),
-    };
+    return jsonResponse(200, { message: `Deleted grant '${nofoName}'` });
   } catch (error) {
     console.error("Error deleting NOFO folder:", error);
 
-    return {
-      statusCode: 500,
-      headers: { 'Access-Control-Allow-Origin': '*' },
-      body: JSON.stringify({
-        message: 'Failed to delete grant. Internal Server Error.',
-        error: error.message,
-      }),
-    };
+    return jsonResponse(500, {
+      message: 'Failed to delete grant. Internal Server Error.',
+      error: error.message,
+    });
   }
 }; 

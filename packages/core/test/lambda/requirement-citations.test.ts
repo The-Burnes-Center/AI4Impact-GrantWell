@@ -1,4 +1,3 @@
-import { Readable } from "node:stream";
 import { mockClient } from "aws-sdk-client-mock";
 import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedrock-runtime";
 import { DynamoDBClient, GetItemCommand, PutItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
@@ -7,6 +6,7 @@ import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } fr
 import { marshall } from "@aws-sdk/util-dynamodb";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { requirementKey, withRequirementCitations } from "grantwell-shared";
+import { charCiteIn, modelReply, putsOf, serveArtifacts } from "./citation-fakes";
 
 const s3 = mockClient(S3Client);
 const bedrock = mockClient(BedrockRuntimeClient);
@@ -15,6 +15,7 @@ const ddb = mockClient(DynamoDBClient);
 
 type Handler = (event: any, context?: any) => Promise<any>;
 let cite: any;
+let citeShared: any;
 let summaryHandler: Handler;
 let updateHandler: Handler;
 
@@ -28,7 +29,8 @@ beforeAll(async () => {
   vi.stubEnv("NOFO_METADATA_TABLE_NAME", "nofos");
   vi.stubEnv("SUPPORTED_STATES", JSON.stringify([{ code: "MA", name: "Massachusetts" }]));
   cite = await import("../../lib/chatbot-api/functions/nofo-pipeline/cite-requirements/index.mjs");
-  ({ handler: summaryHandler } = await import("../../lib/chatbot-api/functions/landing-page/retrieveNOFOSummary/index.mjs"));
+  citeShared = await import("../../lib/chatbot-api/functions/nofo-pipeline/shared/cite.mjs");
+  ({ handler: summaryHandler } = await import("../../lib/chatbot-api/functions/landing-page/retrieve-nofo-summary/index.mjs"));
   ({ handler: updateHandler } = await import("../../lib/chatbot-api/functions/landing-page/nofo-summary-update/index.mjs"));
 });
 
@@ -40,23 +42,9 @@ const SUMMARY = {
   ProjectNarrativeSections: [],
   KeyDeadlines: [{ item: "Deadline", description: "March 1, 2027." }],
 };
-const body = (text: string) => ({ Body: Readable.from([Buffer.from(text)]) }) as any;
-const missing = () => Object.assign(new Error("missing"), { name: "NoSuchKey", $metadata: { httpStatusCode: 404 } });
-
-function files(objects: Record<string, string>) {
-  s3.on(GetObjectCommand).callsFake((input) => {
-    const text = objects[input.Key];
-    if (text === undefined || input.Bucket !== "grant-artifacts") throw missing();
-    return body(text);
-  });
-}
-
-const modelReply = (content: object[], stop = "end_turn") => ({
-  body: new TextEncoder().encode(JSON.stringify({ stop_reason: stop, content })) as any,
-});
-const at = (text: string) => ({ start_char_index: RAW.indexOf(text), end_char_index: RAW.indexOf(text) + text.length });
-const charCite = (text: string) => ({ type: "char_location", cited_text: text, document_index: 0, ...at(text) });
-const puts = () => s3.commandCalls(PutObjectCommand).map((c) => c.args[0].input);
+const files = (objects: Record<string, string>) => serveArtifacts(s3, objects);
+const charCite = charCiteIn(RAW);
+const puts = () => putsOf(s3);
 
 beforeEach(() => {
   for (const m of [s3, bedrock, lambda, ddb]) m.reset();
@@ -83,11 +71,11 @@ describe("requirement keys", () => {
 
 describe("cite-requirements parsing", () => {
   it("numbers items by category and gives each cited block to the ID before it", () => {
-    const items = cite.requirementItems(SUMMARY);
+    const items = citeShared.requirementItems(SUMMARY);
     expect(items.map((i: any) => i.id)).toEqual(["E1", "K1"]);
-    expect(cite.citationPrompt(items)).toContain("[E1] Cities: Cities and towns may apply.\n[K1] Deadline: March 1, 2027.");
+    expect(citeShared.citationPrompt(items)).toContain("[E1] Cities: Cities and towns may apply.\n[K1] Deadline: March 1, 2027.");
 
-    const byId = cite.citationsById([
+    const byId = citeShared.citationsById([
       { type: "text", text: "[E1] " },
       { type: "text", text: "Cities and towns", citations: [charCite("Eligible applicants are cities and towns.")] },
       { type: "text", text: "\n[K1] " },
@@ -242,7 +230,6 @@ describe("requirements summary API", () => {
 describe("requirements editor save", () => {
   it("never stores quotes in summary.json and asks for fresh citations", async () => {
     vi.stubEnv("CITE_REQUIREMENTS_FUNCTION_NAME", "stack-citeRequirementsFunction");
-    vi.stubEnv("ENABLE_DYNAMODB_CACHE", "true");
     ddb.on(GetItemCommand).resolves({ Item: marshall({ nofo_name: "Grant A", status: "active", scope: "state", state: "MA" }) });
     ddb.on(UpdateItemCommand).resolves({});
     files({ "Grant A/summary.json": JSON.stringify(SUMMARY) });

@@ -30,7 +30,7 @@ export default defineConfig({
     {
       name: "login",
       testMatch: /auth\.setup\.ts/,
-      // A trace would hold the password and the bypass token, and run artifacts are public.
+      // A trace would hold the password and the bypass token.
       use: { browserName: "chromium", trace: "off" },
     },
     {
