@@ -15,6 +15,8 @@ export interface GrantChanges {
   isRolling?: boolean;
 }
 
+export type UploadDetails = Pick<GrantChanges, "grantType" | "category" | "agency" | "isRolling">;
+
 export interface StateOverlay {
   nofoName: string;
   state: string;
@@ -137,22 +139,24 @@ export class GrantsClient {
     return this.request(url);
   }
 
+  /** `grantDetailsSaved` is false from an API that ignored `details`. */
   async getUploadURL(
     fileName: string,
     fileType: string,
     scope: "federal" | "state",
-    state?: string
-  ): Promise<string> {
+    state?: string,
+    details: UploadDetails = {}
+  ): Promise<{ signedUrl: string; grantDetailsSaved: boolean }> {
     if (!fileType) {
       throw new Error("Must have a valid file type (PDF, TXT, or DOCX).");
     }
-    const data = await this.request<{ signedUrl: string }>("/admin/grant-upload-url", {
+    const data = await this.request<{ signedUrl: string; grantDetailsSaved?: boolean }>("/admin/grant-upload-url", {
       method: "POST",
-      body: { fileName, fileType, scope, ...(scope === "state" && state ? { state } : {}) },
+      body: { fileName, fileType, scope, ...(scope === "state" && state ? { state } : {}), ...details },
       messageFrom: ["message"],
       fallback: "Failed to get upload URL",
     });
-    return data.signedUrl;
+    return { signedUrl: data.signedUrl, grantDetailsSaved: data.grantDetailsSaved === true };
   }
 
   /** PUTs the file to the presigned URL the API gave. */

@@ -47,13 +47,12 @@ async function syncMetadataToDynamoDB(tableName, nofoName, summary) {
     const expressionAttributeNames = { '#updated_at': 'updated_at' };
     const expressionAttributeValues = { ':updated_at': now };
 
-    if (summary.Agency !== undefined) {
-      updateExpression.push('agency = :agency');
-      expressionAttributeValues[':agency'] = summary.Agency || null;
-    }
-    if (summary.Category !== undefined) {
-      updateExpression.push('category = :category');
-      expressionAttributeValues[':category'] = summary.Category || null;
+    // An empty field here would wipe the agency or category set from the grant's edit form.
+    for (const [field, column] of [['Agency', 'agency'], ['Category', 'category']]) {
+      const value = typeof summary[field] === 'string' ? summary[field].trim() : '';
+      if (!value) continue;
+      updateExpression.push(`${column} = :${column}`);
+      expressionAttributeValues[`:${column}`] = value;
     }
 
     const removeFlag = reviewFlagResolved(existingRow.review_flag, summary) ? ' REMOVE review_flag' : '';

@@ -8,6 +8,7 @@ import {
   grantEditDenial,
   canSeeEveryState,
   grantNameProblem,
+  GRANT_TYPES,
   jsonResponse,
   pendingDir,
   resolveCallerScope,
@@ -41,8 +42,36 @@ const s3 = new S3Client({
 });
 
 const ddb = new DynamoDBClient({ region: process.env.AWS_REGION || 'us-east-1' });
+
+/** The grant type, category, agency and rolling flag the request gives, or a 400 message. */
+function grantDetails(body, scope) {
+  const details = {};
+  if (body.grantType !== undefined) {
+    if (!GRANT_TYPES.includes(body.grantType)) {
+      return { problem: "grantType must be 'federal', 'state', 'quasi' or 'philanthropic'" };
+    }
+    if ((body.grantType === "federal" && scope !== "federal") || (body.grantType === "state" && scope !== "state")) {
+      return { problem: `A ${body.grantType} grant must be uploaded with scope '${body.grantType}'` };
+    }
+    details.grant_type = body.grantType;
+  }
+  if (body.category !== undefined) {
+    if (typeof body.category !== "string" || !body.category.trim()) return { problem: "category can't be empty" };
+    details.category = body.category.trim();
+  }
+  if (body.agency !== undefined) {
+    if (body.agency !== null && typeof body.agency !== "string") return { problem: "agency must be text" };
+    details.agency = body.agency?.trim() || null;
+  }
+  if (body.isRolling !== undefined) {
+    if (typeof body.isRolling !== "boolean") return { problem: "isRolling must be true or false" };
+    details.is_rolling = String(body.isRolling);
+  }
+  return { details };
+}
+
 // `keepScope`: an existing row's scope and state must already be the ones being written.
-async function recordScopeInMetadataTable(documentIdentifier, scope, stateCode, keepScope) {
+async function recordScopeInMetadataTable(documentIdentifier, scope, stateCode, keepScope, details = {}) {
   const tableName = process.env.NOFO_METADATA_TABLE_NAME;
   if (!tableName || !documentIdentifier) return { status: null };
 
@@ -53,6 +82,10 @@ async function recordScopeInMetadataTable(documentIdentifier, scope, stateCode, 
     ":state": scope === "state" && stateCode ? { S: stateCode } : { NULL: true },
     ":now": { S: new Date().toISOString() },
   };
+  for (const [column, value] of Object.entries(details)) {
+    setExprs.push(`${column} = :${column}`);
+    exprValues[`:${column}`] = value === null ? { NULL: true } : { S: value };
+  }
   let condition;
   if (keepScope) {
     if (scope === "state") {
@@ -126,6 +159,9 @@ export const handler = async (event) => {
       }
     }
 
+    const { details, problem } = grantDetails(body, scope);
+    if (problem) return jsonResponse(400, { message: problem });
+
     const callerScope = resolveCallerScope(event);
     assertCanEditGrant(callerScope, scope, stateCode, "upload");
 
@@ -155,7 +191,7 @@ export const handler = async (event) => {
       ...(scope === "state" ? { state: stateCode } : {}),
     };
 
-    const previous = await recordScopeInMetadataTable(documentIdentifier, scope, stateCode, keepScope);
+    const previous = await recordScopeInMetadataTable(documentIdentifier, scope, stateCode, keepScope, details);
     // A grant that may be live keeps its published files until the new version passes or is
     // approved; publish writes the sidecar then.
     const staged = stagesNewVersion(previous.status);
@@ -183,7 +219,7 @@ export const handler = async (event) => {
       { expiresIn: URL_EXPIRATION_SECONDS }
     );
 
-    return jsonResponse(200, { signedUrl });
+    return jsonResponse(200, { signedUrl, ...(Object.keys(details).length && { grantDetailsSaved: true }) });
   } catch (error) {
     console.error("Error generating upload URL:", error);
     const statusCode = error?.statusCode || 500;

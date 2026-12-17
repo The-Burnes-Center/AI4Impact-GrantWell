@@ -411,19 +411,21 @@ const NOFOsTab = React.memo(function NOFOsTab({
       else newFilePath = `${folderName}/NOFO-File`;
 
       const scope: "federal" | "state" = uploadGrantType === "state" ? "state" : "federal";
-      const signedUrl = await apiClient.grants.getUploadURL(
-        newFilePath,
-        selectedFile.type,
-        scope,
-        scope === "state" ? uploadState : undefined
-      );
-      await apiClient.grants.uploadFileToS3(signedUrl, selectedFile);
-      await apiClient.grants.updateNOFOStatus(folderName, {
-        status: "active",
+      const details = {
         grantType: uploadGrantType as GrantTypeId,
         category: uploadCategory,
         agency: uploadAgency || undefined,
-      });
+      };
+      const { signedUrl, grantDetailsSaved } = await apiClient.grants.getUploadURL(
+        newFilePath,
+        selectedFile.type,
+        scope,
+        scope === "state" ? uploadState : undefined,
+        details
+      );
+      await apiClient.grants.uploadFileToS3(signedUrl, selectedFile);
+      // Only an API from before the one-step upload ignores the details; remove next release.
+      if (!grantDetailsSaved) await apiClient.grants.updateNOFOStatus(folderName, { status: "active", ...details });
 
       if (showGrantSuccessBanner) {
         showGrantSuccessBanner(folderName);

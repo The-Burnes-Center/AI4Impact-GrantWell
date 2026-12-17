@@ -172,7 +172,7 @@ export const handler = async (event) => {
       setExprs.push("created_at = if_not_exists(created_at, :now)");
       setExprs.push("grant_type = if_not_exists(grant_type, :defaultGrantType)");
       setExprs.push("isPinned = if_not_exists(isPinned, :defaultPinned)");
-      exprValues[":defaultGrantType"] = "federal";
+      exprValues[":defaultGrantType"] = ddbScope === "state" ? "state" : "federal";
       exprValues[":defaultPinned"] = "false";
 
       const removeFields = ["pipeline_claim_at", "pipeline_claim_execution", "pipeline_claim_document", "previous_status"];

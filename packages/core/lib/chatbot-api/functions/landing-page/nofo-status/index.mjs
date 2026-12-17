@@ -9,9 +9,8 @@ import {
   putArtifact,
   readArtifactText,
   readGrantMetadataRow,
+  GRANT_TYPES,
 } from 'grantwell-shared';
-
-const VALID_GRANT_TYPES = ['federal', 'state', 'quasi', 'philanthropic'];
 
 /**
  * Updates the grant's metadata row, or creates it. A row is never created without a category:
@@ -133,7 +132,7 @@ export const handler = async (event) => {
       return jsonResponse(400, { message: "Status must be 'active' or 'archived'" });
     }
 
-    if (grantType && !VALID_GRANT_TYPES.includes(grantType)) {
+    if (grantType && !GRANT_TYPES.includes(grantType)) {
       return jsonResponse(400, { message: "Grant type must be 'federal', 'state', 'quasi', or 'philanthropic'" });
     }
 
@@ -174,11 +173,13 @@ export const handler = async (event) => {
       if (!category) {
         return jsonResponse(400, { message: "Category is required and cannot be empty" });
       }
-      summaryObject.category = category;
+      summaryObject.Category = category;
+      delete summaryObject.category;
     }
 
     if (agency !== undefined) {
-      summaryObject.agency = agency || null;
+      summaryObject.Agency = agency || null;
+      delete summaryObject.agency;
     }
 
     if (isRolling !== undefined) {
@@ -200,8 +201,8 @@ export const handler = async (event) => {
       isPinned: summaryObject.isPinned,
       expirationDate: summaryObject.application_deadline,
       grantType: summaryObject.grant_type,
-      category: category !== undefined ? category : (summaryObject.category || undefined),
-      agency: agency !== undefined ? agency : (summaryObject.agency || undefined),
+      category: category !== undefined ? category : (summaryObject.Category || summaryObject.category || undefined),
+      agency: agency !== undefined ? agency : (summaryObject.Agency || summaryObject.agency || undefined),
       isRolling: summaryObject.is_rolling,
     });
 

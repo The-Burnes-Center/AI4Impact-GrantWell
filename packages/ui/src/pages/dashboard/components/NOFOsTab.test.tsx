@@ -146,3 +146,50 @@ describe("NOFOsTab edit dialog", () => {
     ]);
   });
 });
+
+describe("adding a grant", () => {
+  async function upload(grantDetailsSaved?: boolean) {
+    const net = stubFetch({
+      "POST /admin/grant-upload-url": json({ signedUrl: "https://s3.test/put", ...(grantDetailsSaved && { grantDetailsSaved }) }),
+      "PUT /put": new Response(null, { status: 200 }),
+      "POST /s3-nofo-status": json({ message: "ok" }),
+    });
+    const { user } = renderApp(
+      <NOFOsTab
+        nofos={[]}
+        searchQuery=""
+        apiClient={testApiClient()}
+        updateNofos={vi.fn()}
+        uploadNofoModalOpen
+        setUploadNofoModalOpen={vi.fn()}
+        addNotification={vi.fn()}
+        isStateAdmin={false}
+        userState="MA"
+      />
+    );
+    await user.upload(screen.getByLabelText("Select file"), new File(["%PDF"], "grant.pdf", { type: "application/pdf" }));
+    await user.clear(screen.getByLabelText("Grant name"));
+    await user.type(screen.getByLabelText("Grant name"), "Bridge Grant");
+    await user.selectOptions(screen.getByLabelText(/Grant type/), "quasi");
+    await user.selectOptions(screen.getByLabelText(/Category/), "Energy");
+    await user.type(screen.getByLabelText("Agency"), "DOER");
+    await user.click(screen.getByRole("button", { name: "Upload grant" }));
+    return net;
+  }
+
+  it("sends the grant's type, category and agency with the upload, and nothing after it", async () => {
+    const net = await upload(true);
+    expect(net.to("POST /admin/grant-upload-url").map((r) => r.body)).toEqual([
+      { fileName: "Bridge Grant/NOFO-File-PDF", fileType: "application/pdf", scope: "federal", grantType: "quasi", category: "Energy", agency: "DOER" },
+    ]);
+    expect(net.to("PUT /put")).toHaveLength(1);
+    expect(net.to("POST /s3-nofo-status")).toEqual([]);
+  });
+
+  it("saves them after the upload when the API ignored them", async () => {
+    const net = await upload();
+    expect(net.to("POST /s3-nofo-status").map((r) => r.body)).toEqual([
+      { nofoName: "Bridge Grant", status: "active", grantType: "quasi", category: "Energy", agency: "DOER" },
+    ]);
+  });
+});

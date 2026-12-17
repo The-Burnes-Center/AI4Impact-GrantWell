@@ -641,6 +641,29 @@ describe("the review of a staged version", () => {
   });
 });
 
+describe("the grant type a grant with none publishes under", () => {
+  const defaultWritten = () =>
+    unmarshall(metaUpdates().find((u) => String(u.UpdateExpression).includes("#status = :status"))!.ExpressionAttributeValues!)[
+      ":defaultGrantType"
+    ];
+
+  it.each([
+    ["state", "state"],
+    ["federal", "federal"],
+  ])("is %s for a %s-scoped grant", async (scope, expected) => {
+    liveGrantWithStagedVersion();
+    metaRow = { ...metaRow, scope, ...(scope === "state" && { state: "MA" }) };
+    const { handler } = await load("nofo-pipeline/publish/index.mjs");
+
+    await handler(publishEvent());
+
+    expect(defaultWritten()).toBe(expected);
+    expect(metaUpdates().find((u) => String(u.UpdateExpression).includes("#status = :status"))!.UpdateExpression).toContain(
+      "grant_type = if_not_exists(grant_type, :defaultGrantType)"
+    );
+  });
+});
+
 describe("the status a new version publishes under", () => {
   it.each([
     ["an archived grant whose new deadline is ahead", undefined, { status: "archived" }, "2027-02-01", "active"],

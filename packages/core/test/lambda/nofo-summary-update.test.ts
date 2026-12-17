@@ -3,7 +3,7 @@ import { mockClient } from "aws-sdk-client-mock";
 import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import { marshall } from "@aws-sdk/util-dynamodb";
+import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const s3 = mockClient(S3Client);
@@ -91,5 +91,26 @@ describe("nofo-summary-update review flag", () => {
     expect(reviewFlagResolved(flag(["ProjectNarrativeSections"]), { ProjectNarrativeSections: [{ item: "  ", description: "x" }] })).toBe(false);
     expect(reviewFlagResolved(flag([]), { ProjectNarrativeSections: [section("A")] })).toBe(false);
     expect(reviewFlagResolved(null, { ProjectNarrativeSections: [section("A")] })).toBe(false);
+  });
+});
+
+describe("nofo-summary-update agency and category", () => {
+  const rowValues = () => unmarshall(ddb.commandCalls(UpdateItemCommand)[0].args[0].input.ExpressionAttributeValues!);
+
+  it("leaves the grant's agency and category alone when the requirements leave them empty", async () => {
+    given({ agency: "DOER", category: "Energy" }, { Agency: null, Category: null, ProjectNarrativeSections: [section("Need")] });
+
+    await save({ Agency: "", Category: null, ProjectNarrativeSections: [section("Need"), section("Budget")] });
+
+    expect(updateExpressions()).toEqual(["SET #updated_at = :updated_at"]);
+    expect(rowValues()).not.toHaveProperty(":agency");
+  });
+
+  it("writes an agency or category the admin filled in, trimmed", async () => {
+    given({}, { Agency: null, Category: null });
+
+    await save({ Agency: " DOER ", Category: "Energy" });
+
+    expect(rowValues()).toMatchObject({ ":agency": "DOER", ":category": "Energy" });
   });
 });

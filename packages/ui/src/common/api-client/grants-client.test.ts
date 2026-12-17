@@ -143,9 +143,27 @@ describe("listedGrantFacts", () => {
 describe("GrantsClient.getUploadURL", () => {
   it("asks the admin grant upload route for a URL, with the state only for a state grant", async () => {
     const net = stubFetch({ "POST /admin/grant-upload-url": json({ signedUrl: "https://s3.test/put" }) });
-    await expect(grants().getUploadURL("Bridge Grant/NOFO.pdf", "application/pdf", "state", "MA")).resolves.toBe("https://s3.test/put");
+    await expect(grants().getUploadURL("Bridge Grant/NOFO.pdf", "application/pdf", "state", "MA")).resolves.toEqual({
+      signedUrl: "https://s3.test/put",
+      grantDetailsSaved: false,
+    });
     expect(net.last("POST /admin/grant-upload-url").body).toEqual({ fileName: "Bridge Grant/NOFO.pdf", fileType: "application/pdf", scope: "state", state: "MA" });
     await grants().getUploadURL("Bridge Grant/NOFO.pdf", "application/pdf", "federal", "MA");
     expect(net.last("POST /admin/grant-upload-url").body).toEqual({ fileName: "Bridge Grant/NOFO.pdf", fileType: "application/pdf", scope: "federal" });
+  });
+
+  it("sends the grant's details with the request and says whether the API saved them", async () => {
+    const net = stubFetch({ "POST /admin/grant-upload-url": json({ signedUrl: "https://s3.test/put", grantDetailsSaved: true }) });
+    const details = { grantType: "quasi" as const, category: "Energy", agency: "DOER", isRolling: true };
+    await expect(grants().getUploadURL("Bridge Grant/NOFO.pdf", "application/pdf", "federal", undefined, details)).resolves.toEqual({
+      signedUrl: "https://s3.test/put",
+      grantDetailsSaved: true,
+    });
+    expect(net.last("POST /admin/grant-upload-url").body).toEqual({
+      fileName: "Bridge Grant/NOFO.pdf",
+      fileType: "application/pdf",
+      scope: "federal",
+      ...details,
+    });
   });
 });

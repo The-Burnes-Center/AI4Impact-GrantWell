@@ -94,4 +94,53 @@ describe("upload", () => {
     expect(JSON.parse(res.body).signedUrl).toBeUndefined();
     expect(s3.commandCalls(PutObjectCommand)).toHaveLength(0);
   });
+
+  const request = { fileName: "New Grant/NOFO-File-PDF", fileType: "application/pdf", scope: "state", state: "MA" };
+
+  it("records the grant's type, category, agency and rolling flag in the same write as its scope, and says so", async () => {
+    const upload = await load("landing-page/upload-nofos");
+    const res = await upload(post(as(["Developer"]), { ...request, grantType: "quasi", category: " Energy ", agency: " DOER ", isRolling: true }));
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).grantDetailsSaved).toBe(true);
+    const writes = ddb.commandCalls(UpdateItemCommand).map((c) => c.args[0].input);
+    expect(writes).toHaveLength(1);
+    expect(unmarshall(writes[0].ExpressionAttributeValues!)).toMatchObject({
+      ":scope": "state",
+      ":state": "MA",
+      ":grant_type": "quasi",
+      ":category": "Energy",
+      ":agency": "DOER",
+      ":is_rolling": "true",
+    });
+  });
+
+  it("clears the agency when it is given empty", async () => {
+    const upload = await load("landing-page/upload-nofos");
+    await upload(post(as(["Developer"]), { ...request, agency: "  " }));
+    const values = ddb.commandCalls(UpdateItemCommand)[0].args[0].input.ExpressionAttributeValues!;
+    expect(values[":agency"]).toEqual({ NULL: true });
+  });
+
+  it("says nothing about details it wasn't given, writing only the scope", async () => {
+    const upload = await load("landing-page/upload-nofos");
+    const res = await upload(post(as(["Developer"]), request));
+    expect(JSON.parse(res.body)).not.toHaveProperty("grantDetailsSaved");
+    expect(ddb.commandCalls(UpdateItemCommand)[0].args[0].input.UpdateExpression).toBe("SET #scope = :scope, #state = :state, updated_at = :now");
+  });
+
+  it.each([
+    [{ grantType: "regional" }, "grantType must be 'federal', 'state', 'quasi' or 'philanthropic'"],
+    [{ grantType: "federal" }, "A federal grant must be uploaded with scope 'federal'"],
+    [{ grantType: "state", scope: "federal", state: undefined }, "A state grant must be uploaded with scope 'state'"],
+    [{ category: " " }, "category can't be empty"],
+    [{ agency: 7 }, "agency must be text"],
+    [{ isRolling: "yes" }, "isRolling must be true or false"],
+  ])("refuses %o, writing and signing nothing", async (details, message) => {
+    const upload = await load("landing-page/upload-nofos");
+    const res = await upload(post(as(["Developer"]), { ...request, ...details }));
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body)).toEqual({ message });
+    expect(ddb.commandCalls(UpdateItemCommand)).toHaveLength(0);
+    expect(s3.commandCalls(PutObjectCommand)).toHaveLength(0);
+  });
 });

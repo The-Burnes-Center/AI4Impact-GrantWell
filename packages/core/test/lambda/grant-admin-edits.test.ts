@@ -80,6 +80,26 @@ describe("changing a grant's status", () => {
   });
 });
 
+describe("setting a grant's category and agency", () => {
+  it("writes them to the requirements under the keys the pipeline and editor use", async () => {
+    rows["MA Grant"] = { nofo_name: "MA Grant", status: "active", scope: "state", state: "MA" };
+    s3.on(GetObjectCommand).callsFake(() => ({
+      Body: Readable.from([Buffer.from(JSON.stringify({ Agency: null, Category: null, agency: "Old", category: "Old" }))]),
+    }));
+    const res = await (await load("nofo-status"))(post(as(["Developer"]), { nofoName: "MA Grant", category: "Energy", agency: "DOER" }));
+    expect(res.statusCode).toBe(200);
+    const put = s3.commandCalls(PutObjectCommand).find((c) => c.args[0].input.Key === "MA Grant/summary.json")!;
+    const summary = JSON.parse(String(put.args[0].input.Body));
+    expect(summary).toMatchObject({ Agency: "DOER", Category: "Energy" });
+    expect(summary).not.toHaveProperty("agency");
+    expect(summary).not.toHaveProperty("category");
+    expect(unmarshall(ddb.commandCalls(UpdateItemCommand)[0].args[0].input.ExpressionAttributeValues!)).toMatchObject({
+      ":agency": "DOER",
+      ":category": "Energy",
+    });
+  });
+});
+
 describe("deleting a grant", () => {
   const remove = async (nofoName: string) => (await load("nofo-delete"))(post(as(["Developer"]), { nofoName }));
 
