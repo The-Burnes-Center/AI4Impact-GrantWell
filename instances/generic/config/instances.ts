@@ -33,6 +33,10 @@ export const instances: InstanceConfig[] = [
     scraper: { dailySchedule: true },
     monitoring: { dailyBrief: true },
     seo: { indexable: true },
+    stateSites: [
+      { state: "MA", url: "https://grantwell.virtualassistance.mass.gov", logo: "/images/state-sites/ma.svg" },
+      { state: "CO", url: "https://colorado.grantwell.us", logo: "/images/state-sites/co.svg" },
+    ],
     tags: {},
     branding,
   },
