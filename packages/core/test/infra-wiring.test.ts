@@ -1,4 +1,6 @@
 // Permissions, names and routes the synthesized templates must keep.
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { ENVS, outDir } from "../scripts/synth-ci.mjs";
 import { fn, ofType, resourcesIn, roleStatements, vars } from "./variant-synth";
@@ -100,9 +102,11 @@ for (const env of Object.keys(ENVS) as (keyof typeof ENVS)[]) {
 
     it("points the app at the Cognito domain in the stack's region", () => {
       const [, deployment] = ofType(all, "Custom::CDKBucketDeployment").find(([id]) => id.includes("UserInterfaceDeployment"))!;
-      const joins = Object.values(deployment.Properties.SourceMarkers[1] as Record<string, any>).map((m) => m["Fn::Join"]?.[1] ?? []);
-      const cognito = joins.find((parts: unknown[]) => typeof parts[0] === "string" && parts[0].endsWith(".auth."));
-      expect(cognito).toEqual([expect.stringMatching(/\.auth\.$/), { Ref: "AWS::Region" }, '.amazoncognito.com"']);
+      const asset = `asset.${(deployment.Properties.SourceObjectKeys[1] as string).replace(/\.zip$/, "")}`;
+      const exportsJson = fs.readFileSync(path.join(outDir(env), asset, "aws-exports.json"), "utf8");
+      const marker = exportsJson.match(/"[^"]+\.auth\.(<<marker:0xbaba:\d+>>)\.amazoncognito\.com"/)?.[1];
+      expect(marker).toBeDefined();
+      expect(deployment.Properties.SourceMarkers[1][marker!]).toEqual({ Ref: "AWS::Region" });
     });
   });
 }
