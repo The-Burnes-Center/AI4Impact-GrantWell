@@ -26,6 +26,19 @@ for (const env of Object.keys(ENVS) as (keyof typeof ENVS)[]) {
       }
     });
 
+    it("lets promote-copy delete only objects, in the grant and artifacts buckets, to undo a failed copy", () => {
+      const deletes = roleStatements(all, fn(all, "ChatbotAPINofoPromoteCopyFunction")).filter((s) =>
+        [s.Action].flat().includes("s3:DeleteObject")
+      );
+      for (const s of deletes) expect([s.Action].flat()).toEqual(["s3:DeleteObject"]);
+      const resources = deletes.flatMap((s) => [s.Resource].flat());
+      expect(resources).toHaveLength(2);
+      for (const bucket of ["ffioNofosDownloadBucket", "GrantArtifactsBucket"]) {
+        const objects = resources.filter((r) => r["Fn::Join"]?.[1]?.[0]?.["Fn::GetAtt"]?.[0]?.includes(bucket));
+        expect(objects.map((r) => r["Fn::Join"][1][1]), bucket).toEqual(["/*"]);
+      }
+    });
+
     it("keeps each renamed env var's old name, with the same value, for code deployed before the rename", () => {
       const pairs: [string, string, string][] = [
         ["ChatbotAPISessionHandlerFunction", "CHAT_HISTORY_TABLE_NAME", "DDB_TABLE_NAME"],

@@ -10,7 +10,7 @@
  *   POST /nofo-promote-copy { nofoName }  -> { newName }
  */
 
-import { CopyObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { CopyObjectCommand, DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { DeleteItemCommand, DynamoDBClient, PutItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { marshall } from "@aws-sdk/util-dynamodb";
 import { createHash } from "node:crypto";
@@ -21,7 +21,7 @@ import {
   resolveCallerScope,
   jsonResponse,
   stateNameFromCode,
-  copyArtifacts,
+  artifactsBucket,
   copySource,
   grantNameProblem,
   isMissingObject,
@@ -81,10 +81,15 @@ export const handler = async (event) => {
     if (!(await writeStateCopyRow(newName, targetState, sourceRow, documents.flatMap((d) => d.etags)))) {
       return jsonResponse(409, { message: `A copy named "${newName}" already exists.` });
     }
+    // Documents go last, so a failure before them leaves no S3 event for the dispatcher.
+    const written = [];
     try {
-      await copyGrantFiles(nofoName, newName, targetState, documents);
-      await copyArtifacts(s3Client, nofoName, newName);
+      for (const key of await grantFolderKeys(artifactsBucket(), nofoName)) {
+        await copyKey(artifactsBucket(), key, movedKey(key, nofoName, newName), written);
+      }
+      await copyGrantFiles(nofoName, newName, targetState, documents, written);
     } catch (error) {
+      await removeWrittenFiles(newName, written);
       await removeStateCopyRow(newName, nofoName);
       throw error;
     }
@@ -128,28 +133,56 @@ async function md5Of(key) {
   return hash.digest("hex");
 }
 
+/** Keys directly in the grant's folder; a deeper folder belongs to an old grant whose name holds "/". */
+async function grantFolderKeys(bucket, nofoName) {
+  const prefix = `${nofoName}/`;
+  return (await listKeys(s3Client, bucket, prefix)).filter((key) => !key.slice(prefix.length).includes("/"));
+}
+
 /**
  * Copies the grant's folder in the grant bucket, documents last. Each sidecar is rewritten for the
  * copy, since no pipeline run will publish one.
  */
-async function copyGrantFiles(nofoName, newName, state, documents) {
+async function copyGrantFiles(nofoName, newName, state, documents, written) {
   const documentKeys = new Set(documents.map(({ file }) => `${nofoName}/${file}`));
-  for (const key of await listKeys(s3Client, BUCKET, `${nofoName}/`)) {
+  for (const key of await grantFolderKeys(BUCKET, nofoName)) {
     if (documentKeys.has(key)) continue;
-    if (key.endsWith(".metadata.json")) await writeCopySidecar(key, movedKey(key, nofoName, newName), newName, state);
-    else await copyKey(key, movedKey(key, nofoName, newName));
+    const to = movedKey(key, nofoName, newName);
+    if (key.endsWith(".metadata.json")) await writeCopySidecar(key, to, newName, state, written);
+    else await copyKey(BUCKET, key, to, written);
   }
   for (const { file, etags } of documents) {
-    const copied = await copyKey(`${nofoName}/${file}`, `${newName}/${file}`);
+    const copied = await copyKey(BUCKET, `${nofoName}/${file}`, `${newName}/${file}`, written);
     await settleRecordedEtags(newName, etags, normalizeEtag(copied?.CopyObjectResult?.ETag));
   }
 }
 
-const copyKey = (from, to) =>
-  s3Client.send(new CopyObjectCommand({ Bucket: BUCKET, CopySource: copySource(BUCKET, from), Key: to }));
+/** `written` lists each key before it is written, so a failed promote removes partial writes too. */
+function copyKey(bucket, from, to, written) {
+  written.push({ bucket, key: to });
+  return s3Client.send(new CopyObjectCommand({ Bucket: bucket, CopySource: copySource(bucket, from), Key: to }));
+}
+
+async function removeWrittenFiles(newName, written) {
+  for (const bucket of new Set(written.map((w) => w.bucket))) {
+    const keys = written.filter((w) => w.bucket === bucket).map((w) => ({ Key: w.key }));
+    for (let i = 0; i < keys.length; i += 1000) {
+      try {
+        const result = await s3Client.send(
+          new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: keys.slice(i, i + 1000), Quiet: true } })
+        );
+        if (result?.Errors?.length) {
+          console.error(`Could not remove ${result.Errors.length} file(s) of the failed copy "${newName}" from ${bucket}:`, result.Errors);
+        }
+      } catch (error) {
+        console.error(`Could not remove the files of the failed copy "${newName}" from ${bucket}:`, error);
+      }
+    }
+  }
+}
 
 /** The copy's sidecar: the source's with the copy's name, scope and state, or a fresh one when it can't be read. */
-async function writeCopySidecar(from, to, newName, state) {
+async function writeCopySidecar(from, to, newName, state, written) {
   let metadata = null;
   try {
     const stored = await s3Client.send(new GetObjectCommand({ Bucket: BUCKET, Key: from }));
@@ -161,6 +194,7 @@ async function writeCopySidecar(from, to, newName, state) {
     metadata = { metadataAttributes: { documentType: "NOFO", bucket: "nofo" } };
   }
   Object.assign(metadata.metadataAttributes, { documentIdentifier: newName, nofoName: newName, scope: "state", state });
+  written.push({ bucket: BUCKET, key: to });
   await s3Client.send(
     new PutObjectCommand({ Bucket: BUCKET, Key: to, Body: JSON.stringify(metadata), ContentType: "application/json" })
   );

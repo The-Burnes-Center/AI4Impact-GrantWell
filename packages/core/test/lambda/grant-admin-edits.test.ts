@@ -251,15 +251,70 @@ describe("promoting a federal grant to a state copy", () => {
     });
   });
 
-  it("removes its row when the copy fails, so the promote can be tried again", async () => {
+  it("removes every file it wrote, then its row, when the copy fails, so the promote can be tried again", async () => {
     rows["Fed Grant"] = { nofo_name: "Fed Grant", scope: "federal", status: "active" };
-    s3.on(CopyObjectCommand).rejects(new Error("SlowDown"));
+    s3.on(DeleteObjectsCommand).resolves({});
     ddb.on(DeleteItemCommand).resolves({});
+    const order: string[] = [];
+    s3.on(CopyObjectCommand).callsFake(({ Key }) => {
+      if (Key === "Fed Grant (Massachusetts)/NOFO-File-PDF") throw new Error("SlowDown");
+      return {};
+    });
+    s3.on(DeleteObjectsCommand).callsFake(({ Bucket }) => (order.push(`files ${Bucket}`), {}));
+    ddb.on(DeleteItemCommand).callsFake(() => (order.push("row"), {}));
+
     expect((await promote("Fed Grant")).statusCode).toBe(500);
+
+    expect(order).toEqual(["files grant-artifacts", "files nofos-bucket", "row"]);
+    const removed = Object.fromEntries(
+      s3.commandCalls(DeleteObjectsCommand).map((c) => [c.args[0].input.Bucket, c.args[0].input.Delete!.Objects!.map((o) => o.Key)])
+    );
+    expect(removed).toEqual({
+      "grant-artifacts": ["Fed Grant (Massachusetts)/summary.json"],
+      "nofos-bucket": ["Fed Grant (Massachusetts)/summary.json", "Fed Grant (Massachusetts)/NOFO-File-PDF"],
+    });
     const del = ddb.commandCalls(DeleteItemCommand)[0].args[0].input;
     expect(unmarshall(del.Key!)).toEqual({ nofo_name: "Fed Grant (Massachusetts)" });
     expect(del.ConditionExpression).toBe("promoted_from = :source");
     expect(unmarshall(del.ExpressionAttributeValues!)).toEqual({ ":source": "Fed Grant" });
+  });
+
+  it("logs files it couldn't remove after a failed copy", async () => {
+    rows["Fed Grant"] = { nofo_name: "Fed Grant", scope: "federal", status: "active" };
+    s3.on(CopyObjectCommand, { Key: "Fed Grant (Massachusetts)/NOFO-File-PDF" }).rejects(new Error("SlowDown"));
+    s3.on(DeleteObjectsCommand).resolves({ Errors: [{ Key: "Fed Grant (Massachusetts)/summary.json", Code: "AccessDenied" }] });
+    ddb.on(DeleteItemCommand).resolves({});
+    expect((await promote("Fed Grant")).statusCode).toBe(500);
+    expect(vi.mocked(console.error).mock.calls.some(([line]) => String(line).startsWith("Could not remove 1 file(s)"))).toBe(true);
+  });
+
+  it("copies the artifacts before the grant's files, and the document last", async () => {
+    rows["Fed Grant"] = { nofo_name: "Fed Grant", scope: "federal", status: "active" };
+    expect((await promote("Fed Grant")).statusCode).toBe(200);
+    expect(s3.commandCalls(CopyObjectCommand).map((c) => `${c.args[0].input.Bucket}/${c.args[0].input.Key}`)).toEqual([
+      "grant-artifacts/Fed Grant (Massachusetts)/summary.json",
+      "nofos-bucket/Fed Grant (Massachusetts)/summary.json",
+      "nofos-bucket/Fed Grant (Massachusetts)/NOFO-File-PDF",
+    ]);
+  });
+
+  it("leaves out the files of an old grant whose name nests under this one", async () => {
+    rows["A"] = { nofo_name: "A", scope: "federal", status: "active" };
+    s3.on(ListObjectsV2Command).callsFake(({ Prefix }) => ({
+      Contents: ["NOFO-File-PDF", "NOFO-File-PDF.metadata.json", "summary.json", "B/NOFO-File-PDF", "B/NOFO-File-PDF.metadata.json", "B/summary.json"]
+        .map((f) => ({ Key: `${Prefix}${f}` })),
+    }));
+    s3.on(GetObjectCommand, { Bucket: "nofos-bucket" }).resolves({ Body: { transformToString: async () => "{}" } } as any);
+
+    expect((await promote("A")).statusCode).toBe(200);
+
+    const written = [
+      ...s3.commandCalls(CopyObjectCommand).map((c) => c.args[0].input),
+      ...s3.commandCalls(PutObjectCommand).map((c) => c.args[0].input),
+    ].map((i) => `${i.Bucket}/${i.Key}`);
+    expect(written.filter((k) => k.includes("/B/"))).toEqual([]);
+    expect(written).toContain("nofos-bucket/A (Massachusetts)/NOFO-File-PDF.metadata.json");
+    expect(s3.commandCalls(GetObjectCommand).map((c) => c.args[0].input.Key)).not.toContain("A/B/NOFO-File-PDF.metadata.json");
   });
 
   it("copies nothing when the copy's row appears first, or the grant has no document", async () => {
@@ -278,7 +333,7 @@ describe("promoting a federal grant to a state copy", () => {
     const name = "R&D? #1 + $& 50%";
     rows[name] = { nofo_name: name, scope: "federal", status: "active" };
     expect((await promote(name)).statusCode).toBe(200);
-    const [grantCopy] = s3.commandCalls(CopyObjectCommand).map((c) => c.args[0].input);
+    const grantCopy = s3.commandCalls(CopyObjectCommand).map((c) => c.args[0].input).find((i) => i.Bucket === "nofos-bucket");
     expect(grantCopy).toEqual({
       Bucket: "nofos-bucket",
       CopySource: "nofos-bucket/R%26D%3F%20%231%20%2B%20%24%26%2050%25/summary.json",

@@ -813,6 +813,12 @@ export class LambdaFunctions {
       s3ReadWritePolicy(buckets.grantBucket.bucketArn)
     );
     nofoPromoteCopyFunction.addToRolePolicy(s3ReadWritePolicy(buckets.grantArtifactsBucket.bucketArn));
+    // A promote that fails partway removes the files it already copied.
+    for (const bucket of [buckets.grantBucket, buckets.grantArtifactsBucket]) {
+      nofoPromoteCopyFunction.addToRolePolicy(
+        new iam.PolicyStatement({ actions: ["s3:DeleteObject"], resources: [bucket.arnForObjects("*")] })
+      );
+    }
     tables.nofoMetadataTable.grantReadWriteData(nofoPromoteCopyFunction);
     this.nofoPromoteCopyFunction = nofoPromoteCopyFunction;
 
