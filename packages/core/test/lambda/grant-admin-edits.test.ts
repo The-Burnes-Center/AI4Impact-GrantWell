@@ -3,6 +3,7 @@ import { mockClient } from "aws-sdk-client-mock";
 import { DeleteItemCommand, DynamoDBClient, GetItemCommand, PutItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { CopyObjectCommand, DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BASE_ENV, claims as as, loadHandler, notFound, post } from "./handler-harness";
 
@@ -215,6 +216,38 @@ describe("promoting a federal grant to a state copy", () => {
     expect(put.Bucket).toBe("nofos-bucket");
     expect(JSON.parse(String(put.Body))).toEqual({
       metadataAttributes: { documentType: "NOFO", documentIdentifier: "Fed Grant (Massachusetts)", nofoName: "Fed Grant (Massachusetts)", scope: "state", state: "MA", agency: "HHS" },
+    });
+  });
+
+  it("lists a multipart source's MD5 before copying, since that is the ETag its copy gets", async () => {
+    rows["Fed Grant"] = { nofo_name: "Fed Grant", scope: "federal", status: "active" };
+    const md5 = createHash("md5").update("%PDF bytes").digest("hex");
+    s3.on(HeadObjectCommand, { Key: "Fed Grant/NOFO-File-PDF" }).resolves({ ETag: '"abc123-3"' });
+    s3.on(GetObjectCommand, { Bucket: "nofos-bucket", Key: "Fed Grant/NOFO-File-PDF" }).callsFake(() => ({ Body: Readable.from([Buffer.from("%PDF "), Buffer.from("bytes")]) }));
+    s3.on(CopyObjectCommand, { Key: "Fed Grant (Massachusetts)/NOFO-File-PDF" }).resolves({ CopyObjectResult: { ETag: `"${md5}"` } });
+
+    expect((await promote("Fed Grant")).statusCode).toBe(200);
+
+    const put = ddb.commandCalls(PutItemCommand)[0].args[0].input;
+    expect(unmarshall(put.Item!).swap_document_etags).toEqual(new Set(["abc123-3", md5]));
+    const updates = ddb.commandCalls(UpdateItemCommand).map((c) => c.args[0].input);
+    expect(updates.map((u) => [u.UpdateExpression, u.ExpressionAttributeValues])).toEqual([
+      ["DELETE swap_document_etags :etags", { ":etags": { SS: ["abc123-3"] } }],
+    ]);
+  });
+
+  it("writes a fresh sidecar for the copy when the source's can't be parsed", async () => {
+    rows["Fed Grant"] = { nofo_name: "Fed Grant", scope: "federal", status: "active" };
+    s3.on(ListObjectsV2Command, { Bucket: "nofos-bucket" }).resolves({
+      Contents: [{ Key: "Fed Grant/NOFO-File-PDF" }, { Key: "Fed Grant/NOFO-File-PDF.metadata.json" }],
+    });
+    s3.on(GetObjectCommand, { Bucket: "nofos-bucket" }).resolves({ Body: { transformToString: async () => "" } } as any);
+
+    expect((await promote("Fed Grant")).statusCode).toBe(200);
+
+    const put = s3.commandCalls(PutObjectCommand).map((c) => c.args[0].input).find((i) => i.Key === "Fed Grant (Massachusetts)/NOFO-File-PDF.metadata.json")!;
+    expect(JSON.parse(String(put.Body))).toEqual({
+      metadataAttributes: { documentType: "NOFO", bucket: "nofo", documentIdentifier: "Fed Grant (Massachusetts)", nofoName: "Fed Grant (Massachusetts)", scope: "state", state: "MA" },
     });
   });
 

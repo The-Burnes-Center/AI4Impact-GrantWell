@@ -26,7 +26,10 @@ export const handler = async (event) => {
     row = await readMetadataRow(nofoName);
   } catch (error) {
     console.error(`Could not read the grant row of ${nofoName}:`, error);
-    return jsonResponse(503, { error: "The grant couldn't be read. Try again." });
+    const transient = Boolean(error?.$retryable) || (error?.$metadata?.httpStatusCode ?? 0) >= 500;
+    return transient
+      ? jsonResponse(503, { error: "The grant couldn't be read. Try again." })
+      : jsonResponse(500, { error: "The grant couldn't be read." });
   }
   if (lacksScope(row)) return jsonResponse(409, { error: UNSCOPED_GRANT_MESSAGE });
 

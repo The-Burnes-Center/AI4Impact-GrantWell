@@ -13,6 +13,7 @@
 import { CopyObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { DeleteItemCommand, DynamoDBClient, PutItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { marshall } from "@aws-sdk/util-dynamodb";
+import { createHash } from "node:crypto";
 import {
   COPIED_DOCUMENT_ETAGS,
   DOCUMENT_FILES,
@@ -77,7 +78,7 @@ export const handler = async (event) => {
 
     // The row comes first: the dispatcher refuses a document whose grant row records no scope, and
     // skips one whose ETag the row lists, since the copy is already live.
-    if (!(await writeStateCopyRow(newName, targetState, sourceRow, documents.map((d) => d.etag)))) {
+    if (!(await writeStateCopyRow(newName, targetState, sourceRow, documents.flatMap((d) => d.etags)))) {
       return jsonResponse(409, { message: `A copy named "${newName}" already exists.` });
     }
     try {
@@ -104,14 +105,27 @@ async function headDocument(key) {
   }
 }
 
-/** The grant's published documents and their ETags. */
+/**
+ * The grant's published documents, each with the ETags its copy may get: the source's, and for a
+ * multipart source (whose ETag has a "-") the MD5 of its bytes, which an SSE-S3 copy gets instead.
+ */
 async function documentEtags(nofoName) {
   const documents = [];
   for (const file of DOCUMENT_FILES) {
     const head = await headDocument(`${nofoName}/${file}`);
-    if (head?.ETag) documents.push({ file, etag: normalizeEtag(head.ETag) });
+    const etag = normalizeEtag(head?.ETag);
+    if (!etag) continue;
+    const etags = etag.includes("-") ? [etag, await md5Of(`${nofoName}/${file}`)] : [etag];
+    documents.push({ file, etags });
   }
   return documents;
+}
+
+async function md5Of(key) {
+  const { Body } = await s3Client.send(new GetObjectCommand({ Bucket: BUCKET, Key: key }));
+  const hash = createHash("md5");
+  for await (const chunk of Body) hash.update(chunk);
+  return hash.digest("hex");
 }
 
 /**
@@ -125,47 +139,52 @@ async function copyGrantFiles(nofoName, newName, state, documents) {
     if (key.endsWith(".metadata.json")) await writeCopySidecar(key, movedKey(key, nofoName, newName), newName, state);
     else await copyKey(key, movedKey(key, nofoName, newName));
   }
-  for (const { file, etag } of documents) {
+  for (const { file, etags } of documents) {
     const copied = await copyKey(`${nofoName}/${file}`, `${newName}/${file}`);
-    await replaceRecordedEtag(newName, etag, normalizeEtag(copied?.CopyObjectResult?.ETag));
+    await settleRecordedEtags(newName, etags, normalizeEtag(copied?.CopyObjectResult?.ETag));
   }
 }
 
 const copyKey = (from, to) =>
   s3Client.send(new CopyObjectCommand({ Bucket: BUCKET, CopySource: copySource(BUCKET, from), Key: to }));
 
+/** The copy's sidecar: the source's with the copy's name, scope and state, or a fresh one when it can't be read. */
 async function writeCopySidecar(from, to, newName, state) {
-  const stored = await s3Client.send(new GetObjectCommand({ Bucket: BUCKET, Key: from }));
-  const metadata = JSON.parse(await stored.Body.transformToString());
-  const attributes = metadata?.metadataAttributes;
-  if (attributes) {
-    attributes.documentIdentifier = newName;
-    if ("nofoName" in attributes) attributes.nofoName = newName;
-    attributes.scope = "state";
-    attributes.state = state;
+  let metadata = null;
+  try {
+    const stored = await s3Client.send(new GetObjectCommand({ Bucket: BUCKET, Key: from }));
+    metadata = JSON.parse(await stored.Body.transformToString());
+  } catch (error) {
+    console.warn(`Could not read the sidecar ${from}; writing a fresh one for "${newName}":`, error.message);
   }
+  if (!metadata?.metadataAttributes || typeof metadata.metadataAttributes !== "object") {
+    metadata = { metadataAttributes: { documentType: "NOFO", bucket: "nofo" } };
+  }
+  Object.assign(metadata.metadataAttributes, { documentIdentifier: newName, nofoName: newName, scope: "state", state });
   await s3Client.send(
     new PutObjectCommand({ Bucket: BUCKET, Key: to, Body: JSON.stringify(metadata), ContentType: "application/json" })
   );
 }
 
-/** A copy whose ETag differs from its source's (a multipart source) would otherwise run the pipeline. */
-async function replaceRecordedEtag(newName, sourceEtag, copiedEtag) {
-  if (!copiedEtag || copiedEtag === sourceEtag) return;
-  const update = (expression, etag) =>
+/** Keeps only the copy's actual ETag on the row; adds it if neither prediction matched. */
+async function settleRecordedEtags(newName, etags, copiedEtag) {
+  if (!copiedEtag) return;
+  const update = (expression, values) =>
     dynamoClient.send(
       new UpdateItemCommand({
         TableName: METADATA_TABLE,
         Key: marshall({ nofo_name: newName }),
         UpdateExpression: `${expression} ${COPIED_DOCUMENT_ETAGS} :etags`,
-        ExpressionAttributeValues: { ":etags": { SS: [etag] } },
+        ExpressionAttributeValues: { ":etags": { SS: values } },
       })
     );
-  await update("ADD", copiedEtag);
+  if (!etags.includes(copiedEtag)) await update("ADD", [copiedEtag]);
+  const unused = etags.filter((etag) => etag !== copiedEtag);
+  if (!unused.length) return;
   try {
-    await update("DELETE", sourceEtag);
+    await update("DELETE", unused);
   } catch (error) {
-    console.warn(`Could not forget the source document's ETag on "${newName}":`, error.message);
+    console.warn(`Could not forget the unused document ETags on "${newName}":`, error.message);
   }
 }
 

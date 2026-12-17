@@ -57,12 +57,19 @@ describe("a grant whose row records no scope", () => {
     expect(sqs.commandCalls(SendMessageCommand)).toHaveLength(1);
   });
 
-  it("Reprocess answers 503 with a message when the grant row can't be read", async () => {
+  it("Reprocess says to try again only when the grant row read may succeed on retry", async () => {
     const reprocess = await load("nofo-pipeline/reprocess");
-    ddb.on(GetItemCommand).rejects(Object.assign(new Error("Rate exceeded"), { name: "ThrottlingException" }));
-    const res = await reprocess(post(as(["Developer"]), { nofoName: "Federal" }));
-    expect(res.statusCode).toBe(503);
-    expect(JSON.parse(res.body).error).toBe("The grant couldn't be read. Try again.");
+    const run = async (error: Error) => {
+      ddb.on(GetItemCommand).rejects(error);
+      return reprocess(post(as(["Developer"]), { nofoName: "Federal" }));
+    };
+    const throttled = await run(Object.assign(new Error("Rate exceeded"), { name: "ThrottlingException", $retryable: { throttling: true }, $metadata: { httpStatusCode: 400 } }));
+    expect(throttled.statusCode).toBe(503);
+    expect(JSON.parse(throttled.body).error).toBe("The grant couldn't be read. Try again.");
+    expect((await run(Object.assign(new Error("Internal"), { name: "InternalServerError", $metadata: { httpStatusCode: 500 } }))).statusCode).toBe(503);
+    const denied = await run(Object.assign(new Error("Not authorized"), { name: "AccessDeniedException", $metadata: { httpStatusCode: 400 } }));
+    expect(denied.statusCode).toBe(500);
+    expect(JSON.parse(denied.body).error).toBe("The grant couldn't be read.");
     expect(sqs.commandCalls(SendMessageCommand)).toHaveLength(0);
   });
 
