@@ -68,6 +68,7 @@ const grants: Record<string, Record<string, unknown>> = {
   "NY Grant": { nofo_name: "NY Grant", scope: "state", state: "NY" },
   "MA Grant": { nofo_name: "MA Grant", scope: "state", state: "MA" },
   "Federal Grant": { nofo_name: "Federal Grant", scope: "federal" },
+  "Rural Health ... Program": { nofo_name: "Rural Health ... Program", scope: "federal" },
   "Legacy Grant": { nofo_name: "Legacy Grant" },
   "Held Grant": { nofo_name: "Held Grant", scope: "federal", status: "quarantined" },
   "New Grant": { nofo_name: "New Grant", scope: "state", state: "MA", status: "processing" },
@@ -162,6 +163,21 @@ describe("chat grant access", () => {
     await chat("Legacy Grant/");
     expect(chatDenied()).toBe(false);
     expect(answered()).toHaveLength(3);
+  });
+
+  it("allows a grant whose title holds '..' and denies a '..' folder, for every role", async () => {
+    signedInAs(null, "MA");
+    await chat("Rural Health ... Program/");
+    expect(chatDenied()).toBe(false);
+    expect(answered()).toHaveLength(1);
+
+    for (const role of [null, "Developer"]) {
+      signedInAs(role, "MA");
+      ws.resetHistory();
+      await chat("../");
+      expect(chatDenied(), String(role)).toBe(true);
+    }
+    expect(answered()).toHaveLength(1);
   });
 
   it("denies a grant with no metadata row for a normal user but lets a Developer in", async () => {

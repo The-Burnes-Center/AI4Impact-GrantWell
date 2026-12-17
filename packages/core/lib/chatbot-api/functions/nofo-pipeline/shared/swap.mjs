@@ -9,6 +9,7 @@ import { S3Client, CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, Hea
 import { DynamoDBClient, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { marshall } from "@aws-sdk/util-dynamodb";
 import {
+  COPIED_DOCUMENT_ETAGS,
   DOCUMENT_FILES,
   REQUIREMENT_CITATIONS_FILE,
   SOURCE_VERSION_METADATA,
@@ -23,8 +24,6 @@ import {
 import { PAGE_MAP_FILE } from "../extract-text/page-map.mjs";
 
 export const SWAP_JOURNAL = "swap.json";
-/** Metadata row attribute: ETags of documents publish copied in, which the dispatcher must not process again. */
-export const SWAP_ETAGS = "swap_document_etags";
 
 const RAW_TEXT = "raw-text.txt";
 const STAGED_FILES = [RAW_TEXT, PAGE_MAP_FILE, REQUIREMENT_CITATIONS_FILE];
@@ -90,7 +89,7 @@ async function recordDocumentEtags(nofoName, etags) {
     new UpdateItemCommand({
       TableName: process.env.NOFO_METADATA_TABLE_NAME,
       Key: marshall({ nofo_name: nofoName }),
-      UpdateExpression: `ADD ${SWAP_ETAGS} :etags`,
+      UpdateExpression: `ADD ${COPIED_DOCUMENT_ETAGS} :etags`,
       ExpressionAttributeValues: { ":etags": { SS: [...new Set(values)] } },
     })
   );

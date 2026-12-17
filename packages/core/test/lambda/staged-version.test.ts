@@ -833,6 +833,14 @@ describe("holding a grant for review and publishing it", () => {
       expect(s3.commandCalls(PutObjectCommand)).toHaveLength(0);
     });
 
+    it("publish says a grant row it can't read is unreadable, not unscoped, and writes nothing", async () => {
+      ddb.on(GetItemCommand).rejects(Object.assign(new Error("Rate exceeded"), { name: "ThrottlingException" }));
+      const event = { nofoName: "Old Grant", s3Bucket: GRANTS, mergedSummary: SUMMARY, questionsData: QUESTIONS };
+      await expect(publish(event)).rejects.toThrow(`Couldn't read the grant row of "Old Grant": Rate exceeded`);
+      expect(statusSet()).toEqual([]);
+      expect(s3.commandCalls(PutObjectCommand)).toHaveLength(0);
+    });
+
     it("publish's row update only applies to a row that has a scope", async () => {
       ddb.on(GetItemCommand).resolves({ Item: marshall({ nofo_name: "Old Grant", status: "quarantined", scope: "federal" }) });
       await publish({ nofoName: "Old Grant", s3Bucket: GRANTS, mergedSummary: SUMMARY, questionsData: QUESTIONS });

@@ -73,17 +73,20 @@ const touchedS3 = () =>
 describe("grantNameProblem", () => {
   it("refuses the shared folders and anything that leaves the grant's own folder", async () => {
     const { grantNameProblem } = await shared();
-    for (const name of ["_pending", "_search", "_verification", "_anything", ".hidden", "pending-conversion", "a..b", "", "  ", 42]) {
+    for (const name of ["_pending", "_search", "_verification", "_anything", ".hidden", "pending-conversion", ".", "..", "", "  ", 42]) {
       expect(grantNameProblem(name), String(name)).not.toBeNull();
     }
     expect(grantNameProblem("Mine/Other")).not.toBeNull();
     expect(grantNameProblem("Mine/Other", { allowSlash: true })).toBeNull();
     expect(grantNameProblem("_pending/x", { allowSlash: true })).not.toBeNull();
+    for (const name of ["a/../b", "a/./b", "a/..", "a/."]) {
+      expect(grantNameProblem(name, { allowSlash: true }), name).not.toBeNull();
+    }
   });
 
   it("allows ordinary grant names", async () => {
     const { grantNameProblem } = await shared();
-    for (const name of ["FY27 Clean Water (Phase II)", "NSF 22-605", "Smith's grant", "pending conversion", "Grant_2026", "$`x"]) {
+    for (const name of ["FY27 Clean Water (Phase II)", "NSF 22-605", "Smith's grant", "pending conversion", "Grant_2026", "$`x", "Rural Health ... Program", "a..b", "Program..."]) {
       expect(grantNameProblem(name), name).toBeNull();
     }
   });
@@ -96,6 +99,12 @@ describe("grantNameProblem", () => {
     await expect(copyArtifacts(client, "Mine", "_verification")).rejects.toThrow();
     expect(() => pendingDir("_pending")).toThrow();
     expect(touchedS3()).toBe(0);
+  });
+
+  it("stages a grant whose title holds '..'", async () => {
+    const { pendingDir } = await shared();
+    expect(pendingDir("Rural Health ... Program")).toBe("_pending/Rural Health ... Program/");
+    expect(() => pendingDir("..")).toThrow();
   });
 });
 
@@ -134,6 +143,17 @@ describe("handlers refuse a reserved grant name before touching anything", () =>
     );
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body).message).toMatch(/Invalid fileName/);
+  });
+
+  it("upload accepts a title holding '..' and refuses a '..' folder", async () => {
+    const upload = async (fileName: string) =>
+      (await load("landing-page/upload-nofos"))(
+        post(as(["Admin"], "MA"), { fileName, fileType: "application/pdf", scope: "state", state: "MA" })
+      );
+    expect((await upload("Rural Health ... Program/NOFO-File-PDF")).statusCode).toBe(200);
+    for (const fileName of ["../NOFO-File-PDF", "./NOFO-File-PDF", "a/../NOFO-File-PDF"]) {
+      expect((await upload(fileName)).statusCode, fileName).toBe(400);
+    }
   });
 });
 

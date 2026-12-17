@@ -87,6 +87,24 @@ describe("NOFO pipeline dispatcher", () => {
     expect(refused).toHaveLength(4);
   });
 
+  it("clears the stage a refused run would leave stuck, only while the row still records no scope", async () => {
+    ddb.on(GetItemCommand).resolves({ Item: marshall({ nofo_name: "Old", status: "active", processing_status: "reprocessing" }) });
+
+    const res = await handler({ Records: [sqsRecord("m1", "Old/NOFO-File-PDF")] });
+
+    expect(res.batchItemFailures).toEqual([]);
+    expect(sfn.commandCalls(StartExecutionCommand)).toHaveLength(0);
+    const [clear] = updates();
+    expect(updates()).toHaveLength(1);
+    expect(unmarshall(clear.Key!)).toEqual({ nofo_name: "Old" });
+    expect(clear.UpdateExpression).toMatch(/^REMOVE processing_status\b/);
+    expect(clear.ConditionExpression).toBe("attribute_exists(nofo_name) AND attribute_not_exists(#scope)");
+
+    ddb.on(UpdateItemCommand).rejects(new ConditionalCheckFailedException({ message: "scoped since", $metadata: {} }));
+    expect((await handler({ Records: [sqsRecord("m2", "Old/NOFO-File-PDF")] })).batchItemFailures).toEqual([]);
+    expect(vi.mocked(console.warn).mock.calls.some(([line]) => String(line).startsWith("Could not clear"))).toBe(false);
+  });
+
   it("logs pipelineDispatchFailed, releases the claim and retries only the failed message", async () => {
     sfn.on(StartExecutionCommand).callsFake((input) => {
       if (JSON.parse(input.input).nofoName === "Bad") throw new Error("ExecutionLimitExceeded");

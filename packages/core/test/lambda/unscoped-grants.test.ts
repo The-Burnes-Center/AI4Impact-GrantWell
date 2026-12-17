@@ -1,0 +1,81 @@
+import { mockClient } from "aws-sdk-client-mock";
+import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
+import { ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
+import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { BASE_ENV, claims as as, loadHandler, post } from "./handler-harness";
+
+const ddb = mockClient(DynamoDBClient);
+const s3 = mockClient(S3Client);
+const sqs = mockClient(SQSClient);
+
+const ENV = {
+  ...BASE_ENV,
+  BUCKET: "nofos-bucket",
+  ARTIFACTS_BUCKET: "grant-artifacts",
+  NOFO_METADATA_TABLE_NAME: "nofos",
+  REVIEW_TABLE_NAME: "reviews",
+  QUEUE_URL: "https://sqs/queue",
+};
+
+const load = (path: string) => loadHandler(path, ENV);
+
+let rows: Record<string, Record<string, unknown>>;
+beforeEach(() => {
+  rows = {
+    Unscoped: { nofo_name: "Unscoped", status: "active" },
+    Federal: { nofo_name: "Federal", scope: "federal", status: "active" },
+  };
+  for (const m of [ddb, s3, sqs]) m.reset();
+  ddb.on(GetItemCommand).callsFake(({ Key }) => {
+    const row = rows[unmarshall(Key).nofo_name];
+    return row ? { Item: marshall(row) } : {};
+  });
+  ddb.on(UpdateItemCommand).resolves({});
+  s3.on(ListObjectsV2Command).callsFake(({ Prefix }) => ({ Contents: [{ Key: `${Prefix}NOFO-File-PDF` }] }));
+  s3.on(PutObjectCommand).resolves({});
+  sqs.on(SendMessageCommand).resolves({});
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
+
+const stagesSet = () =>
+  ddb.commandCalls(UpdateItemCommand).filter((c) => String(c.args[0].input.UpdateExpression).includes("processing_status"));
+
+describe("a grant whose row records no scope", () => {
+  it("is refused by Reprocess before anything is queued", async () => {
+    const reprocess = await load("nofo-pipeline/reprocess");
+    const res = await reprocess(post(as(["Developer"]), { nofoName: "Unscoped" }));
+    expect(res.statusCode).toBe(409);
+    expect(JSON.parse(res.body).error).toMatch(/no recorded type/);
+    expect(sqs.commandCalls(SendMessageCommand)).toHaveLength(0);
+    expect(stagesSet()).toHaveLength(0);
+
+    expect((await reprocess(post(as(["Developer"]), { nofoName: "Federal" }))).statusCode).toBe(200);
+    expect(sqs.commandCalls(SendMessageCommand)).toHaveLength(1);
+  });
+
+  it("gets no re-upload URL from the review", async () => {
+    const admin = await load("nofo-pipeline/admin");
+    const reupload = (nofoName: string) =>
+      admin(post(as(["Developer"]), { nofoName, fileType: "application/pdf" }, "/admin/reupload-nofo"));
+    const res = await reupload("Unscoped");
+    expect(res.statusCode).toBe(409);
+    expect(JSON.parse(res.body).error).toMatch(/no recorded type/);
+    expect((await reupload("Federal")).statusCode).toBe(200);
+  });
+});
+
+describe("upload", () => {
+  it("fails, signing nothing, when the grant's scope can't be recorded", async () => {
+    ddb.on(UpdateItemCommand).rejects(Object.assign(new Error("Throttled"), { name: "ProvisionedThroughputExceededException" }));
+    const upload = await load("landing-page/upload-nofos");
+    const res = await upload(post(as(["Developer"]), { fileName: "New Grant/NOFO-File-PDF", fileType: "application/pdf", scope: "federal" }));
+    expect(res.statusCode).toBe(503);
+    expect(JSON.parse(res.body)).toEqual({ message: "The grant's type couldn't be saved. Try the upload again." });
+    expect(JSON.parse(res.body).signedUrl).toBeUndefined();
+    expect(s3.commandCalls(PutObjectCommand)).toHaveLength(0);
+  });
+});

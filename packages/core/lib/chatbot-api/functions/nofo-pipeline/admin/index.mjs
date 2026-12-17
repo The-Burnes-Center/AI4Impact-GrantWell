@@ -19,7 +19,7 @@ import { safeJsonParse } from "../shared/summary.mjs";
 import { readRawText } from "../shared/s3.mjs";
 import { documentSampleOf, generateQuestions, hasQuestions } from "../shared/questions.mjs";
 import { liveStatusOf } from "../shared/live.mjs";
-import { readMetadataRow, setProcessingStage } from "../shared/status.mjs";
+import { UNSCOPED_GRANT_MESSAGE, lacksScope, readMetadataRow, setProcessingStage } from "../shared/status.mjs";
 import { reviewsOf } from "../shared/reviews.mjs";
 import {
   requireAdmin,
@@ -559,6 +559,7 @@ async function getReuploadUrl(event) {
   const file = `NOFO-File-${extension}`;
   // A grant that may be live gets its replacement staged; the staged upload starts the pipeline.
   const row = await readMetadataRow(nofoName);
+  if (lacksScope(row)) return jsonResponse(409, { error: UNSCOPED_GRANT_MESSAGE });
   const staged = stagesNewVersion(row?.status);
   const objectKey = staged ? `${pendingDir(nofoName)}${file}` : `${nofoName}/${file}`;
 

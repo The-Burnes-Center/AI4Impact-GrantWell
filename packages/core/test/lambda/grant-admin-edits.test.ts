@@ -1,10 +1,10 @@
 import { Readable } from "node:stream";
 import { mockClient } from "aws-sdk-client-mock";
 import { DeleteItemCommand, DynamoDBClient, GetItemCommand, PutItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
-import { CopyObjectCommand, DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { CopyObjectCommand, DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { BASE_ENV, claims as as, loadHandler, post } from "./handler-harness";
+import { BASE_ENV, claims as as, loadHandler, notFound, post } from "./handler-harness";
 
 const ddb = mockClient(DynamoDBClient);
 const s3 = mockClient(S3Client);
@@ -33,6 +33,10 @@ beforeEach(() => {
   s3.on(PutObjectCommand).resolves({});
   s3.on(ListObjectsV2Command).callsFake(({ Prefix }) => ({ Contents: [{ Key: `${Prefix}summary.json` }] }));
   s3.on(CopyObjectCommand).resolves({});
+  s3.on(HeadObjectCommand).callsFake(({ Key }) => {
+    if (String(Key).endsWith("/NOFO-File-PDF")) return { ETag: '"abc123"' };
+    throw notFound();
+  });
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -156,6 +160,57 @@ describe("promoting a federal grant to a state copy", () => {
       expect(JSON.parse(res.body)).toEqual({ newName: `${status} Grant (Massachusetts)`, state: "MA" });
     }
     expect(ddb.commandCalls(PutItemCommand)).toHaveLength(2);
+  });
+
+  it("writes the scoped row, listing the document's ETag, before copying anything", async () => {
+    rows["Fed Grant"] = { nofo_name: "Fed Grant", scope: "federal", status: "active" };
+    const order: string[] = [];
+    ddb.on(PutItemCommand).callsFake(() => (order.push("row"), {}));
+    s3.on(CopyObjectCommand).callsFake(({ Key }) => (order.push(`copy ${Key}`), {}));
+
+    expect((await promote("Fed Grant")).statusCode).toBe(200);
+
+    expect(order[0]).toBe("row");
+    expect(order.length).toBeGreaterThan(1);
+    const put = ddb.commandCalls(PutItemCommand)[0].args[0].input;
+    expect(put.ConditionExpression).toBe("attribute_not_exists(nofo_name)");
+    expect(unmarshall(put.Item!)).toMatchObject({
+      nofo_name: "Fed Grant (Massachusetts)", scope: "state", state: "MA", status: "active",
+      promoted_from: "Fed Grant", swap_document_etags: new Set(["abc123"]),
+    });
+    expect(ddb.commandCalls(UpdateItemCommand)).toHaveLength(0);
+  });
+
+  it("also lists the copy's ETag when it differs from the source's", async () => {
+    rows["Fed Grant"] = { nofo_name: "Fed Grant", scope: "federal", status: "active" };
+    s3.on(HeadObjectCommand, { Key: "Fed Grant (Massachusetts)/NOFO-File-PDF" }).resolves({ ETag: '"def456"' });
+    expect((await promote("Fed Grant")).statusCode).toBe(200);
+    const [update] = ddb.commandCalls(UpdateItemCommand).map((c) => c.args[0].input);
+    expect(update.UpdateExpression).toBe("ADD swap_document_etags :etags");
+    expect(update.ExpressionAttributeValues).toEqual({ ":etags": { SS: ["def456"] } });
+  });
+
+  it("removes its row when the copy fails, so the promote can be tried again", async () => {
+    rows["Fed Grant"] = { nofo_name: "Fed Grant", scope: "federal", status: "active" };
+    s3.on(CopyObjectCommand).rejects(new Error("SlowDown"));
+    ddb.on(DeleteItemCommand).resolves({});
+    expect((await promote("Fed Grant")).statusCode).toBe(500);
+    const del = ddb.commandCalls(DeleteItemCommand)[0].args[0].input;
+    expect(unmarshall(del.Key!)).toEqual({ nofo_name: "Fed Grant (Massachusetts)" });
+    expect(del.ConditionExpression).toBe("promoted_from = :source");
+    expect(unmarshall(del.ExpressionAttributeValues!)).toEqual({ ":source": "Fed Grant" });
+  });
+
+  it("copies nothing when the copy's row appears first, or the grant has no document", async () => {
+    rows["Fed Grant"] = { nofo_name: "Fed Grant", scope: "federal", status: "active" };
+    ddb.on(PutItemCommand).rejects(Object.assign(new Error("exists"), { name: "ConditionalCheckFailedException" }));
+    expect((await promote("Fed Grant")).statusCode).toBe(409);
+
+    ddb.on(PutItemCommand).resolves({});
+    s3.on(HeadObjectCommand).rejects(notFound());
+    expect((await promote("Fed Grant")).statusCode).toBe(404);
+    expect(ddb.commandCalls(PutItemCommand)).toHaveLength(1);
+    expect(s3.commandCalls(CopyObjectCommand)).toHaveLength(0);
   });
 
   it("copies to the new name as written, with each source key encoded", async () => {

@@ -17,6 +17,12 @@ export async function readMetadataRow(nofoName, { consistentRead = false } = {})
   return result.Item ? unmarshall(result.Item) : null;
 }
 
+export const UNSCOPED_GRANT_MESSAGE =
+  "This grant has no recorded type (federal or state). Upload its document again to set one.";
+
+/** True when the grant's row records no scope, so the dispatcher refuses to run it. */
+export const lacksScope = (row) => Boolean(process.env.NOFO_METADATA_TABLE_NAME) && !row?.scope;
+
 /** Sets processing_status, the stage the Grants tab shows (e.g. "extracting_text"); null clears it. */
 export async function setProcessingStage(nofoName, stage) {
   const tableName = process.env.NOFO_METADATA_TABLE_NAME;

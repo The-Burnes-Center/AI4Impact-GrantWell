@@ -31,6 +31,7 @@ const grants: Record<string, Record<string, unknown>> = {
   "New MA Grant": { nofo_name: "New MA Grant", scope: "state", state: "MA", status: "processing" },
   "Text Grant": { nofo_name: "Text Grant", scope: "federal", status: "active" },
   "Empty Grant": { nofo_name: "Empty Grant", scope: "federal", status: "active" },
+  "Rural Health ... Program": { nofo_name: "Rural Health ... Program", scope: "federal", status: "active" },
 };
 
 const objects = new Set([
@@ -43,6 +44,7 @@ const objects = new Set([
   "New MA Grant/NOFO-File-PDF",
   "Unknown Grant/NOFO-File-PDF",
   "Text Grant/NOFO-File-TXT",
+  "Rural Health ... Program/NOFO-File-PDF",
 ]);
 
 beforeEach(() => {
@@ -106,6 +108,12 @@ describe("grant PDF URLs", () => {
   it("serves federal and untagged grants to any signed-in user", async () => {
     expect((await pdf("Federal Grant", null, "NY")).statusCode).toBe(200);
     expect((await pdf("Legacy Grant", null, "")).statusCode).toBe(200);
+  });
+
+  it("serves a grant whose title holds '..'", async () => {
+    const res = await pdf("Rural Health ... Program", null, "MA");
+    expect(res.statusCode).toBe(200);
+    expect(decodeURIComponent(new URL(body(res).signedUrl).pathname)).toBe("/Rural Health ... Program/NOFO-File-PDF");
   });
 
   it("answers 404 for another state's grant and never looks for its file", async () => {

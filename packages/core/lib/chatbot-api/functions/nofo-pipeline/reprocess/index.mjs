@@ -1,7 +1,7 @@
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import { jsonResponse, requireAdmin, grantEditDenial, artifactsBucket, pendingDir } from "grantwell-shared";
 import { findDocumentKey } from "../shared/s3.mjs";
-import { setProcessingStage } from "../shared/status.mjs";
+import { UNSCOPED_GRANT_MESSAGE, lacksScope, readMetadataRow, setProcessingStage } from "../shared/status.mjs";
 
 const sqsClient = new SQSClient();
 
@@ -21,6 +21,9 @@ export const handler = async (event) => {
   // Reprocessing re-runs the pipeline for this NOFO; state admins may only reprocess their own.
   const denied = await grantEditDenial(event, metadataTable, nofoName);
   if (denied) return denied;
+  if (lacksScope(await readMetadataRow(nofoName))) {
+    return jsonResponse(409, { error: UNSCOPED_GRANT_MESSAGE });
+  }
 
   const bucket = process.env.BUCKET;
   const queueUrl = process.env.QUEUE_URL;

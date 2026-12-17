@@ -24,7 +24,7 @@ const ALLOWED_KEY_PATTERN = /^[A-Za-z0-9 _.\-()]{1,200}\/NOFO-File-(PDF|TXT|DOCX
 
 function isSafeKey(fileName) {
   if (typeof fileName !== "string" || fileName.length === 0) return false;
-  if (fileName.includes("..") || fileName.startsWith("/")) return false;
+  if (fileName.startsWith("/")) return false;
   if (grantNameProblem(fileName.slice(0, fileName.indexOf("/")))) return false;
   return ALLOWED_KEY_PATTERN.test(fileName);
 }
@@ -83,12 +83,11 @@ async function recordScopeInMetadataTable(documentIdentifier, scope, stateCode, 
       denied.statusCode = 403;
       throw denied;
     }
-    // Sidecar still carries scope/state, so the upload itself isn't blocked.
-    console.warn(
-      `Could not record scope/state to NOFOMetadataTable for ${documentIdentifier}:`,
-      err.message
-    );
-    return undefined;
+    // The pipeline refuses a grant whose row records no scope, so the upload would never process.
+    console.error(`Could not record scope/state to NOFOMetadataTable for ${documentIdentifier}:`, err.message);
+    const failed = new Error("The grant's type couldn't be saved. Try the upload again.");
+    failed.statusCode = 503;
+    throw failed;
   }
 }
 
@@ -158,8 +157,8 @@ export const handler = async (event) => {
 
     const previous = await recordScopeInMetadataTable(documentIdentifier, scope, stateCode, keepScope);
     // A grant that may be live keeps its published files until the new version passes or is
-    // approved; publish writes the sidecar then. An unreadable row is treated as live.
-    const staged = previous === undefined || stagesNewVersion(previous.status);
+    // approved; publish writes the sidecar then.
+    const staged = stagesNewVersion(previous.status);
 
     if (!staged) {
       // Sidecar before PDF — once the PDF lands, create-metadata's "skip if

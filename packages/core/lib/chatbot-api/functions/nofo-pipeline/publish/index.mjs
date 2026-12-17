@@ -13,27 +13,27 @@ import { finishSwap, rollBack, swapIn } from "../shared/swap.mjs";
 async function readPublishRow(nofoName) {
   const tableName = process.env.NOFO_METADATA_TABLE_NAME;
   if (!tableName || !nofoName) return { scope: null, state: null, status: null, previousStatus: null };
+  let result;
   try {
-    const result = await dynamoClient.send(
+    result = await dynamoClient.send(
       new GetItemCommand({
         TableName: tableName,
         Key: marshall({ nofo_name: nofoName }),
       })
     );
-    if (!result.Item) return { scope: null, state: null, status: null, previousStatus: null };
-    const row = unmarshall(result.Item);
-    return {
-      scope: typeof row.scope === "string" ? row.scope : null,
-      state: typeof row.state === "string" ? row.state : null,
-      status: typeof row.status === "string" ? row.status : null,
-      previousStatus: typeof row.previous_status === "string" ? row.previous_status : null,
-      isRolling: row.is_rolling,
-      expirationDate: typeof row.expiration_date === "string" ? row.expiration_date : null,
-    };
   } catch (err) {
-    console.warn(`Could not read scope/state for ${nofoName}:`, err.message);
-    return { scope: null, state: null, status: null, previousStatus: null };
+    throw new Error(`Couldn't read the grant row of "${nofoName}": ${err.message}`, { cause: err });
   }
+  if (!result.Item) return { scope: null, state: null, status: null, previousStatus: null };
+  const row = unmarshall(result.Item);
+  return {
+    scope: typeof row.scope === "string" ? row.scope : null,
+    state: typeof row.state === "string" ? row.state : null,
+    status: typeof row.status === "string" ? row.status : null,
+    previousStatus: typeof row.previous_status === "string" ? row.previous_status : null,
+    isRolling: row.is_rolling,
+    expirationDate: typeof row.expiration_date === "string" ? row.expiration_date : null,
+  };
 }
 
 /**
