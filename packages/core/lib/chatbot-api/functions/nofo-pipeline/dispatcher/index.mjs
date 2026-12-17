@@ -28,11 +28,15 @@ async function consumeCopiedDocument(nofoName, row, eTag) {
         TableName: process.env.NOFO_METADATA_TABLE_NAME,
         Key: marshall({ nofo_name: nofoName }),
         UpdateExpression: `DELETE ${COPIED_DOCUMENT_ETAGS} :etag`,
+        // A promote rolled back since the read has deleted the row; an update would recreate it bare.
+        ConditionExpression: "attribute_exists(nofo_name)",
         ExpressionAttributeValues: { ":etag": { SS: [etag] } },
       })
     );
   } catch (error) {
-    console.warn(`Could not clear the swapped document's ETag for ${nofoName}:`, error.message);
+    if (error.name !== "ConditionalCheckFailedException") {
+      console.warn(`Could not clear the swapped document's ETag for ${nofoName}:`, error.message);
+    }
   }
   return true;
 }

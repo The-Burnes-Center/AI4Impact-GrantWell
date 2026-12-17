@@ -278,7 +278,17 @@ describe("NOFO pipeline dispatcher", () => {
       expect(s3.commandCalls(CopyObjectCommand)).toHaveLength(0);
       const consumed = updates().find((u) => String(u.UpdateExpression).startsWith("DELETE swap_document_etags"))!;
       expect(consumed.ExpressionAttributeValues).toEqual({ ":etag": { SS: ["abc123"] } });
+      expect(consumed.ConditionExpression).toBe("attribute_exists(nofo_name)");
       expect(ddb.commandCalls(GetItemCommand)[0].args[0].input.ConsistentRead).toBe(true);
+    });
+
+    it("skips a copied document quietly even when its row was removed since it was read", async () => {
+      ddb.on(GetItemCommand).resolves({ Item: marshall({ nofo_name: "Grant", scope: "federal", status: "active", swap_document_etags: new Set(["abc123"]) }) });
+      ddb.on(UpdateItemCommand).rejects(new ConditionalCheckFailedException({ message: "gone", $metadata: {} }));
+      const res = await handler({ Records: [sqsRecord("m1", "Grant/NOFO-File-PDF", "nofos", "abc123")] });
+      expect(res.batchItemFailures).toEqual([]);
+      expect(sfn.commandCalls(StartExecutionCommand)).toHaveLength(0);
+      expect(vi.mocked(console.warn).mock.calls.some(([line]) => String(line).startsWith("Could not clear the swapped"))).toBe(false);
     });
 
     it("processes other bytes that land on a grant with a recorded ETag as usual", async () => {

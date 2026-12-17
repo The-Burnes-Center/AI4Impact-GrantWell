@@ -36,8 +36,10 @@ const dynamoClient = new DynamoDBClient();
 
 const BUCKET = process.env.BUCKET;
 const METADATA_TABLE = process.env.NOFO_METADATA_TABLE_NAME;
+// Time kept back for the rollback when a copy runs long; the function times out at 60 s.
+const ROLLBACK_RESERVE_MS = 10_000;
 
-export const handler = async (event) => {
+export const handler = async (event, context) => {
   const forbidden = requireAdmin(event);
   if (forbidden) return forbidden;
 
@@ -81,16 +83,25 @@ export const handler = async (event) => {
     if (!(await writeStateCopyRow(newName, targetState, sourceRow, documents.flatMap((d) => d.etags)))) {
       return jsonResponse(409, { message: `A copy named "${newName}" already exists.` });
     }
-    // Documents go last, so a failure before them leaves no S3 event for the dispatcher.
-    const written = [];
+    // Documents go last, so a failure before them leaves no S3 event for the dispatcher; summary.json
+    // after them, so the search index only hears of a complete copy.
+    const run = {
+      written: [],
+      outOfTime: () => (context?.getRemainingTimeInMillis?.() ?? Infinity) < ROLLBACK_RESERVE_MS,
+    };
     try {
-      for (const key of await grantFolderKeys(artifactsBucket(), nofoName)) {
-        await copyKey(artifactsBucket(), key, movedKey(key, nofoName, newName), written);
+      const artifactKeys = await grantFolderKeys(artifactsBucket(), nofoName);
+      const summaryKey = `${nofoName}/summary.json`;
+      for (const key of artifactKeys.filter((k) => k !== summaryKey)) {
+        await copyKey(artifactsBucket(), key, movedKey(key, nofoName, newName), run);
       }
-      await copyGrantFiles(nofoName, newName, targetState, documents, written);
+      await copyGrantFiles(nofoName, newName, targetState, documents, run);
+      if (artifactKeys.includes(summaryKey)) {
+        await copyKey(artifactsBucket(), summaryKey, movedKey(summaryKey, nofoName, newName), run);
+      }
     } catch (error) {
-      await removeWrittenFiles(newName, written);
-      await removeStateCopyRow(newName, nofoName);
+      // The row goes first: files removed under a row that stays would leave an empty live grant.
+      if (await removeStateCopyRow(newName, nofoName)) await removeWrittenFiles(newName, run.written);
       throw error;
     }
 
@@ -143,24 +154,42 @@ async function grantFolderKeys(bucket, nofoName) {
  * Copies the grant's folder in the grant bucket, documents last. Each sidecar is rewritten for the
  * copy, since no pipeline run will publish one.
  */
-async function copyGrantFiles(nofoName, newName, state, documents, written) {
+async function copyGrantFiles(nofoName, newName, state, documents, run) {
   const documentKeys = new Set(documents.map(({ file }) => `${nofoName}/${file}`));
   for (const key of await grantFolderKeys(BUCKET, nofoName)) {
     if (documentKeys.has(key)) continue;
     const to = movedKey(key, nofoName, newName);
-    if (key.endsWith(".metadata.json")) await writeCopySidecar(key, to, newName, state, written);
-    else await copyKey(BUCKET, key, to, written);
+    if (key.endsWith(".metadata.json")) await writeCopySidecar(key, to, newName, state, run);
+    else await copyKey(BUCKET, key, to, run);
   }
   for (const { file, etags } of documents) {
-    const copied = await copyKey(BUCKET, `${nofoName}/${file}`, `${newName}/${file}`, written);
+    const copied = await copyKey(BUCKET, `${nofoName}/${file}`, `${newName}/${file}`, run);
     await settleRecordedEtags(newName, etags, normalizeEtag(copied?.CopyObjectResult?.ETag));
   }
 }
 
-/** `written` lists each key before it is written, so a failed promote removes partial writes too. */
-function copyKey(bucket, from, to, written) {
-  written.push({ bucket, key: to });
-  return s3Client.send(new CopyObjectCommand({ Bucket: bucket, CopySource: copySource(bucket, from), Key: to }));
+function copyKey(bucket, from, to, run) {
+  return recordedWrite(run, bucket, to, () =>
+    s3Client.send(new CopyObjectCommand({ Bucket: bucket, CopySource: copySource(bucket, from), Key: to }))
+  );
+}
+
+/**
+ * Writes one key, listing it in `run.written` for the rollback once it is written, or when the
+ * write failed in a way that may still have written it (a timeout or a 5xx). A 4xx wrote nothing, so
+ * whatever is already at that key stays.
+ */
+async function recordedWrite(run, bucket, key, write) {
+  if (run.outOfTime()) throw new Error("The copy ran out of time. Try again.");
+  try {
+    const result = await write();
+    run.written.push({ bucket, key });
+    return result;
+  } catch (error) {
+    const status = error?.$metadata?.httpStatusCode;
+    if (!(status >= 400 && status < 500)) run.written.push({ bucket, key });
+    throw error;
+  }
 }
 
 async function removeWrittenFiles(newName, written) {
@@ -182,7 +211,7 @@ async function removeWrittenFiles(newName, written) {
 }
 
 /** The copy's sidecar: the source's with the copy's name, scope and state, or a fresh one when it can't be read. */
-async function writeCopySidecar(from, to, newName, state, written) {
+async function writeCopySidecar(from, to, newName, state, run) {
   let metadata = null;
   try {
     const stored = await s3Client.send(new GetObjectCommand({ Bucket: BUCKET, Key: from }));
@@ -194,9 +223,10 @@ async function writeCopySidecar(from, to, newName, state, written) {
     metadata = { metadataAttributes: { documentType: "NOFO", bucket: "nofo" } };
   }
   Object.assign(metadata.metadataAttributes, { documentIdentifier: newName, nofoName: newName, scope: "state", state });
-  written.push({ bucket: BUCKET, key: to });
-  await s3Client.send(
-    new PutObjectCommand({ Bucket: BUCKET, Key: to, Body: JSON.stringify(metadata), ContentType: "application/json" })
+  await recordedWrite(run, BUCKET, to, () =>
+    s3Client.send(
+      new PutObjectCommand({ Bucket: BUCKET, Key: to, Body: JSON.stringify(metadata), ContentType: "application/json" })
+    )
   );
 }
 
@@ -222,6 +252,7 @@ async function settleRecordedEtags(newName, etags, copiedEtag) {
   }
 }
 
+/** True once the row is gone. */
 async function removeStateCopyRow(newName, sourceName) {
   try {
     await dynamoClient.send(
@@ -232,8 +263,10 @@ async function removeStateCopyRow(newName, sourceName) {
         ExpressionAttributeValues: marshall({ ":source": sourceName }),
       })
     );
+    return true;
   } catch (error) {
-    console.error(`Could not remove the state copy row "${newName}" after a failed copy:`, error);
+    console.error(`Could not remove the state copy row "${newName}" after a failed copy; its files stay:`, error);
+    return false;
   }
 }
 
