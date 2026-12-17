@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { parseReleaseNotes } from "../src/common/release-notes-parse";
+import { filterNotes, noteConditions, parseReleaseNotes } from "../src/common/release-notes-parse";
 import { defaultBranding, type Branding } from "../src/common/branding";
 import {
   chromeHasPublicHome,
@@ -17,7 +17,7 @@ import {
 import { brandColorVars, TINTS_STYLE_ID } from "../src/common/brand-style";
 
 const notes = fs.readFileSync(path.join(__dirname, "..", "RELEASE_NOTES.md"), "utf8");
-const releases = parseReleaseNotes(notes);
+const releases = parseReleaseNotes(filterNotes(notes, noteConditions(undefined)));
 
 describe("whatsNewHtml", () => {
   const index = [
@@ -55,6 +55,16 @@ describe("whatsNewHtml", () => {
     expect(html).toContain('if (location.pathname !== "/whats-new")');
     expect(html).not.toContain('if (location.pathname !== "/")');
     expect(html).toContain('<script type="module" src="/assets/index-abc.js"></script>');
+  });
+
+  it("leaves out what the deployment's configuration rules out", () => {
+    expect(html).not.toContain("<!--");
+    expect(html).not.toContain("<h2>GrantWell v3.3.10</h2>");
+    expect(html).toContain("Two-step verification");
+    const states = whatsNewHtml(index, notes, "https://grantwell.us", "", { stateSites: [{}] });
+    expect(states).toContain("<h2>GrantWell v3.3.10</h2>");
+    const noMfa = whatsNewHtml(index, notes, undefined, "", { mfa: "off" });
+    expect(noMfa).not.toMatch(/two-step verification/i);
   });
 
   it("fails loudly if index.html loses the fallback it replaces", () => {

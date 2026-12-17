@@ -85,3 +85,23 @@
   font-weight: var(--gw-font-weight-semibold);
 }
 .gw-sidenav .gw-sidenav__item:focus-visible { outline: var(--gw-focus-width) solid var(--gw-color-focus); outline-offset: calc(-1 * var(--gw-focus-width)); }
+
+/* A user whose state has its own GrantWell: a lasting way there, beside the account links. */
+.gw-app-header__state-site {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gw-spacing-sm);
+  min-height: 44px;
+  padding: 6px 16px 6px 10px;
+  border: 1px solid var(--gw-color-primary);
+  border-radius: var(--gw-radius-pill);
+  background: var(--gw-color-surface);
+  color: var(--gw-color-primary);
+  font-size: var(--gw-font-size-base);
+  font-weight: var(--gw-font-weight-semibold);
+  text-decoration: none;
+}
+.gw-app-header__state-site:hover { background: var(--gw-color-primary-light); color: var(--gw-color-primary-hover); }
+.gw-app-header__state-site:focus-visible { outline: var(--gw-focus-width) solid var(--gw-color-focus); outline-offset: var(--gw-focus-offset); }
+.gw-app-header__state-site-mark { width: 36px; height: 28px; object-fit: contain; }
+.gw-sidenav .gw-sidenav__state-site-mark { flex-shrink: 0; width: 24px; height: 20px; object-fit: contain; }

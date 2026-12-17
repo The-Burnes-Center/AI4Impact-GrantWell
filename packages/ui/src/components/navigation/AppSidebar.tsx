@@ -23,6 +23,7 @@ import {
   LuUser,
   LuLogOut,
   LuFolderOpen,
+  LuGlobe,
 } from "react-icons/lu";
 import { signOutAndLeave } from "../../common/sign-out";
 import { isPlainLeftClick } from "../../common/link-click";
@@ -35,6 +36,8 @@ import { usesHeaderTabs, useNavigationChrome } from "./navigation-context";
 import { BrandLogo } from "../common/BrandLogo";
 import { CHROME } from "../../common/chrome";
 import { GovSeal } from "../common/GovIdentity";
+import StateSiteLink from "../StateSiteLink";
+import { stateSiteFor, stateSiteName } from "../../common/state-sites";
 
 export const SIDEBAR_ID = "gw-app-sidebar";
 
@@ -146,7 +149,8 @@ export const AppSidebar: React.FC = () => {
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const chrome = useNavigationChrome();
-  const { isAdmin } = useIdentity();
+  const { isAdmin, userState } = useIdentity();
+  const stateSite = stateSiteFor(userState);
   const profile = useApiClient().userProfile;
   const branding = useBranding();
   const [isExpanded, setIsExpanded] = useState(true);
@@ -587,6 +591,17 @@ export const AppSidebar: React.FC = () => {
             flexShrink: 0,
           }}
         >
+          {stateSite && usesHeaderTabs() && (
+            <StateSiteLink site={stateSite} className="gw-sidenav__item">
+              {stateSite.logo ? (
+                <img src={stateSite.logo} alt="" className="gw-sidenav__state-site-mark" />
+              ) : (
+                <LuGlobe size={20} aria-hidden="true" />
+              )}
+              <span>GrantWell {stateSiteName(stateSite)}</span>
+            </StateSiteLink>
+          )}
+
           <NavItem
             onClick={go(() => setShowFeedback(true), false)}
             label="Help & feedback"

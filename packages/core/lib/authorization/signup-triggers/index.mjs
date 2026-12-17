@@ -19,7 +19,7 @@ const US_STATE_CODES = new Set(
   [...JSON.parse(process.env.US_STATES || "[]"), ...SUPPORTED_STATES].map((s) => String(s.code).toUpperCase())
 );
 
-// States with their own GrantWell site: sign-up for them happens there, not here.
+// States with their own GrantWell: sign-up for them happens there, not here.
 const STATE_SITES = new Map(
   JSON.parse(process.env.STATE_SITES || "[]").map((s) => [
     String(s.state).toUpperCase(),
@@ -60,7 +60,7 @@ export const handler = async (event) => {
       throw new Error("Choose your state.");
     }
     const site = STATE_SITES.get(requested);
-    if (site) throw new Error(`${site.name} has its own GrantWell site. Create your account at ${site.url}.`);
+    if (site) throw new Error(`${site.name} has its own GrantWell. Create your account on GrantWell ${site.name} at ${new URL(site.url).host}.`);
     return event;
   }
 

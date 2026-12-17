@@ -49,10 +49,15 @@ prepare() {
     echo "The working tree has uncommitted changes; commit or stash them first." >&2
     exit 1
   fi
-  # A final minor or major release shows its highlights in the app's What's new dialog.
-  if [[ "$version" =~ ^[0-9]+\.[0-9]+\.0$ ]] && ! grep -qx "# GrantWell v$version" "$repo/packages/ui/RELEASE_NOTES.md"; then
-    echo "packages/ui/RELEASE_NOTES.md has no '# GrantWell v$version' entry; add it before preparing a final release." >&2
+  # A release with features gets its own entry, newest first; one without keeps the notes as they are.
+  local newest
+  newest=$(grep -m1 -oE '^# GrantWell v[0-9]+\.[0-9]+\.[0-9]+' "$repo/packages/ui/RELEASE_NOTES.md" | sed 's/^# GrantWell v//')
+  if [ -n "$newest" ] && node -e 'const [a, b] = process.argv.slice(1).map((v) => v.split(".").map(Number)); process.exit((a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) > 0 ? 0 : 1)' "$newest" "$version"; then
+    echo "packages/ui/RELEASE_NOTES.md's newest entry is v$newest, ahead of v$version." >&2
     exit 1
+  fi
+  if [ "$newest" != "$version" ]; then
+    echo "Note: packages/ui/RELEASE_NOTES.md has no v$version entry, so What's new stays on v${newest:-none}." >&2
   fi
   for pkg in core ui; do
     (cd "$repo/packages/$pkg" && npm version "$version" --no-git-tag-version --allow-same-version --ignore-scripts >/dev/null)

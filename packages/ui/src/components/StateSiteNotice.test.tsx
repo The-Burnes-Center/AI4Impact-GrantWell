@@ -6,7 +6,7 @@ import { instance } from "../test/instance";
 import AuthPanel from "./auth/AuthPanel";
 import StateSiteNotice from "./StateSiteNotice";
 
-const colorado = { state: "CO", url: "https://colorado.grantwell.us" };
+const colorado = { state: "CO", url: "https://colorado.grantwell.us", logo: "/images/state-sites/co.svg" };
 
 beforeEach(() => {
   instance.SUPPORTED_STATES = [
@@ -19,27 +19,48 @@ beforeEach(() => {
 const signUpForm = () => screen.getByRole("form", { name: "Create account form" });
 
 describe("signing up for a state with its own site", () => {
+  it("asks for the state first", async () => {
+    const user = userEvent.setup();
+    render(<AuthPanel onAuthenticated={() => {}} />);
+    await user.click(screen.getByRole("button", { name: "Create account" }));
+    expect(screen.getByLabelText(/^State/).compareDocumentPosition(screen.getByLabelText(/Email address/))).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+
   it("sends the user there with their email instead of creating an account here", async () => {
     const user = userEvent.setup();
     render(<AuthPanel onAuthenticated={() => {}} />);
     await user.click(screen.getByRole("button", { name: "Create account" }));
+    await user.selectOptions(screen.getByLabelText(/^State/), "CO");
     await user.type(screen.getByLabelText(/Email address/), "pat@example.org");
-    await user.selectOptions(screen.getByLabelText(/State/), "CO");
 
-    expect(screen.getByText("Colorado has its own GrantWell site. Create your account there.")).toBeInTheDocument();
-    const link = within(signUpForm()).getByRole("link", { name: "Go to GrantWell Colorado" });
+    expect(screen.getByText(/We’ll take you there to create your account\./)).toHaveTextContent(
+      "Colorado has its own GrantWell. We’ll take you there to create your account.",
+    );
+    const link = within(signUpForm()).getByRole("link", { name: "Continue to GrantWell Colorado" });
     expect(link).toHaveAttribute("href", "https://colorado.grantwell.us/#sign-up=&email=pat%40example.org");
+    expect(link).not.toHaveAttribute("target");
+    expect(link).toHaveAccessibleDescription("Colorado has its own GrantWell. We’ll take you there to create your account.");
     expect(within(signUpForm()).queryByRole("button", { name: "Create account" })).toBeNull();
+    expect(document.getElementById("signup-password-input")).toBeNull();
+    expect(document.getElementById("confirm-password-input")).toBeNull();
+    expect(screen.queryByText(/Choose your state to see federal grants/)).toBeNull();
   });
 
-  it("creates an account here as usual for a state without one", async () => {
+  it("brings the password fields back for a state without its own site", async () => {
     const user = userEvent.setup();
     render(<AuthPanel onAuthenticated={() => {}} />);
     await user.click(screen.getByRole("button", { name: "Create account" }));
-    await user.selectOptions(screen.getByLabelText(/State/), "MA");
+    await user.selectOptions(screen.getByLabelText(/^State/), "CO");
+    await user.selectOptions(screen.getByLabelText(/^State/), "MA");
 
     expect(within(signUpForm()).getByRole("button", { name: "Create account" })).toBeInTheDocument();
-    expect(screen.queryByText(/has its own GrantWell site/)).toBeNull();
+    expect(document.getElementById("signup-password-input")).not.toBeNull();
+    expect(screen.queryByText(/has its own GrantWell/)).toBeNull();
+    expect(screen.getByLabelText(/^State/)).toHaveAccessibleDescription(
+      "Choose your state to see federal grants plus state-specific grants for that state.",
+    );
   });
 });
 
@@ -60,22 +81,40 @@ describe("arriving from a hand-off", () => {
   });
 });
 
-describe("notice for existing users of that state", () => {
-  it("tells them where their state's site is, until they close it for the session", async () => {
+describe("corner card for existing users of that state", () => {
+  beforeEach(() => sessionStorage.clear());
+
+  it("says when their work moves, without taking focus, until they press Got it for the session", async () => {
     signedInAs({ "custom:state": "CO" });
     const user = userEvent.setup();
+    const before = document.activeElement;
     const { unmount } = render(<StateSiteNotice />);
 
-    const notice = await screen.findByRole("complementary", { name: "Colorado has its own GrantWell" });
-    expect(notice).toHaveTextContent("Colorado now has its own GrantWell at colorado.grantwell.us. Your chats and applications will move there soon.");
-    expect(within(notice).getByRole("link", { name: "colorado.grantwell.us" })).toHaveAttribute("href", "https://colorado.grantwell.us");
+    const card = await screen.findByRole("complementary", { name: "Colorado now has its own GrantWell" });
+    expect(card).toHaveTextContent(
+      "By January 31, we’ll bring your chats and applications over to GrantWell Colorado. Keep using this site as usual until then.",
+    );
+    expect(document.activeElement).toBe(before);
+    expect(document.documentElement).toHaveClass("gw-state-site-card-open");
+    const visit = within(card).getByRole("link", { name: "Visit GrantWell Colorado (opens in new tab)" });
+    expect(visit).toHaveAttribute("href", "https://colorado.grantwell.us");
+    expect(visit).toHaveAttribute("target", "_blank");
+    expect(within(card).getAllByRole("button")).toHaveLength(1);
 
-    await user.click(within(notice).getByRole("button", { name: "Dismiss this notice" }));
+    await user.click(within(card).getByRole("button", { name: "Got it" }));
     expect(screen.queryByRole("complementary")).toBeNull();
+    expect(document.documentElement).not.toHaveClass("gw-state-site-card-open");
     unmount();
     render(<StateSiteNotice />);
     await new Promise((r) => setTimeout(r, 0));
     expect(screen.queryByRole("complementary")).toBeNull();
+  });
+
+  it("shows the state's mark as decoration", async () => {
+    signedInAs({ "custom:state": "CO" });
+    render(<StateSiteNotice />);
+    const card = await screen.findByRole("complementary");
+    expect(card.querySelector("img")).toHaveAttribute("alt", "");
   });
 
   it("stays away for users of other states", async () => {

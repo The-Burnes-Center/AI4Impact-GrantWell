@@ -1,5 +1,6 @@
 import { defaultBranding } from "../common/branding";
 import { resolveHome } from "../common/home-copy";
+import { noteConditions } from "../common/release-notes-parse";
 import type * as Instance from "../common/instance";
 
 type Flags = {
@@ -34,6 +35,7 @@ const defaults = (): Flags => ({
   PROFILE_FORM: null,
   STATE_SITES: [],
   HOME: resolveHome(defaultBranding, null),
+  RELEASE_NOTE_CONDITIONS: noteConditions(undefined),
 });
 
 /**

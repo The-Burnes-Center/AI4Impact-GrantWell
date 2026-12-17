@@ -1,8 +1,23 @@
+# GrantWell v3.3.10 <!-- when: stateSites -->
+
+**Last Updated:** December 17, 2026
+
+## Highlights
+
+- **Your state's GrantWell**: Massachusetts and Colorado now have their own GrantWell, with state grants alongside federal ones, and GrantWell points you there
+
+## New in this release
+
+- The home page links to GrantWell Massachusetts and GrantWell Colorado
+- Choosing Massachusetts or Colorado when you create an account takes you to that state's site to finish
+- If your account is in Massachusetts or Colorado, a card and a link in the header take you to your state's site
+
 # GrantWell v3.3.9
 
 **Last Updated:** December 7, 2026
 
-GrantWell now makes it easier to understand a grant and write a stronger application. Chat and the AI writer now read the whole grant, show the passage behind each point, and use the supporting documents you choose. Your applications keep earlier versions you can restore, and your account can use two-step verification.
+GrantWell now makes it easier to understand a grant and write a stronger application. Chat and the AI writer now read the whole grant, show the passage behind each point, and use the supporting documents you choose. Your applications keep earlier versions you can restore, and your account can use two-step verification. <!-- when: mfa -->
+GrantWell now makes it easier to understand a grant and write a stronger application. Chat and the AI writer now read the whole grant, show the passage behind each point, and use the supporting documents you choose. Your applications keep earlier versions you can restore. <!-- when: !mfa -->
 
 ## Highlights
 
@@ -11,9 +26,10 @@ GrantWell now makes it easier to understand a grant and write a stronger applica
 - **Better AI-written applications**: the AI writes only the sections you gave it material for, within the grant's limits, and a new **Review** step shows what to check before you download
 - **Version history**: save named versions, compare them, restore earlier text, and put back your own text after the AI rewrites a section
 - **AI search in plain words**: describe what you need and find grants that fit, even when they use different words
-- **Two-step verification**: protect your account with a code from an authenticator app
+- **Two-step verification**: protect your account with a code from an authenticator app <!-- when: mfa -->
 - **Application outcomes**: record how each application turned out
-- **For admins**: search users, a processing queue sorted by deadline, a weekday email when grants are waiting, and application outcomes with a CSV export
+- **For admins**: search users, a processing queue sorted by deadline, a weekday email when grants are waiting, and application outcomes with a CSV export <!-- when: emailDigest -->
+- **For admins**: search users, a processing queue sorted by deadline, and application outcomes with a CSV export <!-- when: !emailDigest -->
 
 ## New in this release
 
@@ -66,7 +82,7 @@ GrantWell now makes it easier to understand a grant and write a stronger applica
 - On **My applications**, record each application's **Outcome**: submitted, awarded (with the amount), not awarded, withdrawn or not submitted
 - Once a grant's deadline has passed, GrantWell asks after you sign in how your application went
 
-### Two-Step Verification
+### Two-Step Verification <!-- when: mfa -->
 
 - Add two-step verification from the prompt after you sign in, or any time from **Profile** under **Sign-in & security**
 - Once it is on, you enter the 6-digit **Authentication code** from your app each time you sign in
@@ -81,16 +97,17 @@ GrantWell now makes it easier to understand a grant and write a stronger applica
 
 - **Help & feedback** is available from the main menu on every page
 - Your recently viewed grants on Home follow you across devices
-- **Profile** is organized into **Account**, **Sign-in & security** and **Notifications**; on sites that use it, **Tell us who you represent** asks for your applicant type, organization and counties from lists
+- **Profile** is organized into **Account**, **Sign-in & security** and **Notifications**
+- In **Profile**, **Tell us who you represent** asks for your applicant type, organization and counties from lists <!-- when: profileForm -->
 - Each account can send up to 100 chat messages and generate up to 10 applications a day; administrators are not limited
-- **Sign in** and **Create account** include a short security check that keeps automated sign-ups out
+- **Sign in** and **Create account** include a short security check that keeps automated sign-ups out <!-- when: turnstile -->
 
 ## For Administrators
 
 ### Users
 
 - **Search users** by any part of their email address or username, and **Invite user** with the role you choose
-- **Reset two-step verification** for a user who has lost access to their authenticator app
+- **Reset two-step verification** for a user who has lost access to their authenticator app <!-- when: mfa -->
 - A **Document reviews** tab lists supporting documents users asked to have approved for a grant
 - Deleting a user also deletes their chats, applications and supporting documents
 
@@ -102,7 +119,7 @@ GrantWell now makes it easier to understand a grant and write a stronger applica
 ### Grants and the Processing Queue
 
 - Grants waiting for review are sorted by deadline, with labels for grants due within 7 and 30 days, and **Close all expired** clears reviews for grants whose deadline has passed
-- A weekday email at 9:00 ET lists the grants waiting for review
+- A weekday email at 9:00 ET lists the grants waiting for review <!-- when: emailDigest -->
 - A grant waits for review when GrantWell can't confirm one of its requirements, and the queue names each one and why
 - A new document for a live grant is checked on its own: users keep the published version until you approve the new one
 - More new grants arrive with the right document, including grants that Grants.gov publishes only as a Word file

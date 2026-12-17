@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import Modal from "../common/Modal";
 import Button from "../ui/Button";
-import { LATEST_RELEASE } from "../../common/release-notes";
+import { LATEST_RELEASE, RELEASES } from "../../common/release-notes";
+import { unseenHighlights } from "../../common/release-notes-parse";
 import { currentSignIn } from "../../common/sign-in-dialog";
 import { notesMarkdown } from "./notes-markdown";
 import "./whats-new.css";
@@ -26,10 +27,11 @@ function markSeen(userId: string, version: string): void {
   }
 }
 
-/** The newest release's highlights, once per browser. onDone fires once: when it decides not to show, or when it is closed. */
+/** Highlights of every release this browser hasn't shown the user, once. onDone fires once: when it decides not to show, or when it is closed. */
 export default function WhatsNewDialog({ onDone }: { onDone?: () => void }) {
   const navigate = useNavigate();
   const [userId, setUserId] = useState("");
+  const [highlights, setHighlights] = useState("");
   const release = LATEST_RELEASE;
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
@@ -44,7 +46,9 @@ export default function WhatsNewDialog({ onDone }: { onDone?: () => void }) {
       let shown = false;
       try {
         const signIn = await currentSignIn();
-        if (active && signIn && seenVersion(signIn.userId) !== release.version) {
+        const unseen = signIn ? unseenHighlights(RELEASES, seenVersion(signIn.userId)) : "";
+        if (active && signIn && unseen) {
+          setHighlights(unseen);
           setUserId(signIn.userId);
           shown = true;
         }
@@ -68,7 +72,7 @@ export default function WhatsNewDialog({ onDone }: { onDone?: () => void }) {
 
   return (
     <Modal isOpen onClose={close} title="What's new in GrantWell" maxWidth="520px">
-      <div className="whats-new-dialog__body">{notesMarkdown(release.highlights)}</div>
+      <div className="whats-new-dialog__body">{notesMarkdown(highlights)}</div>
       <div className="whats-new-dialog__actions">
         <Button type="button" onClick={close}>
           Got it

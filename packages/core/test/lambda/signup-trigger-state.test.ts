@@ -32,7 +32,7 @@ const writes = () => cognito.commandCalls(AdminUpdateUserAttributesCommand).map(
 describe("a state with its own site", () => {
   it("can't sign up here, whatever the client sends", async () => {
     for (const state of ["CO", "co", " CO "]) {
-      await expect(handler(stateSignUp(state))).rejects.toThrow("Colorado has its own GrantWell site. Create your account at https://colorado.grantwell.us.");
+      await expect(handler(stateSignUp(state))).rejects.toThrow("Colorado has its own GrantWell. Create your account on GrantWell Colorado at colorado.grantwell.us.");
     }
   });
 

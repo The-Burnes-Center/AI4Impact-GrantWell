@@ -224,13 +224,32 @@
 }
 
 .auth-state-site-note {
+  display: flex;
+  align-items: center;
+  gap: var(--gw-spacing-md);
   margin: var(--gw-spacing-sm) 0 0;
   padding: var(--gw-spacing-sm) var(--gw-spacing-md);
-  background: var(--gw-color-primary-light);
-  border-left: 3px solid var(--gw-color-primary);
-  border-radius: var(--gw-radius-control);
+  background: color-mix(in srgb, var(--gw-color-primary-light) 50%, #ffffff);
+  border: 2px solid var(--gw-color-primary);
+  border-radius: var(--gw-radius-container);
   color: var(--gw-color-text);
   font-size: var(--gw-font-size-sm, 14px);
+  line-height: 1.5;
+}
+
+.auth-state-site-note p {
+  margin: 0;
+}
+
+.auth-state-site-note strong {
+  color: var(--gw-color-primary-hover);
+}
+
+.auth-state-site-note__mark {
+  flex: none;
+  width: 44px;
+  height: 36px;
+  object-fit: contain;
 }
 
 .login-form-footer {

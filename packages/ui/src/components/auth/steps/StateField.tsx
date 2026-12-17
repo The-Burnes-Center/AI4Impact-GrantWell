@@ -11,12 +11,14 @@ interface StateFieldProps {
   errorId?: string;
   /** Leave out states with their own GrantWell site: an account here can't be given one. */
   withoutStateSites?: boolean;
+  /** Off while the children say something truer about the chosen state. */
+  showHelp?: boolean;
   children?: ReactNode;
 }
 
 /** The user's state, required on a multi-state deployment: any US state, DC or territory. */
-export default function StateField({ id, value, disabled, onChange, errorId, withoutStateSites, children }: StateFieldProps) {
-  const helpId = `${id}-help`;
+export default function StateField({ id, value, disabled, onChange, errorId, withoutStateSites, showHelp = true, children }: StateFieldProps) {
+  const helpId = showHelp ? `${id}-help` : undefined;
   const states = withoutStateSites ? US_STATES.filter((s) => !stateSiteFor(s.code)) : US_STATES;
   return (
     <Form.Group className="mb-3">
@@ -33,16 +35,18 @@ export default function StateField({ id, value, disabled, onChange, errorId, wit
         className="gw-input form-input"
         aria-required="true"
         aria-invalid={errorId ? true : undefined}
-        aria-describedby={errorId ? `${errorId} ${helpId}` : helpId}
+        aria-describedby={[errorId, helpId].filter(Boolean).join(" ") || undefined}
       >
         <option value="">Choose your state</option>
         {states.map((s) => (
           <option key={s.code} value={s.code}>{s.name}</option>
         ))}
       </Form.Select>
-      <Form.Text id={helpId} muted>
-        Choose your state to see federal grants plus state-specific grants for that state.
-      </Form.Text>
+      {helpId && (
+        <Form.Text id={helpId} muted>
+          Choose your state to see federal grants plus state-specific grants for that state.
+        </Form.Text>
+      )}
       {children}
     </Form.Group>
   );

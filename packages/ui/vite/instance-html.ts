@@ -4,7 +4,7 @@ import sharp from "sharp";
 import type { Plugin } from "vite";
 import type { OutputAsset, OutputBundle } from "rollup";
 import { renderToStaticMarkup } from "react-dom/server";
-import { parseReleaseNotes } from "../src/common/release-notes-parse";
+import { filterNotes, noteConditions, parseReleaseNotes, type NotesInstance } from "../src/common/release-notes-parse";
 import { notesMarkdown } from "../src/components/whats-new/notes-markdown";
 import { MARKETING_TAGLINE } from "../src/pages/landing/marketing-copy";
 import { resolveHome } from "../src/common/home-copy";
@@ -13,11 +13,10 @@ import { brandColorVars, brandTintsCss, TINTS_STYLE_ID } from "../src/common/bra
 import { stateFallback } from "../src/pages/landing/state-fallback";
 import type { Seo } from "../src/common/instance";
 
-export interface Staged {
+export interface Staged extends NotesInstance {
   siteUrl?: string;
   seo?: Seo;
   branding: Branding;
-  tenancy?: "single";
   states?: { name: string }[];
 }
 
@@ -221,12 +220,12 @@ const LANDING_ONLY_SCRIPT = '// Only "/" is the landing page';
  * index.html retitled for /whats-new, with its own canonical and the release notes pre-rendered
  * into #root, so crawlers index the notes rather than a copy of the home page.
  */
-export function whatsNewHtml(indexHtml: string, releaseNotes: string, siteUrl?: string, omni = ""): string {
+export function whatsNewHtml(indexHtml: string, releaseNotes: string, siteUrl?: string, omni = "", instance?: NotesInstance): string {
   const rootStart = indexHtml.indexOf('<div id="root">');
   const marker = indexHtml.indexOf(LANDING_ONLY_SCRIPT);
   if (rootStart < 0 || marker < 0) throw new Error("whats-new.html: index.html no longer has the #root fallback");
   const scriptEnd = indexHtml.indexOf("</script>", marker) + "</script>".length;
-  const notes = parseReleaseNotes(releaseNotes)
+  const notes = parseReleaseNotes(filterNotes(releaseNotes, noteConditions(instance)))
     .map((r) => `<section>${renderToStaticMarkup(notesMarkdown(r.markdown))}</section>`)
     .join("");
   const body =
@@ -287,7 +286,7 @@ export function instanceHtml(stagedInstancePath: string): Plugin {
         : undefined;
       const index = fs.readFileSync(path.join(outDir, "index.html"), "utf8");
       const notes = fs.readFileSync(path.join(root, "RELEASE_NOTES.md"), "utf8");
-      fs.writeFileSync(path.join(outDir, "whats-new.html"), whatsNewHtml(index, notes, staged?.siteUrl, omniHeader(staged?.branding ?? UNSTAGED)));
+      fs.writeFileSync(path.join(outDir, "whats-new.html"), whatsNewHtml(index, notes, staged?.siteUrl, omniHeader(staged?.branding ?? UNSTAGED), staged));
       fs.writeFileSync(path.join(outDir, "404.html"), notFoundHtml(staged?.branding ?? UNSTAGED));
     },
     async transformIndexHtml(html, ctx) {

@@ -98,6 +98,8 @@ export interface StateSite {
   state: string;
   /** The state's site, an https origin like https://colorado.grantwell.us. */
   url: string;
+  /** The state's mark beside its name, a site-root path like "/images/state-sites/co.svg". Shown decoratively. */
+  logo?: string;
 }
 
 export interface UsState {
@@ -359,6 +361,8 @@ export function validateInstanceConfig(config: InstanceConfig): void {
     if (config.tenancy !== "multi") problems.push("stateSites is for multi-state deployments");
     if (!Array.isArray(config.stateSites) || sites.some((s) => !codes.has(s?.state) || !/^https:\/\/[a-z0-9.-]+$/.test(s?.url ?? ""))) {
       problems.push("stateSites entries need one of this deployment's state codes and an https origin with no path, e.g. https://colorado.grantwell.us");
+    } else if (sites.some((s) => s.logo !== undefined && !/^\/(?!\/)\S+$/.test(s.logo))) {
+      problems.push("stateSites logo must be a site-root path, e.g. /images/state-sites/co.svg");
     } else if (new Set(sites.map((s) => s.state)).size !== sites.length) {
       problems.push("stateSites lists a state twice");
     }

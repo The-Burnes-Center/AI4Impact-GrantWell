@@ -10,6 +10,8 @@ import { BrandLogo } from "../common/BrandLogo";
 import { GovSeal } from "../common/GovIdentity";
 import { useNavigationChrome, useNavigationMenuButton } from "./navigation-context";
 import { SIDEBAR_ID } from "./AppSidebar";
+import StateSiteLink from "../StateSiteLink";
+import { stateSiteFor, stateSiteName } from "../../common/state-sites";
 
 interface Tab {
   label: string;
@@ -31,7 +33,8 @@ export function AppTabsHeader() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const branding = useBranding();
-  const { isAdmin } = useIdentity();
+  const { isAdmin, userState } = useIdentity();
+  const stateSite = stateSiteFor(userState);
   const chrome = useNavigationChrome();
   const { showMenuButton, isDrawerOpen, toggleDrawer } = useNavigationMenuButton();
   const [showFeedback, setShowFeedback] = useState(false);
@@ -75,6 +78,12 @@ export function AppTabsHeader() {
         </div>
         {!showMenuButton && (
           <div className="gw-app-header__account">
+            {stateSite && (
+              <StateSiteLink site={stateSite} className="gw-app-header__state-site">
+                {stateSite.logo && <img src={stateSite.logo} alt="" className="gw-app-header__state-site-mark" />}
+                GrantWell {stateSiteName(stateSite)}
+              </StateSiteLink>
+            )}
             <button type="button" className="gw-app-header__link" onClick={() => setShowFeedback(true)}>
               Help &amp; feedback
             </button>

@@ -2,6 +2,7 @@ import { screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultBranding } from "../../common/branding";
 import { instance } from "../../test/instance";
+import { signedInAs } from "../../test/amplify";
 import { renderApp } from "../../test/render";
 import { AppTabsHeader } from "./AppTabsHeader";
 import { NavigationProvider } from "./NavigationProvider";
@@ -62,5 +63,25 @@ describe("header tabs layout", () => {
       "aria-current",
       "page"
     );
+  });
+
+  it("links a user whose state has its own GrantWell to it, in a new tab", async () => {
+    instance.SUPPORTED_STATES = [{ code: "CO", name: "Colorado" }, { code: "MA", name: "Massachusetts" }];
+    instance.STATE_SITES = [{ state: "CO", url: "https://colorado.grantwell.us", logo: "/images/state-sites/co.svg" }];
+    signedInAs({ "custom:state": "CO" });
+    shellAt("/home");
+    const link = await screen.findByRole("link", { name: "GrantWell Colorado (opens in new tab)" });
+    expect(link).toHaveAttribute("href", "https://colorado.grantwell.us");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link.querySelector("img")).toHaveAttribute("alt", "");
+  });
+
+  it("shows no state link to users of other states", async () => {
+    instance.SUPPORTED_STATES = [{ code: "CO", name: "Colorado" }, { code: "MA", name: "Massachusetts" }];
+    instance.STATE_SITES = [{ state: "CO", url: "https://colorado.grantwell.us" }];
+    signedInAs({ "custom:state": "MA" });
+    shellAt("/home");
+    await screen.findByRole("button", { name: "Sign out" });
+    expect(screen.queryByRole("link", { name: /GrantWell Colorado/ })).toBeNull();
   });
 });

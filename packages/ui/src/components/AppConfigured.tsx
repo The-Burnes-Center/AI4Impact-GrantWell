@@ -290,7 +290,6 @@ function AppLayoutContent({
           <div className="marketing__app-body">
             <AppSidebar />
             <div className="marketing__app-main">
-              <StateSiteNotice />
               <MfaGate>
                 <ProfileGate>
                   <MaintenanceGate>
@@ -299,6 +298,7 @@ function AppLayoutContent({
                   </MaintenanceGate>
                 </ProfileGate>
               </MfaGate>
+              <StateSiteNotice />
             </div>
           </div>
           <SiteFooter signedIn />

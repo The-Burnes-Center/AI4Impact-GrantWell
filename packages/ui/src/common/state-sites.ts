@@ -1,4 +1,5 @@
 import { STATE_SITES, type StateSite } from "./instance";
+import { stateNameFromCode } from "./states";
 
 /**
  * The hand-off from a multi-state site to a state's own site. It rides in the URL fragment, which
@@ -8,6 +9,8 @@ const SIGN_UP_KEY = "sign-up";
 
 export const stateSiteFor = (code: string): StateSite | undefined =>
   code ? STATE_SITES.find((site) => site.state === code) : undefined;
+
+export const stateSiteName = (site: StateSite): string => stateNameFromCode(site.state) ?? site.state;
 
 export function signUpHandoffUrl(site: StateSite, email: string): string {
   const params = new URLSearchParams({ [SIGN_UP_KEY]: "" });
